@@ -7,7 +7,7 @@
 use super::graph::Dominators;
 use super::ir::*;
 use super::simplify::not;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
 pub enum Node {
@@ -45,18 +45,18 @@ struct Builder<'a> {
     /// Number of predecessors, without the jumps back to a loop start.
     forward: Vec<usize>,
     /// Blocks of the loop that starts at each block.
-    loops: Vec<Option<HashSet<BlockId>>>,
+    loops: Vec<Option<BTreeSet<BlockId>>>,
     latches: Vec<Vec<BlockId>>,
     emitted: Vec<bool>,
     /// Blocks written after a loop, or as part of its header.
-    deferred: HashSet<BlockId>,
-    labels: HashSet<BlockId>,
+    deferred: BTreeSet<BlockId>,
+    labels: BTreeSet<BlockId>,
     exits: &'a Exits,
 }
 
 /// Where chosen loops end, when the usual choice reads worse. Both blocks are
 /// known by their address, which stays the same when blocks are copied.
-pub type Exits = HashMap<u64, u64>;
+pub type Exits = BTreeMap<u64, u64>;
 
 /// Structures the function with the loop ends that need the fewest `goto`.
 pub fn structure(func: &Func) -> Vec<Node> {
@@ -122,7 +122,7 @@ impl<'a> Builder<'a> {
             if latches[h].is_empty() {
                 return None;
             }
-            let mut body = HashSet::from([h]);
+            let mut body = BTreeSet::from([h]);
             let mut queue = latches[h].clone();
             while let Some(b) = queue.pop() {
                 if body.insert(b) {
@@ -139,8 +139,8 @@ impl<'a> Builder<'a> {
         loops,
         latches,
         emitted: vec![false; count],
-        deferred: HashSet::new(),
-        labels: HashSet::new(),
+        deferred: BTreeSet::new(),
+        labels: BTreeSet::new(),
         exits,
     }
     }
@@ -214,7 +214,7 @@ impl Builder<'_> {
             out.push(Node::Stmt(s.clone()));
         }
         if let Term::Switch(e, cases, default) = &self.func.blocks[b].term {
-            let targets: HashSet<BlockId> = cases.iter().map(|c| c.1).collect();
+            let targets: BTreeSet<BlockId> = cases.iter().map(|c| c.1).collect();
             let mut after: Vec<BlockId> =
                 merges.iter().copied().filter(|m| !targets.contains(m) && m != default).collect();
             if merges.contains(default) && !targets.contains(default) {
@@ -301,7 +301,7 @@ impl Builder<'_> {
     }
 
     /// The block where execution continues after the loop.
-    fn loop_exit(&self, h: BlockId, body: &HashSet<BlockId>) -> Option<BlockId> {
+    fn loop_exit(&self, h: BlockId, body: &BTreeSet<BlockId>) -> Option<BlockId> {
         if let Some(&end) = self.exits.get(&self.func.blocks[h].addr) {
             let mut targets = body.iter().flat_map(|&b| self.func.blocks[b].term.targets());
             if let Some(t) = targets.find(|&t| !body.contains(&t) && self.func.blocks[t].addr == end) {
@@ -508,7 +508,7 @@ fn initializer(before: &[Node], v: VarId) -> Option<usize> {
     None
 }
 
-fn tidy(nodes: &mut Vec<Node>, labels: &HashSet<BlockId>) {
+fn tidy(nodes: &mut Vec<Node>, labels: &BTreeSet<BlockId>) {
     nodes.retain(|n| !matches!(n, Node::Label(b) if !labels.contains(b)));
     // A block that starts a loop and joins two paths is announced twice.
     nodes.dedup_by(|b, a| matches!((a, b), (Node::Label(x), Node::Label(y)) if x == y));

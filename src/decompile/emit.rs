@@ -5,10 +5,10 @@ use super::structure::{structure, Node};
 use super::types::{infer_all, split, Shared, Typed};
 use super::{Body, Context};
 use crate::ctype::CType;
-use crate::image::Image;
+use crate::image::{Format, Image};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 pub struct SourceFile {
@@ -38,6 +38,10 @@ pub fn string_at(image: &Image, addr: u64) -> Option<String> {
         return None;
     }
     let text = image.c_string(addr)?;
+    // Zeros at the start of a number.
+    if text.is_empty() && addr % 4 == 0 && image.bytes_at(addr).starts_with(&[0; 4]) {
+        return None;
+    }
     let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\t' | '\r' | '\x1b' | '\x07' | '\x08');
     text.chars().all(|c| printable(c) && c != '\u{fffd}').then_some(text)
 }
@@ -114,6 +118,7 @@ const HELPERS: &[(&str, &str)] = &[
     ("bgh_double_bits", "static inline uint64_t bgh_double_bits(double x) { uint64_t n; memcpy(&n, &x, 8); return n; }"),
     ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
     ("bgh_bits_double", "static inline double bgh_bits_double(uint64_t n) { double x; memcpy(&x, &n, 8); return x; }"),
+    ("bgh_fstatus", "static inline unsigned bgh_fstatus(double x, double y) { return x < y ? 0x100 : x == y ? 0x4000 : x > y ? 0 : 0x4500; }"),
     ("bgh_fill16", "static inline void bgh_fill16(void *p, uint16_t x, size_t bytes) { for (size_t i = 0; i < bytes / 2; i++) ((uint16_t *)p)[i] = x; }"),
     ("bgh_fill32", "static inline void bgh_fill32(void *p, uint32_t x, size_t bytes) { for (size_t i = 0; i < bytes / 4; i++) ((uint32_t *)p)[i] = x; }"),
     ("bgh_fill64", "static inline void bgh_fill64(void *p, uint64_t x, size_t bytes) { for (size_t i = 0; i < bytes / 8; i++) ((uint64_t *)p)[i] = x; }"),
@@ -143,7 +148,7 @@ impl Files<'_> {
 
     fn global_at(&self, addr: u64) -> Option<(u64, &Global)> {
         let (&start, g) = self.globals.range(..=addr).next_back()?;
-        (addr < start + (g.count * u64::from(g.element.size())).max(1)).then_some((start, g))
+        (addr < start + (g.count * u64::from(g.element.size(self.cx.program.image.abi.word()))).max(1)).then_some((start, g))
     }
 }
 
@@ -221,10 +226,20 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
+    /// Size of an address in the program.
+    fn word(&self) -> u8 {
+        self.body.func.word
+    }
+
+    /// The integer that can hold an address.
+    fn address_int(&self) -> CType {
+        int(self.word(), true)
+    }
+
     fn is_pointer(&self, e: &Expr) -> bool {
         match e {
             Expr::Var(v) => matches!(self.typed.vars[*v], CType::Pointer(_)),
-            Expr::Load { size: 8, float: false, addr } => {
+            Expr::Load { size, float: false, addr } if *size == self.word() => {
                 !matches!(**addr, Expr::Stack(_)) && matches!(self.expr(e).t, CType::Pointer(_))
             }
             Expr::Call(_) => matches!(self.expr(e).t, CType::Pointer(_)),
@@ -259,7 +274,7 @@ impl Printer<'_> {
     fn object_base(&self, i: usize, k: i64) -> Base {
         let element = self.typed.objects[i].clone();
         let o = &self.body.objects[i];
-        let scalar = o.end - o.start == i64::from(element.size());
+        let scalar = o.end - o.start == i64::from(element.size(self.word()));
         Base {
             text: Text::new(self.object_names[i].clone(), ATOM, element.clone().pointer()),
             element,
@@ -271,9 +286,9 @@ impl Printer<'_> {
     /// An index expression. Extensions are implicit in C.
     fn index(&self, e: &Expr) -> Text {
         match e {
-            Expr::Cast(Cast::Sext, from, 8, x) => self.typed_int(x, *from, true),
-            Expr::Cast(Cast::Zext, from, 8, x) => self.typed_int(x, *from, false),
-            _ => self.typed_int(e, 8, true),
+            Expr::Cast(Cast::Sext, from, to, x) if *to == self.word() => self.typed_int(x, *from, true),
+            Expr::Cast(Cast::Zext, from, to, x) if *to == self.word() => self.typed_int(x, *from, false),
+            _ => self.typed_int(e, self.word(), true),
         }
     }
 
@@ -288,23 +303,23 @@ impl Printer<'_> {
             let factor = *scale as i64 / unit_signed;
             let mut t = self.index(e);
             if factor == -1 {
-                t = Text::new(format!("-{}", t.at(UNARY)), UNARY, int(8, true));
+                t = Text::new(format!("-{}", t.at(UNARY)), UNARY, self.address_int());
             } else if factor != 1 {
                 // Multiply in 64 bits, as the processor does.
-                let wide = if t.t.size() < 8 { t.cast(int(8, true)) } else { t };
-                t = Text::new(format!("{} * {factor}", wide.at(11)), 11, int(8, true));
+                let wide = if t.t.size(self.word()) < self.word() { t.cast(self.address_int()) } else { t };
+                t = Text::new(format!("{} * {factor}", wide.at(11)), 11, self.address_int());
             }
             out = Some(match out {
                 None => t,
                 Some(o) => {
-                    let o = if o.t.size() < 8 && t.t.size() < 8 { o.cast(int(8, true)) } else { o };
-                    Text::new(format!("{} + {}", o.at(10), t.at(11)), 10, int(8, true))
+                    let o = if o.t.size(self.word()) < self.word() && t.t.size(self.word()) < self.word() { o.cast(self.address_int()) } else { o };
+                    Text::new(format!("{} + {}", o.at(10), t.at(11)), 10, self.address_int())
                 }
             });
         }
         let constant = offset / unit_signed;
         Some(match out {
-            None => literal(constant as u64, 8, true),
+            None => literal(constant as u64, self.word(), true),
             Some(o) if constant == 0 => o,
             Some(o) => {
                 let sign = if constant < 0 { '-' } else { '+' };
@@ -321,7 +336,7 @@ impl Printer<'_> {
         let parts = split(addr, &|e| self.is_pointer(e));
         if let Some(base) = parts.base.and_then(|b| self.base(b)) {
             let offset = parts.offset.wrapping_add(base.delta);
-            let same = base.element.size() == size && base.element.is_float() == float;
+            let same = base.element.size(self.word()) == size && base.element.is_float() == float;
             if same {
                 if let Some(index) = self.offset(&parts.terms, offset, u64::from(size)) {
                     let first = index.constant == Some(0);
@@ -340,7 +355,7 @@ impl Printer<'_> {
             let address = self.byte_address(&base, &parts.terms, offset);
             return Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted);
         }
-        let address = self.typed_int(addr, 8, true);
+        let address = self.typed_int(addr, self.word(), true);
         Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted)
     }
 
@@ -352,7 +367,7 @@ impl Printer<'_> {
         if terms.is_empty() && offset == 0 {
             return start;
         }
-        let start = if base.element.size() == 1 { start } else { start.cast(CType::Char.pointer()) };
+        let start = if base.element.size(self.word()) == 1 { start } else { start.cast(CType::Char.pointer()) };
         let t = start.t.clone();
         match self.offset(terms, offset, 1) {
             Some(o) if o.s.starts_with('-') && o.constant.is_some() => {
@@ -368,9 +383,9 @@ impl Printer<'_> {
         let parts = split(e, &|e| self.is_pointer(e));
         let base = self.base(parts.base?)?;
         let offset = parts.offset.wrapping_add(base.delta);
-        let unit = u64::from(base.element.size().max(1));
+        let unit = u64::from(base.element.size(self.word()).max(1));
         let t = base.element.clone().pointer();
-        if base.element.size() == 0 && (offset != 0 || !parts.terms.is_empty()) {
+        if base.element.size(self.word()) == 0 && (offset != 0 || !parts.terms.is_empty()) {
             return Some(self.byte_address(&base, &parts.terms, offset));
         }
         let Some(index) = self.offset(&parts.terms, offset, unit) else {
@@ -473,8 +488,8 @@ impl Printer<'_> {
             (CType::Float(_), CType::Float(_)) => t,
             (CType::Pointer(_), CType::Pointer(_)) if t.t == void || *target == void => t,
             (_, CType::Void) => t,
-            _ if t.t.is_pointer() && matches!(target, CType::Int(s, _) if *s < 8) => {
-                t.cast(int(8, true)).cast(target.clone())
+            _ if t.t.is_pointer() && matches!(target, CType::Int(s, _) if *s != self.word()) => {
+                t.cast(self.address_int()).cast(target.clone())
             }
             _ => {
                 if *target == CType::Function {
@@ -520,7 +535,7 @@ impl Printer<'_> {
             }
             Expr::Var(v) => Text::new(self.names[*v].clone(), ATOM, self.typed.vars[*v].clone()),
             Expr::Addr(a) => self.program_address(*a),
-            Expr::Stack(_) => self.address(e).unwrap_or_else(|| self.doubt(8)),
+            Expr::Stack(_) => self.address(e).unwrap_or_else(|| self.doubt(self.word())),
             Expr::Load { addr, size, float } => self.place(addr, *size, *float),
             Expr::Un(op, size, a) => self.unary(*op, *size, a),
             Expr::Bin(op, size, a, b) => self.operation(e, *op, *size, a, b),
@@ -538,6 +553,16 @@ impl Printer<'_> {
             }
             Expr::Call(c) => self.call(c),
             Expr::Unknown(size, _) => self.doubt(*size),
+            Expr::Thread(_) => {
+                let name = match self.files.cx.program.image.format {
+                    Format::Pe => "NtCurrentTeb",
+                    Format::Elf => "__builtin_thread_pointer",
+                };
+                if name == "NtCurrentTeb" {
+                    self.mention_library(name);
+                }
+                Text::new(format!("{name}()"), POSTFIX, CType::Void.pointer())
+            }
             Expr::Cond(..) | Expr::Flags { .. } => self.doubt(1),
         }
     }
@@ -561,12 +586,13 @@ impl Printer<'_> {
             }
         }
         let named = program.object_containing(a).is_some();
-        if !named {
+        let binary = self.files.shared.globals.get(&a).is_some_and(|u| u.binary);
+        if !named && !binary {
             if let Some(text) = string_at(&program.image, a) {
                 return Text::new(quote(&text), ATOM, CType::Char.pointer());
             }
         }
-        self.address(&Expr::Addr(a)).unwrap_or_else(|| literal(a, 8, true))
+        self.address(&Expr::Addr(a)).unwrap_or_else(|| literal(a, self.word(), true))
     }
 
     /// Makes sure a function that is used also has a declaration.
@@ -594,7 +620,7 @@ impl Printer<'_> {
             Un::Neg | Un::Not => {
                 let x = self.sized_int(a, size);
                 let sign = if op == Un::Neg { '-' } else { '~' };
-                let t = if x.t.size() < size { int(size, true) } else { x.t.clone() };
+                let t = if x.t.size(self.word()) < size { int(size, true) } else { x.t.clone() };
                 let inner = if x.s.starts_with('-') { format!("({})", x.s) } else { x.at(UNARY) };
                 Text { exact: size >= 4, ..Text::new(format!("{sign}{inner}"), UNARY, t) }
             }
@@ -628,7 +654,7 @@ impl Printer<'_> {
 
     fn operation(&self, e: &Expr, op: Bin, size: u8, a: &Expr, b: &Expr) -> Text {
         let truth = int(4, true);
-        if matches!(op, Bin::Add | Bin::Sub) && size == 8 {
+        if matches!(op, Bin::Add | Bin::Sub) && size == self.word() {
             if let Some(t) = self.address(e) {
                 return t;
             }
@@ -693,13 +719,13 @@ impl Printer<'_> {
                     Expr::Cast(Cast::Zext | Cast::Trunc, _, _, n) => self.expr(n),
                     n => self.expr(n),
                 };
-                let count = if count.t.is_pointer() { count.cast(int(8, true)) } else { count };
+                let count = if count.t.is_pointer() { count.cast(self.address_int()) } else { count };
                 let x = match (op, a) {
                     (Bin::Shl, Expr::Const(..)) if size == 8 => self.typed_int(a, 8, true).cast(int(8, true)),
                     (Bin::Shl, _) => self.sized_int(a, size),
                     _ => self.typed_int(a, size, op == Bin::Sar),
                 };
-                let t = if x.t.size() == size { x.t.clone() } else { int(size, true) };
+                let t = if x.t.size(self.word()) == size { x.t.clone() } else { int(size, true) };
                 let s = if op == Bin::Shl { "<<" } else { ">>" };
                 let mut out = self.binary(s, 9, x, count, t);
                 out.exact = size >= 4 || op != Bin::Shl;
@@ -738,7 +764,7 @@ impl Printer<'_> {
                     y = character(c).map_or_else(|| literal(c, 1, true), |c| Text::new(c, ATOM, CType::Char));
                 } else if let Some(c) = y.constant {
                     let signed = x.t.is_signed();
-                    if x.t.size() != size || x.t.is_pointer() {
+                    if x.t.size(self.word()) != size || x.t.is_pointer() {
                         x = self.to_int(x, size, signed);
                     }
                     y = literal(c, size, signed);
@@ -793,6 +819,10 @@ impl Printer<'_> {
                 }
                 self.binary(s, p, x, y, truth)
             }
+            Bin::FStatus => {
+                let name = self.files.helper("bgh_fstatus");
+                Text::new(format!("{name}({}, {})", self.float(a, size).s, self.float(b, size).s), POSTFIX, CType::Int(4, false))
+            }
             Bin::FUnordered => {
                 self.files.header("math.h");
                 let (x, y) = (self.float(a, size), self.float(b, size));
@@ -823,7 +853,7 @@ impl Printer<'_> {
             }
             Cast::Trunc => {
                 let t = self.expr(x);
-                let t = if t.t.is_pointer() { t.cast(int(8, true)) } else { t };
+                let t = if t.t.is_pointer() { t.cast(self.address_int()) } else { t };
                 let signed = t.t.is_signed();
                 Text { t: int(to, signed), exact: false, ..t }
             }
@@ -868,7 +898,7 @@ impl Printer<'_> {
                         }
                         None => {
                             self.mention_library(name);
-                            (crate::model::identifier(name), int(8, true), 0)
+                            (crate::model::identifier(name), self.address_int(), 0)
                         }
                     }
                 }
@@ -883,16 +913,16 @@ impl Printer<'_> {
                         }
                         None => {
                             self.mention(f);
-                            let result = self.files.shared.results.get(a).cloned().unwrap_or(int(8, true));
+                            let result = self.files.shared.results.get(a).cloned().unwrap_or(self.address_int());
                             (f.name.clone(), result, usize::MAX)
                         }
                     }
                 }
-                None => (format!("((int64_t (*)())0x{a:x})"), int(8, true), 0),
+                None => (format!("(({} (*)())0x{a:x})", self.address_int().name()), self.address_int(), 0),
             },
             Callee::Pointer(p) => {
                 let target = self.exact(p);
-                (format!("((int64_t (*)()){})", target.at(UNARY)), int(8, true), 0)
+                (format!("(({} (*)()){})", self.address_int().name(), target.at(UNARY)), self.address_int(), 0)
             }
         };
         let args: Vec<String> = c
@@ -913,7 +943,7 @@ impl Printer<'_> {
                         _ => self.float(a, 8),
                     },
                     Some(t @ (CType::Int(..) | CType::Char)) => {
-                        let size = t.size().max(4);
+                        let size = t.size(self.word()).max(4);
                         let text = self.sized_int(a, self.body.func.size_of(a).max(size));
                         match text.constant {
                             Some(v) if size == 8 => literal(v, 8, true).cast(int(8, true)),
@@ -924,7 +954,7 @@ impl Printer<'_> {
                     None => {
                         let t = self.exact(a);
                         // Without a declaration, constants need their full size.
-                        if t.constant.is_some() && fixed == 0 { t.cast(int(8, true)) } else { t }
+                        if t.constant.is_some() && fixed == 0 { t.cast(self.address_int()) } else { t }
                     }
                 };
                 text.at(TERNARY)
@@ -932,12 +962,12 @@ impl Printer<'_> {
             .collect();
         let text = Text::new(format!("{callee}({})", args.join(", ")), POSTFIX, result.clone());
         // A result read with another size than declared.
-        let natural = result.size();
+        let natural = result.size(self.word());
         if c.size < natural && natural <= 8 && !result.is_float() && !result.is_pointer() {
             return Text { t: int(c.size, result.is_signed()), exact: false, ..text };
         }
         if c.size < natural && result.is_pointer() {
-            return Text { t: int(c.size, true), exact: false, ..text.cast(int(8, true)) };
+            return Text { t: int(c.size, true), exact: false, ..text.cast(self.address_int()) };
         }
         text
     }
@@ -970,12 +1000,12 @@ impl Printer<'_> {
     /// `x = x + 1` as `x++`, and similar.
     fn update(&self, place: &Text, old: &Expr, value: &Expr) -> Option<String> {
         let Expr::Bin(op, size, a, b) = value else { return None };
-        if **a != *old || place.t.size() != *size {
+        if **a != *old || place.t.size(self.word()) != *size {
             return None;
         }
         let float = place.t.is_float();
         if let CType::Pointer(element) = &place.t {
-            let unit = u64::from(element.size().max(1));
+            let unit = u64::from(element.size(self.word()).max(1));
             let count = b.as_const().filter(|c| c % unit == 0)? / unit;
             return match (op, count) {
                 (Bin::Add, 1) => Some(format!("{}++;", place.at(POSTFIX))),
@@ -1092,7 +1122,7 @@ impl Printer<'_> {
                     let letters = subject.t == CType::Char
                         || cases.iter().flat_map(|c| &c.values).all(|v| (0x20..0x7f).contains(v))
                             && cases.iter().flat_map(|c| &c.values).any(|v| (0x41..0x7b).contains(v));
-                    let subject = if subject.t.is_pointer() { subject.cast(int(8, true)) } else { subject };
+                    let subject = if subject.t.is_pointer() { subject.cast(self.address_int()) } else { subject };
                     let _ = writeln!(out, "{pad}switch ({}) {{", subject.s);
                     for c in cases {
                         for v in &c.values {
@@ -1309,7 +1339,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         .iter()
         .enumerate()
         .map(|(i, _)| {
-            let t = files.shared.params.get(&(body.addr, i)).cloned().unwrap_or(int(8, true));
+            let t = files.shared.params.get(&(body.addr, i)).cloned().unwrap_or(int(body.func.word, true));
             let name = body.param_vars[i].map_or_else(|| parameter_name(files, source, i), |v| printer.names[v].clone());
             t.declare(&name)
         })
@@ -1368,7 +1398,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     for i in objects {
         let o = &body.objects[i];
         let t = &typed.objects[i];
-        let count = (o.end - o.start) / i64::from(t.size().max(1));
+        let count = (o.end - o.start) / i64::from(t.size(body.func.word).max(1));
         let name = &printer.object_names[i];
         let text = if count == 1 { t.declare(name) } else { t.declare(&format!("{name}[{count}]")) };
         let _ = writeln!(declarations, "    {text};");
@@ -1412,7 +1442,7 @@ fn parameter_name(files: &Files, source: &Function, i: usize) -> String {
 fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (Vec<String>, Vec<String>) {
     let source = &files.cx.program.functions[&body.addr];
     let mut names = vec![String::new(); body.func.vars.len()];
-    let mut taken: HashSet<String> = files.globals.values().map(|g| g.name.clone()).collect();
+    let mut taken: BTreeSet<String> = files.globals.values().map(|g| g.name.clone()).collect();
     for (i, v) in body.param_vars.iter().enumerate() {
         let name = parameter_name(files, source, i);
         taken.insert(name.clone());
@@ -1451,8 +1481,8 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
             }
         }
     }
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    let mut fresh = |prefix: &'static str, taken: &mut HashSet<String>| loop {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut fresh = |prefix: &'static str, taken: &mut BTreeSet<String>| loop {
         let n = counts.entry(prefix).or_default();
         *n += 1;
         let name = format!("{prefix}{n}");
@@ -1507,7 +1537,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
         .iter()
         .zip(&typed.objects)
         .map(|(o, t)| {
-            let single = o.end - o.start == i64::from(t.size());
+            let single = o.end - o.start == i64::from(t.size(body.func.word));
             fresh(if single { "local" } else if *t == CType::Char { "buffer" } else { "array" }, &mut taken)
         })
         .collect();
@@ -1517,11 +1547,13 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
 fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
     let program = cx.program;
     let image = &program.image;
+    let word = image.abi.word();
+    let step = u64::from(word);
     let mut wanted: BTreeMap<u64, super::types::Usage> = shared
         .globals
         .iter()
         .filter(|(a, usage)| {
-            let is_text = usage.sizes.is_empty() && !program.objects.contains_key(a) && string_at(image, **a).is_some();
+            let is_text = usage.sizes.is_empty() && !usage.binary && !program.objects.contains_key(a) && string_at(image, **a).is_some();
             let external = program.objects.get(a).filter(|_| **a & IMPORTED != 0);
             let variable = external.is_some_and(|o| program.pack.library_object(&o.0).is_some());
             variable || relative_table(**a).is_some() || image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
@@ -1529,7 +1561,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         .map(|(a, u)| (*a, u.clone()))
         .collect();
     let mut out: BTreeMap<u64, Global> = BTreeMap::new();
-    let mut names: HashSet<String> = program.functions.values().map(|f| f.name.clone()).collect();
+    let mut names: BTreeSet<String> = program.functions.values().map(|f| f.name.clone()).collect();
     // Data can hold the address of other data, which is then needed as well.
     while let Some((addr, usage)) = wanted.pop_first() {
         if out.contains_key(&addr) {
@@ -1559,7 +1591,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             continue;
         }
         let named = program.objects.get(&addr);
-        let section_end = image.section_at(addr).map_or(addr + 8, |s| s.addr + s.size);
+        let section_end = image.section_at(addr).map_or(addr + step, |s| s.addr + s.size);
         let mut size = named.map(|n| n.1).unwrap_or(0);
         if size == 0 {
             let next = [
@@ -1568,25 +1600,32 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
                 program.objects.range(addr + 1..).next().map(|x| *x.0),
                 Some(section_end),
             ];
-            let end = next.into_iter().flatten().filter(|&n| n > addr).min().unwrap_or(addr + 8);
-            let single = u64::from(usage.sizes.iter().map(|s| s.0).max().unwrap_or(8));
+            let end = next.into_iter().flatten().filter(|&n| n > addr).min().unwrap_or(addr + step);
+            let single = u64::from(usage.sizes.iter().map(|s| s.0).max().unwrap_or(word));
             size = if usage.indexed { end - addr } else { single.min(end - addr) };
         }
         let mut element = match (&usage.sizes[..], &usage.element) {
-            (_, Some(t)) if t.size() > 0 && usage.sizes.iter().all(|s| s.0 == t.size() && s.1 == t.is_float()) => t.clone(),
+            (_, Some(t)) if t.size(word) > 0 && usage.sizes.iter().all(|s| s.0 == t.size(word) && s.1 == t.is_float()) => t.clone(),
             ([(s, float)], _) => super::types::element(*s, *float),
             // The same memory moved as raw bits and used as a number.
             ([(s, _), (z, _)], _) if s == z => super::types::element(*s, true),
-            ([], _) if size == 8 || size == 4 => int(size as u8, true),
+            ([], _) if size == step || size == 4 => int(size as u8, true),
             ([], _) => CType::Char,
             _ => int(1, false),
         };
         if element == int(1, true) {
             element = CType::Char;
         }
+        // Only the address of the table is known to be used.
+        if word == 4 && usage.sizes.is_empty() && size >= step && size % step == 0 && element == CType::Char {
+            let points = |v: u64| v >= 0x1000 && image.section_at(v).is_some();
+            if (0..size / step).all(|i| image.read_uint(addr + i * step, step).is_some_and(points)) {
+                element = int(4, true);
+            }
+        }
         // A table of addresses.
-        if element.size() == 8 && !element.is_float() && size % 8 == 0 {
-            let values: Vec<u64> = (0..(size / 8).min(4096)).filter_map(|i| image.read_uint(addr + i * 8, 8)).collect();
+        if element.size(word) == word && !element.is_float() && size % step == 0 {
+            let values: Vec<u64> = (0..(size / step).min(4096)).filter_map(|i| image.read_uint(addr + i * step, step)).collect();
             let points = |v: &u64| *v != 0 && image.section_at(*v).is_some() && *v >= 0x1000;
             if values.iter().any(points) && values.iter().all(|v| *v == 0 || points(v)) {
                 let text = values.iter().filter(|v| **v != 0).all(|v| string_at(image, *v).is_some());
@@ -1600,7 +1639,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
                 }
             }
         }
-        if size % u64::from(element.size().max(1)) != 0 {
+        if size % u64::from(element.size(word).max(1)) != 0 {
             element = int(1, false);
         }
         let library = named.and_then(|n| program.pack.library_object(&n.0)).map(|l| l.1);
@@ -1609,7 +1648,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             name = format!("{name}_{addr:x}");
             names.insert(name.clone());
         }
-        let mut count = (size / u64::from(element.size().max(1))).max(1);
+        let mut count = (size / u64::from(element.size(word).max(1))).max(1);
         let is_library = library.is_some();
         if let Some(t) = library {
             (element, count) = (t, 1);
@@ -1633,7 +1672,7 @@ fn write_globals(files: &Files) -> Vec<(String, String)> {
         }
         let declaration =
             if g.scalar { g.element.declare(&g.name) } else { g.element.declare(&format!("{}[{}]", g.name, g.count)) };
-        let size = u64::from(g.element.size());
+        let size = u64::from(g.element.size(image.abi.word()));
         let values: Vec<u64> = match relative_table(addr) {
             Some(table) => (0..g.count).map_while(|i| relative_entry(image, table, i)).collect(),
             None => (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect(),

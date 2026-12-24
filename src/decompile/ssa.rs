@@ -2,7 +2,7 @@
 
 use super::graph::*;
 use super::ir::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Rewrites registers and stack slots. Returns the variables that hold the
 /// value a location had when the function started.
@@ -57,7 +57,7 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
     let mut phis: Vec<Vec<VarId>> = vec![Vec::new(); func.blocks.len()];
     for (&v, blocks) in &definitions {
         let mut queue = blocks.clone();
-        let mut done: HashSet<BlockId> = HashSet::new();
+        let mut done: BTreeSet<BlockId> = BTreeSet::new();
         while let Some(b) = queue.pop() {
             for &f in &frontier[b] {
                 if live[f].get(v) && done.insert(f) {
@@ -70,7 +70,7 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
 
     // Renaming, walking down the dominator tree.
     let mut entries: BTreeMap<VarId, VarId> = BTreeMap::new();
-    let mut current: HashMap<VarId, Vec<VarId>> = HashMap::new();
+    let mut current: BTreeMap<VarId, Vec<VarId>> = BTreeMap::new();
     let mut original: Vec<Vec<VarId>> = vec![Vec::new(); func.blocks.len()];
     enum Step {
         Enter(BlockId),
@@ -105,7 +105,7 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
             current.entry(v).or_default().push(func.blocks[b].phis[i].var);
             pushed.push(v);
         }
-        let mut lookup = |func: &mut Func, current: &HashMap<VarId, Vec<VarId>>, v: VarId| -> VarId {
+        let mut lookup = |func: &mut Func, current: &BTreeMap<VarId, Vec<VarId>>, v: VarId| -> VarId {
             if let Some(&top) = current.get(&v).and_then(|s| s.last()) {
                 return top;
             }
@@ -179,7 +179,7 @@ pub fn destruct(func: &mut Func) {
     for (v, var) in func.vars.iter().enumerate() {
         related[v] |= matches!(var.origin, Origin::StackSlot(_));
     }
-    let mut conflicts: HashMap<VarId, HashSet<VarId>> = HashMap::new();
+    let mut conflicts: BTreeMap<VarId, BTreeSet<VarId>> = BTreeMap::new();
     let mut conflict = |a: VarId, b: VarId| {
         if a != b {
             conflicts.entry(a).or_default().insert(b);
@@ -216,7 +216,7 @@ pub fn destruct(func: &mut Func) {
 
     // Merge variables connected by phis when they are never alive together.
     let mut class: Vec<VarId> = (0..func.vars.len()).collect();
-    let mut members: HashMap<VarId, Vec<VarId>> = HashMap::new();
+    let mut members: BTreeMap<VarId, Vec<VarId>> = BTreeMap::new();
     let mut merge = |func: &Func, class: &mut Vec<VarId>, x: VarId, y: VarId| -> bool {
         let (a, b) = (class[x], class[y]);
         if a == b {
@@ -225,9 +225,9 @@ pub fn destruct(func: &mut Func) {
         if func.vars[a].size != func.vars[b].size || func.vars[a].float != func.vars[b].float {
             return false;
         }
-        let list = |m: &HashMap<VarId, Vec<VarId>>, v| m.get(&v).cloned().unwrap_or_else(|| vec![v]);
+        let list = |m: &BTreeMap<VarId, Vec<VarId>>, v| m.get(&v).cloned().unwrap_or_else(|| vec![v]);
         let (left, right) = (list(&members, a), list(&members, b));
-        let right_set: HashSet<VarId> = right.iter().copied().collect();
+        let right_set: BTreeSet<VarId> = right.iter().copied().collect();
         let clash = left.iter().any(|l| {
             conflicts.get(l).is_some_and(|c| {
                 if c.len() < right.len() { c.iter().any(|x| right_set.contains(x)) } else { right.iter().any(|x| c.contains(x)) }
@@ -276,7 +276,7 @@ pub fn destruct(func: &mut Func) {
     }
 
     // Name each class after the member that says most about it.
-    let mut best: HashMap<VarId, (u8, VarId)> = HashMap::new();
+    let mut best: BTreeMap<VarId, (u8, VarId)> = BTreeMap::new();
     for v in 0..func.vars.len() {
         let rank = match (func.vars[v].param, func.vars[v].origin) {
             (Some(_), _) => 0,

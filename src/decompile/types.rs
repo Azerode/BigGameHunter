@@ -4,15 +4,15 @@ use super::ir::*;
 use super::signature::Returns;
 use super::{Body, Context};
 use crate::ctype::CType;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// Types that functions agree on.
 #[derive(Default)]
 pub struct Shared {
-    pub params: HashMap<(u64, usize), CType>,
-    pub results: HashMap<u64, CType>,
+    pub params: BTreeMap<(u64, usize), CType>,
+    pub results: BTreeMap<u64, CType>,
     /// Pointer types that callers pass, used when a function shows nothing.
-    hints: HashMap<(u64, usize), CType>,
+    hints: BTreeMap<(u64, usize), CType>,
     /// Element type of global data.
     pub globals: BTreeMap<u64, Usage>,
 }
@@ -20,6 +20,8 @@ pub struct Shared {
 /// How a piece of global memory is used.
 #[derive(Default, Clone, Debug)]
 pub struct Usage {
+    /// Copied with a size that shows it is more than a text.
+    pub binary: bool,
     pub sizes: Vec<(u8, bool)>,
     pub element: Option<CType>,
     /// Its address is used, or it is accessed with an index.
@@ -45,16 +47,18 @@ pub fn split<'a>(e: &'a Expr, is_pointer: &dyn Fn(&Expr) -> bool) -> Parts<'a> {
     let mut parts = Parts { base: None, offset: 0, terms: Vec::new() };
     fn walk<'a>(e: &'a Expr, scale: u64, parts: &mut Parts<'a>) {
         match e {
-            Expr::Const(c, _) => parts.offset = parts.offset.wrapping_add(c.wrapping_mul(scale) as i64),
-            Expr::Bin(Bin::Add, 8, a, b) => {
+            Expr::Const(c, size) => {
+                parts.offset = parts.offset.wrapping_add(sign_extend(*c, *size).wrapping_mul(scale as i64));
+            }
+            Expr::Bin(Bin::Add, 4 | 8, a, b) => {
                 walk(a, scale, parts);
                 walk(b, scale, parts);
             }
-            Expr::Bin(Bin::Sub, 8, a, b) if b.as_const().is_some() => {
+            Expr::Bin(Bin::Sub, 4 | 8, a, b) if b.as_const().is_some() => {
                 walk(a, scale, parts);
                 walk(b, scale.wrapping_neg(), parts);
             }
-            Expr::Bin(Bin::Mul, 8, a, b) if b.as_const().is_some() => {
+            Expr::Bin(Bin::Mul, 4 | 8, a, b) if b.as_const().is_some() => {
                 walk(a, scale.wrapping_mul(b.as_const().unwrap_or(1)), parts);
             }
             _ => parts.terms.push((e, scale)),
@@ -146,7 +150,7 @@ impl Inference<'_> {
                 Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
                 Callee::Pointer(_) => None,
             },
-            Expr::Load { addr, size: 8, float: false } => {
+            Expr::Load { addr, size, float: false } if *size == self.body.func.word => {
                 let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
                 let parts = split(addr, &known);
                 let base = parts.base?;
@@ -161,7 +165,7 @@ impl Inference<'_> {
                     _ => None,
                 }
             }
-            Expr::Bin(Bin::Add | Bin::Sub, 8, a, b) => {
+            Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
                 let a = self.type_of(a).filter(|t| t.is_pointer());
                 a.or_else(|| self.type_of(b).filter(|t| t.is_pointer()))
             }
@@ -172,12 +176,12 @@ impl Inference<'_> {
 
     fn set_declared(&mut self, e: &Expr, t: &CType) {
         match e {
-            Expr::Var(v) if self.body.func.vars[*v].size == t.size() && self.body.func.vars[*v].float == t.is_float() => {
+            Expr::Var(v) if self.body.func.vars[*v].size == t.size(self.body.func.word) && self.body.func.vars[*v].float == t.is_float() => {
                 let var = &mut self.vars[*v];
                 match t {
                     CType::Pointer(inner) if **inner != CType::Void => {
                         // `char` says more than an integer guess of the same size.
-                        let better = var.pointer.as_ref().is_none_or(|p| is_plain(p) && (!is_plain(inner) || **inner == CType::Char && p.size() == 1));
+                        let better = var.pointer.as_ref().is_none_or(|p| is_plain(p) && (!is_plain(inner) || **inner == CType::Char && p.size(8) == 1));
                         if better && var.declared.is_none() {
                             var.pointer = Some((**inner).clone());
                         }
@@ -202,7 +206,7 @@ impl Inference<'_> {
                     }
                 }
             }
-            Expr::Bin(Bin::Add, 8, a, b) if t.is_pointer() => {
+            Expr::Bin(Bin::Add, _, a, b) if t.is_pointer() => {
                 // Only the base can be the pointer.
                 if self.type_of(a).is_some_and(|t| t.is_pointer()) || !matches!(**a, Expr::Cast(..)) && b.as_const().is_some() {
                     self.set_declared(a, t);
@@ -226,14 +230,15 @@ impl Inference<'_> {
             return;
         }
         let Some(v) = base_variable(addr, &self.vars) else { return };
-        if self.body.func.vars[v].size != 8 || self.vars[v].declared.as_ref().is_some_and(|t| !t.is_pointer()) {
+        let word = self.body.func.word;
+        if self.body.func.vars[v].size != word || self.vars[v].declared.as_ref().is_some_and(|t| !t.is_pointer()) {
             return;
         }
-        let new = value.filter(|t| t.is_pointer() && size == 8).unwrap_or_else(|| element(size, float));
+        let new = value.filter(|t| t.is_pointer() && size == word).unwrap_or_else(|| element(size, float));
         let var = &mut self.vars[v];
         match &var.pointer {
             None => var.pointer = Some(new),
-            Some(old) if old.size() != size || old.is_float() != float => {
+            Some(old) if old.size(word) != size || old.is_float() != float => {
                 var.mixed = true;
             }
             Some(old) if is_plain(old) && !is_plain(&new) => var.pointer = Some(new),
@@ -245,10 +250,11 @@ impl Inference<'_> {
         match e {
             Expr::Var(v) => self.vars[*v].signed += if signed { weight } else { -weight },
             Expr::Load { addr, size, float: false } if *size < 8 => {
+                let word = self.body.func.word;
                 // Bytes read through a pointer: text or raw data.
                 if let Some(v) = base_variable(addr, &self.vars) {
                     if let Some(t) = &mut self.vars[v].pointer {
-                        if t.size() == *size && is_plain(t) && !signed {
+                        if t.size(word) == *size && is_plain(t) && !signed {
                             *t = CType::Int(*size, false);
                         }
                     }
@@ -323,8 +329,10 @@ impl Inference<'_> {
                             self.set_declared(e, &t);
                         }
                         // A pointer read from memory makes that memory hold pointers.
-                        if let (Expr::Load { addr, size: 8, .. }, Some(t)) = (e, self.type_of(&Expr::Var(*v))) {
-                            self.access(addr, 8, false, Some(t));
+                        if let (Expr::Load { addr, size, .. }, Some(t)) = (e, self.type_of(&Expr::Var(*v))) {
+                            if *size == body.func.word {
+                                self.access(addr, *size, false, Some(t));
+                            }
                         }
                     }
                     Stmt::Store { addr, size, float, value } => {
@@ -400,6 +408,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
             }
         }
     }
+    let word = body.func.word;
     let vars = (0..count)
         .map(|v| {
             let (var, e) = (&body.func.vars[v], &state.vars[v]);
@@ -409,7 +418,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
             if let Some(t) = &e.declared {
                 return t.clone();
             }
-            if let (Some(t), 8) = (&e.pointer, var.size) {
+            if let Some(t) = e.pointer.as_ref().filter(|_| var.size == word) {
                 return if e.mixed { CType::Int(1, false) } else { t.clone() }.pointer();
             }
             match var.size {
@@ -426,15 +435,15 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
                 (_, Some(CType::Char)) => CType::Char,
                 ([], Some(t)) => t.clone(),
                 ([(size, float)], t) => match t {
-                    Some(t) if t.size() == *size && t.is_float() == *float => t.clone(),
+                    Some(t) if t.size(word) == *size && t.is_float() == *float => t.clone(),
                     _ if *size == 1 => CType::Char,
                     _ => element(*size, *float),
                 },
                 ([], None) => CType::Int(1, false),
-                (_, Some(t)) if state.object_sizes[i].contains(&(t.size(), t.is_float())) => t.clone(),
+                (_, Some(t)) if state.object_sizes[i].contains(&(t.size(word), t.is_float())) => t.clone(),
                 _ => CType::Int(1, false),
             };
-            if t.size() == 0 || length % i64::from(t.size()) != 0 { CType::Int(1, false) } else { t }
+            if t.size(word) == 0 || length % i64::from(t.size(word)) != 0 { CType::Int(1, false) } else { t }
         })
         .collect();
     let mut typed = Typed { vars, objects, result: CType::Void };
@@ -460,14 +469,14 @@ fn result_type(state: &Inference, body: &Body, role: Option<CType>) -> CType {
         Returns::Nothing | Returns::Unknown => CType::Void,
         Returns::Float(s) => CType::Float(s),
         Returns::Int(size) => {
-            if let Some(t) = role.filter(|t| t.size() == size) {
+            if let Some(t) = role.filter(|t| t.size(body.func.word) == size) {
                 return t;
             }
             let values = body.func.blocks.iter().filter_map(|b| match &b.term {
                 Term::Return(v) => v.first(),
                 _ => None,
             });
-            let pointer = values.filter_map(|e| state.type_of(e)).find(|t| t.is_pointer() && size == 8);
+            let pointer = values.filter_map(|e| state.type_of(e)).find(|t| t.is_pointer() && size == body.func.word);
             let mixed = |t: &CType| matches!(t, CType::Function);
             pointer.filter(|t| !mixed(t)).unwrap_or(CType::Int(size, true))
         }
@@ -488,7 +497,7 @@ pub fn infer_all(bodies: &[Body], cx: &Context) -> (Vec<Typed>, Shared) {
                 let kind = match body.param_vars.get(i).copied().flatten() {
                     Some(v) => t.vars[v].clone(),
                     None if p.float => CType::Float(p.size),
-                    None => role.filter(|r| r.size() == p.size).unwrap_or(CType::Int(p.size, true)),
+                    None => role.filter(|r| r.size(body.func.word) == p.size).unwrap_or(CType::Int(p.size, true)),
                 };
                 shared.params.insert((body.addr, i), kind);
             }
@@ -536,7 +545,9 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
     let mut note = |base: u64, offset: i64, indexed: bool, access: Option<(u8, bool)>, t: Option<CType>| {
         // Accesses at a fixed distance inside a named object belong to it.
         let at = base.wrapping_add(offset as u64);
-        let start = cx.program.object_containing(at).unwrap_or(if indexed { base } else { at });
+        // `table[x - 1]` starts at the base, not before it.
+        let inside = if indexed && offset < 0 { base } else { at };
+        let start = cx.program.object_containing(inside).unwrap_or(if indexed { base } else { at });
         let usage = globals.entry(start).or_default();
         if let Some(a) = access {
             if !usage.sizes.contains(&a) {
@@ -601,6 +612,19 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
             }
             b.term.exprs().into_iter().for_each(|e| look(e, None));
         }
+    }
+    for body in bodies {
+        body.func.for_each_expr(&mut |e| {
+            e.visit(&mut |e| {
+                let Expr::Call(c) = e else { return };
+                for (i, a) in c.args.iter().enumerate() {
+                    let Expr::Addr(a) = a else { continue };
+                    let Some(usage) = globals.get_mut(a) else { continue };
+                    let text = cx.program.image.c_string(*a).map_or(0, |t| t.len() as u64 + 1);
+                    usage.binary |= cx.argument_extent(c, i).is_some_and(|n| n > text + 3);
+                }
+            })
+        });
     }
     shared.globals = globals;
 }

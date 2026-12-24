@@ -21,12 +21,13 @@ impl CType {
         CType::Pointer(Box::new(self))
     }
 
-    pub fn size(&self) -> u8 {
+    /// Size in bytes, given the size of an address.
+    pub fn size(&self, word: u8) -> u8 {
         match self {
             CType::Void => 0,
             CType::Int(s, _) | CType::Float(s) => *s,
             CType::Char => 1,
-            CType::Pointer(_) | CType::Function => 8,
+            CType::Pointer(_) | CType::Function => word,
             // The content of a type known only by name is not known.
             CType::Named(_) => 0,
         }
@@ -112,7 +113,7 @@ pub fn parse_prototype(text: &str, abi: Abi) -> Option<Prototype> {
 
 fn parse_type(text: &str, abi: Abi) -> Option<CType> {
     let stars = text.matches('*').count();
-    let long = if abi == Abi::Win64 { 4 } else { 8 };
+    let long = abi.long();
     let base = text.replace('*', " ").replace("const ", " ");
     let words: Vec<&str> = base.split_whitespace().collect();
     let mut t = match words.join(" ").as_str() {
@@ -125,14 +126,15 @@ fn parse_type(text: &str, abi: Abi) -> Option<CType> {
         "unsigned" | "unsigned int" => CType::Int(4, false),
         "long" => CType::Int(long, true),
         "unsigned long" => CType::Int(long, false),
-        "long long" | "ssize_t" | "ptrdiff_t" | "time_t" | "clock_t" if words[0] != "clock_t" || long == 8 => {
-            CType::Int(8, true)
-        }
-        "clock_t" => CType::Int(4, true),
-        "size_t" | "unsigned long long" => CType::Int(8, false),
+        "ssize_t" | "ptrdiff_t" => CType::Int(abi.word(), true),
+        "size_t" => CType::Int(abi.word(), false),
+        "clock_t" => CType::Int(long, true),
+        "time_t" if abi == Abi::X86 => CType::Int(4, true),
+        "long long" | "time_t" | "off64_t" => CType::Int(8, true),
+        "unsigned long long" => CType::Int(8, false),
         "float" => CType::Float(4),
         "double" => CType::Float(8),
-        "off_t" => CType::Int(8, true),
+        "off_t" => CType::Int(abi.word(), true),
         "pid_t" | "BOOL" => CType::Int(4, true),
         "mode_t" | "uid_t" | "gid_t" | "socklen_t" | "DWORD" => CType::Int(4, false),
         "wchar_t" if abi == Abi::Win64 => CType::Int(2, false),

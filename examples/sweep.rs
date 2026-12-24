@@ -8,7 +8,7 @@ fn main() {
         let mut at = 0;
         while at < s.data.len() {
             let addr = s.addr + at as u64;
-            let len = match bgh::x64::decode(&s.data[at..], addr) {
+            let len = match bgh::x64::decode(&s.data[at..], addr, image.arch == bgh::image::Arch::X64) {
                 Some(i) => {
                     let _ = writeln!(out, "{addr:x}\t{i}");
                     i.len as usize

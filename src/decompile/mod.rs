@@ -10,38 +10,60 @@
 mod build;
 mod emit;
 mod graph;
+mod imports;
 pub mod ir;
 mod lift;
 mod optimize;
+mod pairs;
 mod signature;
 mod simplify;
 mod split;
 mod ssa;
+mod stackargs;
 mod structure;
 pub mod switch;
 mod types;
 mod vector;
+mod x87;
 
 pub use emit::{Output, SourceFile};
 
 use crate::ctype::CType;
+use crate::image::Abi;
 use crate::model::{Function, Program};
+use crate::x64::Insn;
 use build::StackObject;
 use ir::*;
 use signature::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Context<'a> {
     pub program: &'a Program,
-    signatures: HashMap<u64, Signature>,
+    signatures: BTreeMap<u64, Signature>,
     /// Registers each function changes, itself or through its calls, as bits.
-    changes: HashMap<u64, u64>,
+    changes: BTreeMap<u64, u64>,
+    /// Functions that leave their result on the x87 stack, or not, once known.
+    x87_results: BTreeMap<u64, bool>,
+    /// Imports called through a copy of their pointer, by address of the call.
+    imports: BTreeMap<u64, String>,
 }
 
 impl Context<'_> {
     fn library(&self, name: &str) -> Option<Signature> {
         let p = self.program.pack.prototype(name, &self.program.image)?;
         Some(Signature::from_prototype(p, self.program.image.abi))
+    }
+
+    /// Whether a call leaves a result on the x87 stack, when it is known.
+    fn float_result(&self, call: &Insn, target: Option<u64>) -> Option<bool> {
+        let import = match target {
+            Some(t) => match self.x87_results.get(&t) {
+                Some(&known) => return Some(known),
+                None => self.program.functions.get(&t).and_then(|f| f.forwards.clone()),
+            },
+            None => build::called_import(self, call),
+        };
+        Some(self.program.pack.prototype(&import?, &self.program.image)?.result.is_float())
     }
 
     /// Bytes a called function accesses through one of its pointer arguments.
@@ -55,7 +77,7 @@ impl Context<'_> {
         match (&call.callee, call.declared(index)) {
             (_, Some(CType::Pointer(t))) => match **t {
                 CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),
-                CType::Pointer(_) => Some(8),
+                CType::Pointer(_) => Some(u64::from(self.program.image.abi.word())),
                 _ => None,
             },
             (Callee::Address(a), _) => self.signatures.get(a)?.params.get(index)?.extent,
@@ -83,6 +105,8 @@ struct Facts {
     variadic: bool,
     int_result: Leaves,
     float_result: Leaves,
+    /// The upper half of a 64-bit result is computed as well.
+    wide_result: bool,
     ends_with_nop: bool,
     /// Calls whose result is used, with its kind.
     used_results: Vec<(u64, Returns)>,
@@ -96,11 +120,18 @@ struct Leaves {
     calls: Vec<u64>,
 }
 
-pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
+pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
     let order = callees_first(program, only);
     let changes = build::changed_registers(program, &order);
-    let mut cx = Context { program, signatures: HashMap::new(), changes };
-    let mut facts: HashMap<u64, Facts> = HashMap::new();
+    let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), imports: BTreeMap::new() };
+    cx.imports = order.iter().flat_map(|a| imports::through_pointers(&cx, &program.functions[a])).collect();
+    if program.image.abi == Abi::X86 {
+        for addr in &order {
+            let returns = x87::depths(&program.functions[addr], &cx).returns;
+            cx.x87_results.insert(*addr, returns);
+        }
+    }
+    let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
     let mut failed: BTreeSet<u64> = BTreeSet::new();
     for &addr in &order {
         let Some((_, f)) = guarded(|| analyse(&program.functions[&addr], &cx, None, None)) else {
@@ -136,6 +167,12 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
         let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
         let (mut body, _) = analyse(&program.functions[&addr], &cx, Some(&signature), signature.returns);
         ssa::split_critical_edges(&mut body.func);
+        if program.image.abi == Abi::X86 {
+            optimize::restore_table_starts(&mut body.func, &|from, to| {
+                let section = |a| program.image.section_at(a).map(|s| s.addr);
+                section(from) != section(to) || !program.objects.contains_key(&from)
+            });
+        }
         optimize::sink_updates(&mut body.func);
         ssa::destruct(&mut body.func);
         optimize::merge_blocks(&mut body.func);
@@ -146,6 +183,7 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
         optimize::duplicate_returns(&mut body.func);
         optimize::merge_blocks(&mut body.func);
         split::avoid_gotos(&mut body.func);
+        name_ends(&mut body);
         body
     });
     for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
@@ -154,6 +192,37 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
     cx.signatures.retain(|addr, _| !failed.contains(addr));
     let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
     emit::write(&cx, bodies, failed)
+}
+
+/// A loop stops at the end of the array it started in, even when another object
+/// starts at the same address.
+fn name_ends(body: &mut Body) {
+    let mut pointers: BTreeMap<VarId, i64> = BTreeMap::new();
+    for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, Expr::Stack(k)) = s {
+            pointers.insert(*v, *k);
+        }
+    }
+    let objects = &body.objects;
+    let word = body.func.word;
+    body.func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Bin(op, _, a, b) = e else { return };
+            if !op.is_compare() {
+                return;
+            }
+            for (v, end) in [(0, 1), (1, 0)] {
+                let sides = [&**a, &**b];
+                let (Expr::Var(v), Expr::Stack(k)) = (sides[v], sides[end]) else { continue };
+                let from = pointers.get(v).and_then(|p| objects.iter().find(|o| (o.start..o.end).contains(p) && o.end == *k));
+                if let Some(o) = from.filter(|o| objects.iter().any(|x| x.start == o.end)) {
+                    let place = Expr::bin(Bin::Add, word, Expr::Stack(o.start), Expr::int((o.end - o.start) as u64, word));
+                    *(if end == 0 { &mut *a } else { &mut *b }) = Box::new(place);
+                    return;
+                }
+            }
+        })
+    });
 }
 
 /// Runs the work on one function. An error in this program while it handles an
@@ -188,12 +257,12 @@ fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Op
 }
 
 /// Functions to decompile, called functions before their callers.
-fn callees_first(program: &Program, only: Option<&HashSet<u64>>) -> Vec<u64> {
+fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
     let own: Vec<&Function> = program.own_functions().collect();
-    let own_set: HashSet<u64> = own.iter().map(|f| f.addr).collect();
+    let own_set: BTreeSet<u64> = own.iter().map(|f| f.addr).collect();
     let roots: Vec<u64> =
         own.iter().map(|f| f.addr).filter(|a| only.is_none_or(|o| o.contains(a))).collect();
-    let mut seen: HashSet<u64> = HashSet::new();
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
     let mut order = Vec::new();
     for root in roots {
         if !seen.insert(root) {
@@ -231,8 +300,12 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let built = build::build(source, cx);
     let mut func = built.func;
     let entries = ssa::construct(&mut func);
-    let int_result = result_leaves(&func, 0);
-    let float_result = result_leaves(&func, 1);
+    let int_result = result_leaves(&func, 0, cx.program.image.got);
+    let mut float_result = result_leaves(&func, 1, None);
+    if cx.x87_results.get(&source.addr) == Some(&true) {
+        float_result.size = Some(8);
+    }
+    let wide_result = abi == Abi::X86 && result_leaves(&func, 2, cx.program.image.got).size.is_some();
 
     // Mark received values, so that later steps can recognise them.
     let mut received: BTreeMap<usize, VarId> = BTreeMap::new();
@@ -241,7 +314,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
             received.insert(location, var);
         }
     }
-    let first_stack = if abi == crate::image::Abi::Win64 { 4 } else { 0 };
+    let first_stack = if abi == Abi::Win64 { 4 } else { 0 };
     let mut on_stack: BTreeMap<usize, VarId> = BTreeMap::new();
     for (&slot, location) in &built.stack_params {
         if let Some(&var) = entries.get(location).filter(|_| slot >= first_stack) {
@@ -249,7 +322,12 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         }
     }
     // Before the result is known, keep what the function seems to compute.
-    let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(8) };
+    let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(abi.word()) };
+    if abi == Abi::X86 {
+        if let Some(&eax) = received.get(&0) {
+            forget_returned(&mut func, eax);
+        }
+    }
     set_return_values(&mut func, returns.unwrap_or(provisional));
     for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
         func.vars[v].param = Some(i);
@@ -281,7 +359,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
             params = s.params.clone();
         }
         None => {
-            let mut places = parameter_places(abi, &received, &on_stack, &built.save_order);
+            let mut places = parameter_places(&func, abi, &received, &on_stack, &built.save_order);
             if let Some(named) = named {
                 let ints = &int_registers(abi)[..named];
                 places.retain(|p| matches!(p, Place::Register(r) if ints.contains(r)));
@@ -293,7 +371,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
                 };
                 let float = matches!(place, Place::Register(r) if r >= VECTOR) || var.is_some_and(|v| func.vars[v].float);
                 let saved = built.save_order.iter().find(|s| Place::Register(s.0) == place).map(|s| s.1);
-                let size = var.map(|v| func.vars[v].size).or(saved).unwrap_or(8);
+                let size = var.map(|v| func.vars[v].size).or(saved).unwrap_or(abi.word());
                 params.push(Param { place, size, float, extent: var.and_then(|v| pointer_extent(&func, v)) });
                 param_vars.push(var);
             }
@@ -313,6 +391,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         variadic: named.is_some() && !params.is_empty(),
         int_result,
         float_result,
+        wide_result,
         ends_with_nop: ends_with_nop(source),
         used_results,
     };
@@ -337,11 +416,11 @@ fn ends_with_nop(source: &Function) -> bool {
     })
 }
 
-fn result_leaves(func: &Func, which: usize) -> Leaves {
-    let mut definition: HashMap<VarId, &Stmt> = HashMap::new();
-    let mut phi: HashMap<VarId, &Phi> = HashMap::new();
-    let mut other_use: HashSet<VarId> = HashSet::new();
-    let mut call_of: HashMap<VarId, u64> = HashMap::new();
+fn result_leaves(func: &Func, which: usize, got: Option<u64>) -> Leaves {
+    let mut definition: BTreeMap<VarId, &Stmt> = BTreeMap::new();
+    let mut phi: BTreeMap<VarId, &Phi> = BTreeMap::new();
+    let mut other_use: BTreeSet<VarId> = BTreeSet::new();
+    let mut call_of: BTreeMap<VarId, u64> = BTreeMap::new();
     let mut queue: Vec<&Expr> = Vec::new();
     for b in &func.blocks {
         for p in &b.phis {
@@ -381,7 +460,8 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
     }
     let mut out = Leaves::default();
     let mut constant = false;
-    let mut seen: HashSet<VarId> = HashSet::new();
+    let mut certain = true;
+    let mut seen: BTreeSet<VarId> = BTreeSet::new();
     while let Some(e) = queue.pop() {
         let Expr::Var(v) = e else { continue };
         if !seen.insert(*v) {
@@ -391,7 +471,10 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
             queue.extend(p.args.iter().map(|a| &a.1));
             continue;
         }
-        let Some(Stmt::Assign(_, value)) = definition.get(v) else { continue };
+        let Some(Stmt::Assign(_, value)) = definition.get(v) else {
+            certain = false;
+            continue;
+        };
         let mut inner = value;
         while let Expr::Cast(_, _, _, x) = inner {
             inner = x;
@@ -402,7 +485,12 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
                 continue;
             }
         }
-        if other_use.contains(v) || matches!(value, Expr::Unknown(..)) {
+        let position = matches!(value, Expr::Addr(a) if Some(*a) == got);
+        if other_use.contains(v) || matches!(value, Expr::Unknown(..)) || position {
+            certain = false;
+            continue;
+        }
+        if which == 2 && !is_upper_half(value, &definition) {
             continue;
         }
         let size = match value {
@@ -414,9 +502,14 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
             }
             // Zero is loaded in the same way for every type.
             Expr::Const(0, _) => continue,
+            _ if which == 0 => func.word,
             _ => 8,
         };
         out.size = out.size.max(Some(size));
+    }
+    // `edx` often holds something unrelated: every path must set it.
+    if which == 2 && !certain {
+        out.size = None;
     }
     if constant && out.size.is_none() {
         out.size = Some(4);
@@ -424,18 +517,38 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
     out
 }
 
+/// Whether a value left in `edx` can be the upper half of a result, and not
+/// what a division or a multiplication always leaves there.
+fn is_upper_half(value: &Expr, definition: &BTreeMap<VarId, &Stmt>) -> bool {
+    let mut value = value;
+    loop {
+        value = match value {
+            Expr::Cast(Cast::Trunc, 8, 4, x) => x,
+            Expr::Bin(Bin::Shr, 8, x, _) => x,
+            Expr::Var(v) => match definition.get(v) {
+                Some(Stmt::Assign(_, e)) => e,
+                _ => return true,
+            },
+            Expr::Bin(Bin::Mul, 8, x, _) => return !matches!(**x, Expr::Cast(_, 4, 8, _)),
+            Expr::Bin(op, size, ..) => return *size == 8 || !matches!(op, Bin::SRem | Bin::URem),
+            _ => return true,
+        }
+    }
+}
+
 fn own_result(f: &Facts) -> Returns {
     match (f.float_result.size, f.int_result.size) {
         (Some(s), _) => Returns::Float(s),
+        (None, _) if f.wide_result => Returns::Int(8),
         (None, Some(s)) => Returns::Int(s),
         _ => Returns::Unknown,
     }
 }
 
-fn decide_returns(program: &Program, facts: &HashMap<u64, Facts>) -> HashMap<u64, Returns> {
-    let mut out: HashMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
+fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u64, Returns> {
+    let mut out: BTreeMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
     // Callers that only read the low bits show the real size of a result.
-    let mut widest: HashMap<u64, u8> = HashMap::new();
+    let mut widest: BTreeMap<u64, u8> = BTreeMap::new();
     for (callee, kind) in facts.values().flat_map(|f| &f.used_results) {
         if let Returns::Int(s) = kind {
             let w = widest.entry(*callee).or_default();
@@ -490,15 +603,15 @@ fn decide_returns(program: &Program, facts: &HashMap<u64, Facts>) -> HashMap<u64
         }
         // Some functions have a fixed role, and their result is always used.
         if let Some(p) = program.pack.role(&program.functions[addr].name, &program.image) {
-            *r = Returns::Int(p.result.size());
+            *r = Returns::Int(p.result.size(program.image.abi.word()));
         }
     }
     out
 }
 
 fn used_results(func: &Func) -> Vec<(u64, Returns)> {
-    let mut callee_at: HashMap<u64, u64> = HashMap::new();
-    let mut result: HashMap<VarId, u64> = HashMap::new();
+    let mut callee_at: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut result: BTreeMap<VarId, u64> = BTreeMap::new();
     func.for_each_expr(&mut |e| {
         e.visit(&mut |e| {
             if let Expr::Call(c) = e {
@@ -510,7 +623,7 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     });
     let mut out = Vec::new();
     // Values that only reach a `return` say nothing: the register is always there.
-    let mut look = |e: &Expr, result: &HashMap<VarId, u64>, top: bool| {
+    let mut look = |e: &Expr, result: &BTreeMap<VarId, u64>, top: bool| {
         e.visit(&mut |x| match x {
             Expr::Var(v) => {
                 if let Some(a) = result.get(v) {
@@ -521,6 +634,11 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
                 if let Callee::Address(a) = c.callee {
                     let kind = if c.float { Returns::Float(c.size) } else { Returns::Int(c.size) };
                     out.push((a, kind));
+                }
+            }
+            Expr::Unknown(size, site) if site & HIGH_HALF != 0 => {
+                if let Some(a) = callee_at.get(&(site & !HIGH_HALF)).filter(|_| *size >= 4) {
+                    out.push((*a, Returns::Int(8)));
                 }
             }
             Expr::Unknown(size, site) if *site != 0 => {
@@ -552,14 +670,47 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     out
 }
 
+/// A function that leaves `eax` alone does not return what it held before.
+fn forget_returned(func: &mut Func, eax: VarId) {
+    let word = func.word;
+    let mut returned: BTreeSet<VarId> = BTreeSet::new();
+    let clear = |e: &mut Expr, returned: &mut BTreeSet<VarId>| match e {
+        Expr::Var(v) if *v == eax => *e = Expr::Unknown(word, 0),
+        Expr::Var(v) => {
+            returned.insert(*v);
+        }
+        _ => {}
+    };
+    for b in &mut func.blocks {
+        if let Term::Return(values) = &mut b.term {
+            clear(&mut values[0], &mut returned);
+        }
+    }
+    loop {
+        let before = returned.len();
+        for b in &mut func.blocks {
+            for p in b.phis.iter_mut().filter(|p| returned.contains(&p.var)).collect::<Vec<_>>() {
+                p.args.iter_mut().for_each(|a| clear(&mut a.1, &mut returned));
+            }
+        }
+        if returned.len() == before {
+            return;
+        }
+    }
+}
+
 /// Keeps the one value the function really returns.
 fn set_return_values(func: &mut Func, returns: Returns) {
+    let word = func.word;
     for b in &mut func.blocks {
         if let Term::Return(values) = &mut b.term {
             let (rax, xmm0) = (values[0].clone(), values[1].clone());
             *values = match returns {
                 Returns::Nothing | Returns::Unknown => Vec::new(),
-                Returns::Int(s) => vec![Expr::cast(Cast::Trunc, 8, s, rax)],
+                Returns::Int(8) if word == 4 => {
+                    vec![stackargs::join(rax, values.get(2).cloned().unwrap_or(Expr::Unknown(4, 0)))]
+                }
+                Returns::Int(s) => vec![Expr::cast(Cast::Trunc, word, s, rax)],
                 Returns::Float(s) => {
                     vec![Expr::cast(Cast::BitsToFloat, s, s, Expr::cast(Cast::Trunc, 8, s, xmm0))]
                 }
@@ -590,7 +741,8 @@ fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>]) -> bool 
 }
 
 fn parameter_places(
-    abi: crate::image::Abi,
+    func: &Func,
+    abi: Abi,
     received: &BTreeMap<usize, VarId>,
     on_stack: &BTreeMap<usize, VarId>,
     save_order: &[(usize, u8)],
@@ -601,7 +753,7 @@ fn parameter_places(
     let variadic = save_order.len() >= ints.len() + floats.len() - 1;
     let used = |r: &usize| received.contains_key(r) || (!variadic && save_order.iter().any(|s| s.0 == *r));
     let mut out = Vec::new();
-    if abi == crate::image::Abi::Win64 {
+    if abi == Abi::Win64 {
         let count = (0..4).rev().find(|&i| used(&ints[i]) || used(&floats[i])).map_or(0, |i| i + 1);
         let count = on_stack.keys().max().map_or(count, |m| m + 1);
         for i in 0..count {
@@ -610,6 +762,21 @@ fn parameter_places(
                 0..=3 => Place::Register(ints[i]),
                 _ => Place::Stack(i),
             });
+        }
+        return out;
+    }
+    if abi == Abi::X86 {
+        let mut registers: Vec<usize> = ints.iter().chain(&floats).copied().filter(|r| received.contains_key(r)).collect();
+        // `fastcall` starts with ecx.
+        if !received.contains_key(&0) {
+            registers.sort_by_key(|&r| (r >= VECTOR, r));
+        }
+        out.extend(registers.into_iter().map(Place::Register));
+        let end = on_stack.keys().max().map_or(0, |m| m + 1);
+        let mut slot = 0;
+        while slot < end {
+            out.push(Place::Stack(slot));
+            slot += on_stack.get(&slot).map_or(1, |v| usize::from(func.vars[*v].size.div_ceil(4)));
         }
         return out;
     }
@@ -630,7 +797,7 @@ fn parameter_places(
 /// Size of the memory behind a pointer, when it is only read and written at
 /// fixed positions.
 fn pointer_extent(func: &Func, v: VarId) -> Option<u64> {
-    if func.vars[v].size != 8 || func.vars[v].float {
+    if func.vars[v].size != func.word || func.vars[v].float {
         return None;
     }
     let mut extent = 0;

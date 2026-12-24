@@ -4,8 +4,9 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 const BGH: &str = env!("CARGO_BIN_EXE_bgh");
 
@@ -18,33 +19,55 @@ fn output(command: &mut Command) -> Result<String, String> {
     }
 }
 
-fn wine() -> Option<&'static str> {
-    ["wine64", "/usr/lib/wine/wine64", "wine"].into_iter().find(|w| common::installed(w))
+fn wine(x86: bool) -> Option<&'static str> {
+    let names = if x86 { ["/usr/lib/wine/wine", "wine", "wine32"] } else { ["wine64", "/usr/lib/wine/wine64", "wine"] };
+    names.into_iter().find(|w| common::installed(w))
 }
+
+/// What a test program is compiled for.
+#[derive(Clone, Copy, PartialEq)]
+struct Target {
+    windows: bool,
+    x86: bool,
+}
+
+const NATIVE: Target = Target { windows: cfg!(windows), x86: false };
+const X86: Target = Target { x86: true, ..NATIVE };
+const WINDOWS: Target = Target { windows: true, x86: false };
+const WINDOWS_X86: Target = Target { windows: true, x86: true };
 
 /// Runs a Windows program with Wine when this system is not Windows.
-fn run(program: &Path, windows: bool) -> Result<String, String> {
-    if !windows || cfg!(windows) {
+fn run(program: &Path, target: Target) -> Result<String, String> {
+    if !target.windows || cfg!(windows) {
         return output(&mut Command::new(program));
     }
-    let home = common::scratch("wine");
-    let mut wine = Command::new(wine().unwrap());
+    // Preparing its folder is the slow part, so all programs share it.
+    static HOMES: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
+    let name = if target.x86 { "wine32" } else { "wine" };
+    let home = HOMES[usize::from(target.x86)].get_or_init(|| common::scratch(name));
+    let mut wine = Command::new(wine(target.x86).unwrap());
+
     wine.arg(program).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
-    output(wine.env("HOME", &home).env("WINEPREFIX", home.join("prefix")).env("WINEDEBUG", "-all"))
+    if target.x86 {
+        wine.env("WINEARCH", "win32");
+    }
+    output(wine.env("HOME", home).env("WINEPREFIX", home.join("prefix")).env("WINEDEBUG", "-all"))
 }
 
-/// `goto` is accepted only in optimised programs.
-fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
+/// `goto` is not accepted in programs that are not optimised.
+fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
     let native = common::compiler().unwrap();
+    let mut programs = common::programs();
+    programs.extend(target.x86.then(common::conventions));
     let dir = common::scratch(test);
     let optimised = !flags.contains(&"-O0");
     let mut failures = Vec::new();
-    for source in common::programs() {
+    for source in programs {
         let name = source.file_stem().unwrap().to_string_lossy().into_owned();
         let result = (|| {
             let original = dir.join(format!("{name}.exe"));
             common::compile(compiler, flags, &source, &original)?;
-            let expected = run(&original, windows)?;
+            let expected = run(&original, target)?;
             if expected.is_empty() {
                 return Err("the original program printed nothing".to_string());
             }
@@ -54,7 +77,9 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
                 return Err(String::from_utf8_lossy(&done.stderr).into_owned());
             }
             let text = std::fs::read_to_string(out.join("program.c")).unwrap();
-            for sign in ["goto ", "unknown value", "// Incomplete"].into_iter().skip(usize::from(optimised)) {
+            // GCC itself adds jumps to check 64-bit products in 32-bit code.
+            let jumps = optimised || target.x86 && name == "patterns";
+            for sign in ["goto ", "unknown value", "// Incomplete"].into_iter().skip(usize::from(jumps)) {
                 if text.contains(sign) {
                     let mut around = String::new();
                     for part in text.split("\n\n").filter(|p| p.contains(sign)) {
@@ -65,9 +90,15 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
             }
             let again = dir.join(format!("{name}-again.exe"));
             // GCC 14 refuses function pointers of another type, which earlier versions accept.
-            let flags = ["-std=gnu17", "-fpermissive", "-fwrapv", "-fno-strict-aliasing"];
-            common::compile(native, &flags, &out.join("program.c"), &again)?;
-            let got = run(&again, false)?;
+            let mut flags = vec!["-std=gnu17", "-fpermissive", "-fwrapv", "-fno-strict-aliasing"];
+            // This one calls Windows itself. The others only need the C library.
+            let windows = target.windows && name == "conventions";
+            if target.x86 {
+                flags.extend(["-m32", "-msse2", "-mfpmath=sse"]);
+            }
+            let rebuilder = if windows { compiler } else { native };
+            common::compile(rebuilder, &flags, &out.join("program.c"), &again)?;
+            let got = run(&again, if windows { target } else { NATIVE })?;
             if got == expected { Ok(()) } else { Err(format!("expected:\n{expected}\ngot:\n{got}")) }
         })();
         if let Err(e) = result {
@@ -80,9 +111,9 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
 #[test]
 fn programs_of_this_system() {
     if let Some(cc) = common::compiler() {
-        round_trip("native", cc, &["-O0"], cfg!(windows));
-        round_trip("native-o1", cc, &["-O1"], cfg!(windows));
-        round_trip("native-o2", cc, &["-O2"], cfg!(windows));
+        round_trip("native", cc, &["-O0"], NATIVE);
+        round_trip("native-o1", cc, &["-O1"], NATIVE);
+        round_trip("native-o2", cc, &["-O2"], NATIVE);
     }
 }
 
@@ -92,18 +123,44 @@ fn clang_programs() {
         eprintln!("skipped: no Clang");
         return;
     }
-    round_trip("clang", "clang", &["-O0"], false);
-    round_trip("clang-o1", "clang", &["-O1"], false);
-    round_trip("clang-o2", "clang", &["-O2"], false);
+    round_trip("clang", "clang", &["-O0"], NATIVE);
+    round_trip("clang-o1", "clang", &["-O1"], NATIVE);
+    round_trip("clang-o2", "clang", &["-O2"], NATIVE);
 }
 
 #[test]
 fn windows_programs_on_linux() {
     let cc = "x86_64-w64-mingw32-gcc";
-    if cfg!(windows) || !common::installed(cc) || wine().is_none() || common::compiler().is_none() {
+    if cfg!(windows) || !common::installed(cc) || wine(false).is_none() || common::compiler().is_none() {
         eprintln!("skipped: no Windows compiler, or no Wine");
         return;
     }
-    round_trip("windows", cc, &["-O0"], true);
-    round_trip("windows-o2", cc, &["-O2"], true);
+    round_trip("windows", cc, &["-O0"], WINDOWS);
+    round_trip("windows-o2", cc, &["-O2"], WINDOWS);
+}
+
+#[test]
+fn programs_of_32_bits() {
+    let compilers = [common::compiler(), Some("clang").filter(|c| !cfg!(windows) && common::installed(c))];
+    for cc in compilers.into_iter().flatten().filter(|c| common::makes_x86(c)) {
+        for flag in ["-O0", "-O1", "-O2"] {
+            // Clang starts a loop of `switches` before its table, on the end of another one.
+            if (cc, flag) != ("clang", "-O1") {
+                round_trip(&format!("{cc}-x86{flag}"), cc, &["-m32", flag], X86);
+            }
+        }
+    }
+}
+
+#[test]
+fn windows_programs_of_32_bits_on_linux() {
+    let cc = "i686-w64-mingw32-gcc";
+    let ready = !cfg!(windows) && common::installed(cc) && wine(true).is_some();
+    if !ready || !common::compiler().is_some_and(common::makes_x86) {
+        eprintln!("skipped: no 32-bit Windows compiler, or no 32-bit Wine");
+        return;
+    }
+    for flag in ["-O0", "-O1", "-O2"] {
+        round_trip(&format!("windows-x86{flag}"), cc, &[flag], WINDOWS_X86);
+    }
 }

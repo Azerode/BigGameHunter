@@ -6,7 +6,7 @@ use super::simplify::{as_mask, lane, simplify};
 use super::switch;
 use crate::image::Image;
 use crate::model::{relative_entry, IMPORTED, RELATIVE};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Expressions larger than this keep an intermediate variable.
 const MAX_INLINE: usize = 36;
@@ -53,7 +53,7 @@ fn read_constants(func: &mut Func, image: &Image) -> bool {
             }
             let Expr::Load { addr, size, float } = e else { return };
             let Expr::Addr(a) = **addr else { return };
-            if image.imports.contains_key(&a) && *size == 8 {
+            if image.imports.contains_key(&a) && *size == image.abi.word() {
                 *e = Expr::Addr(a | IMPORTED);
                 changed = true;
                 return;
@@ -64,7 +64,7 @@ fn read_constants(func: &mut Func, image: &Image) -> bool {
             let Some(v) = image.read_uint(a, u64::from(*size)) else { return };
             *e = if *float {
                 Expr::Float(if *size == 4 { f64::from(f32::from_bits(v as u32)) } else { f64::from_bits(v) }, *size)
-            } else if *size == 8 && v >= 0x1000 && image.section_at(v).is_some() {
+            } else if *size == image.abi.word() && v >= 0x1000 && image.section_at(v).is_some() {
                 Expr::Addr(v)
             } else {
                 Expr::int(v, *size)
@@ -117,7 +117,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, blocks: Vec::new(), vars: std::mem::take(&mut func.vars) };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars) };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -172,8 +172,10 @@ fn simplify_all(func: &mut Func) -> bool {
 /// Expressions that are as readable as a variable, so they replace it everywhere.
 fn is_trivial(e: &Expr) -> bool {
     match e {
-        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) => true,
+        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) | Expr::Thread(_) => true,
         Expr::Flags { .. } => true,
+        // Tests of the x87 status word only make sense as a whole.
+        e if e.nodes() < 40 && e.any(&mut |x| matches!(x, Expr::Bin(Bin::FStatus, ..))) => true,
         e if halves(e).is_some() => true,
         // Vector comparisons are used several times by the instructions that follow.
         Expr::Un(Un::Neg, ..) if e.nodes() < 12 => {
@@ -192,10 +194,22 @@ fn is_trivial(e: &Expr) -> bool {
             matches!(&**a, Expr::Bin(Bin::And, _, x, c) if c.as_const().is_some() && is_trivial(x))
         }
         // Address computations repeat in the source as well.
-        Expr::Bin(Bin::Add, 8, a, b) => {
-            matches!(**a, Expr::Stack(_) | Expr::Addr(_) | Expr::Var(_)) && b.as_const().is_some()
+        Expr::Bin(Bin::Add, size, a, b) => {
+            // In 32-bit programs, a sum with a variable may as well be a number.
+            let address = matches!(**a, Expr::Stack(_) | Expr::Addr(_)) || *size == 8 && matches!(**a, Expr::Var(_));
+            address && b.as_const().is_some()
         }
         Expr::Bin(Bin::Sub, 8, a, b) => matches!(**a, Expr::Var(_)) && b.as_const().is_some(),
+        _ => false,
+    }
+}
+
+/// Half of a 64-bit variable, which 32-bit code keeps in a register.
+fn is_half(e: &Expr) -> bool {
+    let Expr::Cast(Cast::Trunc, 8, 4, x) = e else { return false };
+    match &**x {
+        Expr::Var(_) => true,
+        Expr::Bin(Bin::Shr, 8, x, by) => by.is_const(32) && matches!(**x, Expr::Var(_)),
         _ => false,
     }
 }
@@ -243,14 +257,15 @@ fn halves(e: &Expr) -> Option<[Expr; 2]> {
 /// Gives the halves of vector registers their own variables, so that a loop
 /// over vectors reads like one over numbers.
 fn split_lanes(func: &mut Func) -> bool {
-    let next = |a: &Expr| Expr::bin(Bin::Add, 8, a.clone(), Expr::int(4, 8));
+    let word = func.word;
+    let next = |a: &Expr| Expr::bin(Bin::Add, word, a.clone(), Expr::int(4, word));
     let mut changed = false;
     for b in &mut func.blocks {
         let mut i = 0;
         while i < b.stmts.len() {
             if let Stmt::Store { addr, size: 8, value, .. } = &b.stmts[i] {
                 if let Some((size, values)) = pieces(value).filter(|_| !addr.reads_memory() && !value.reads_memory()) {
-                    let at = |i: usize| Expr::bin(Bin::Add, 8, addr.clone(), Expr::int(i as u64 * u64::from(size), 8));
+                    let at = |i: usize| Expr::bin(Bin::Add, word, addr.clone(), Expr::int(i as u64 * u64::from(size), word));
                     let new: Vec<Stmt> = values
                         .into_iter()
                         .enumerate()
@@ -329,7 +344,7 @@ fn split_lanes(func: &mut Func) -> bool {
         });
     }
     // Loop variables made of two halves.
-    let mut joined: HashMap<VarId, [Expr; 2]> = HashMap::new();
+    let mut joined: BTreeMap<VarId, [Expr; 2]> = BTreeMap::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
         if let Stmt::Assign(v, e) = s {
             if let Some(h) = halves(e) {
@@ -344,7 +359,7 @@ fn split_lanes(func: &mut Func) -> bool {
         .flat_map(|(b, block)| block.phis.iter().map(move |p| (b, p.var, p.args.clone())))
         .filter(|p| func.vars[p.1].size == 8 && !func.vars[p.1].float)
         .collect();
-    let mut chosen: HashSet<VarId> = phis.iter().map(|p| p.1).filter(|&v| !whole[v]).collect();
+    let mut chosen: BTreeSet<VarId> = phis.iter().map(|p| p.1).filter(|&v| !whole[v]).collect();
     loop {
         let before = chosen.len();
         for (_, v, args) in &phis {
@@ -366,7 +381,7 @@ fn split_lanes(func: &mut Func) -> bool {
     if !phis.iter().any(|p| chosen.contains(&p.1) && (vector(&p.2) || seen_halved[p.1])) {
         chosen.clear();
     }
-    let mut parts: HashMap<VarId, [VarId; 2]> = HashMap::new();
+    let mut parts: BTreeMap<VarId, [VarId; 2]> = BTreeMap::new();
     for (_, v, _) in &phis {
         if chosen.contains(v) {
             let origin = func.vars[*v].origin;
@@ -413,7 +428,7 @@ fn split_lanes(func: &mut Func) -> bool {
             }
         }
     }
-    let in_phi: HashSet<VarId> = func
+    let in_phi: BTreeSet<VarId> = func
         .blocks
         .iter()
         .flat_map(|b| &b.phis)
@@ -469,7 +484,7 @@ fn pieces(e: &Expr) -> Option<(u8, Vec<Expr>)> {
 }
 
 fn propagate(func: &mut Func) -> bool {
-    let mut value: HashMap<VarId, Expr> = HashMap::new();
+    let mut value: BTreeMap<VarId, Expr> = BTreeMap::new();
     // The next value of a loop variable is an assignment of its own.
     let mut joined = vec![false; func.vars.len()];
     for p in func.blocks.iter().flat_map(|b| &b.phis) {
@@ -487,7 +502,8 @@ fn propagate(func: &mut Func) -> bool {
                 let named = matches!(e, Expr::Const(..) | Expr::Float(..))
                     && matches!(func.vars[*v].origin, Origin::StackSlot(_));
                 let step = joined[*v] && matches!(e, Expr::Bin(Bin::Add | Bin::Sub, _, x, _) if matches!(**x, Expr::Var(_)));
-                if is_trivial(e) && pure && !named && !step && e.nodes() < if halves(e).is_some() { 80 } else { 24 } && !e.any(&mut |x| *x == Expr::Var(*v)) {
+                let half = func.word == 4 && is_half(e);
+                if (is_trivial(e) || half) && pure && !named && !step && e.nodes() < if halves(e).is_some() { 80 } else { 24 } && !e.any(&mut |x| *x == Expr::Var(*v)) {
                     value.insert(*v, e.clone());
                 }
             }
@@ -545,13 +561,13 @@ fn propagate(func: &mut Func) -> bool {
 fn is_atom(e: &Expr) -> bool {
     matches!(
         e,
-        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..)
+        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) | Expr::Thread(_)
     )
 }
 
 fn remove_dead(func: &mut Func) -> bool {
     let mut live = vec![false; func.vars.len()];
-    let mut definition: HashMap<VarId, (BlockId, usize, bool)> = HashMap::new();
+    let mut definition: BTreeMap<VarId, (BlockId, usize, bool)> = BTreeMap::new();
     let mut queue: Vec<VarId> = Vec::new();
     let mark = |e: &Expr, live: &mut Vec<bool>, queue: &mut Vec<VarId>| {
         e.visit(&mut |e| {
@@ -777,7 +793,7 @@ fn retype_floats(func: &mut Func) {
             _ => e.children().into_iter().for_each(|c| uses(c, votes)),
         }
     }
-    let mut definitions: HashMap<VarId, Option<u8>> = HashMap::new();
+    let mut definitions: BTreeMap<VarId, Option<u8>> = BTreeMap::new();
     let mut links: Vec<(VarId, VarId)> = Vec::new();
     for b in &func.blocks {
         for p in &b.phis {
@@ -790,7 +806,11 @@ fn retype_floats(func: &mut Func) {
             }
         }
         for s in &b.stmts {
-            s.exprs().into_iter().for_each(|e| uses(e, &mut votes));
+            match s {
+                // Memory takes the bits of any type.
+                Stmt::Store { addr, value: Expr::Var(_), .. } => uses(addr, &mut votes),
+                _ => s.exprs().into_iter().for_each(|e| uses(e, &mut votes)),
+            }
             if let Stmt::Assign(v, e) = s {
                 let bits = match e {
                     Expr::Cast(Cast::Zext, _, _, x) => x,
@@ -918,6 +938,7 @@ fn drop_leftovers(func: &mut Func) {
     }
     let mut merged = vec![0; func.vars.len()];
     let uses = func.use_counts();
+    let word = func.word;
     let mut visit = |replace: bool, merged: &mut Vec<usize>| {
         func.for_each_expr_mut(&mut |e| {
             e.visit_mut(&mut |e| {
@@ -932,7 +953,7 @@ fn drop_leftovers(func: &mut Func) {
                     Some(v) if !replace => merged[v] += 1,
                     Some(v) if meant[v] || merged[v] < uses[v] => {}
                     None if !replace => {}
-                    _ => *old = Expr::int(0, 8),
+                    _ => *old = Expr::int(0, word),
                 }
             })
         });
@@ -1252,7 +1273,7 @@ fn comparison_switches(func: &mut Func) {
 /// variable, so that they can share one name. Runs in SSA form.
 pub fn sink_updates(func: &mut Func) {
     let vars = &func.vars;
-    let mut partner: HashMap<VarId, Vec<VarId>> = HashMap::new();
+    let mut partner: BTreeMap<VarId, Vec<VarId>> = BTreeMap::new();
     for p in func.blocks.iter().flat_map(|b| &b.phis) {
         for (_, e) in &p.args {
             if let Expr::Var(v) = e {
@@ -1291,7 +1312,7 @@ pub fn sink_updates(func: &mut Func) {
     // `y = x + 1; if (x == 5) break; x = y;` becomes `if (x == 5) break; x = x + 1;`.
     let preds = func.predecessors();
     let counts = func.use_counts();
-    let mut only_edge: HashMap<VarId, Vec<BlockId>> = HashMap::new();
+    let mut only_edge: BTreeMap<VarId, Vec<BlockId>> = BTreeMap::new();
     for p in func.blocks.iter().flat_map(|b| &b.phis) {
         for (from, e) in &p.args {
             if let Expr::Var(v) = e {
@@ -1443,7 +1464,7 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, blocks: Vec::new(), vars: func.vars.clone() };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone() };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;
@@ -1549,4 +1570,41 @@ pub fn merge_blocks(func: &mut Func) {
             break;
         }
     }
+}
+
+/// In 32-bit code, `table[x - 1]` is one access from an address before the
+/// table. A test such as `x - 1 <= 6` shows where the table really starts.
+pub fn restore_table_starts(func: &mut Func, may_move: &dyn Fn(u64, u64) -> bool) {
+    let mut starts: BTreeMap<VarId, u64> = BTreeMap::new();
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| {
+            if let Expr::Bin(Bin::ULt | Bin::ULe, 4, a, b) = e {
+                for (x, limit) in [(a, b), (b, a)] {
+                    let Expr::Bin(Bin::Sub, 4, v, c) = &**x else { continue };
+                    if let (Expr::Var(v), Some(c), Some(_)) = (&**v, c.as_const(), limit.as_const()) {
+                        starts.insert(*v, c);
+                    }
+                }
+            }
+        })
+    });
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Bin(Bin::Add, 4, base, scaled) = e else { return };
+            let Expr::Addr(k) = **base else { return };
+            let (x, scale) = match &**scaled {
+                Expr::Bin(Bin::Mul, 4, x, s) => (&**x, s.as_const().unwrap_or(0)),
+                x => (x, 1),
+            };
+            let Expr::Var(v) = x else { return };
+            let Some(&first) = starts.get(v).filter(|_| scale > 0) else { return };
+            let start = k.wrapping_add(first.wrapping_mul(scale)) & mask(4);
+            if !may_move(k, start) {
+                return;
+            }
+            let index = Expr::bin(Bin::Sub, 4, x.clone(), Expr::int(first, 4));
+            let offset = if scale == 1 { index } else { Expr::bin(Bin::Mul, 4, index, Expr::int(scale, 4)) };
+            *e = Expr::bin(Bin::Add, 4, Expr::Addr(start), offset);
+        })
+    });
 }

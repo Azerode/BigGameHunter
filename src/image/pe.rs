@@ -87,7 +87,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     let mut image = Image {
         format: Format::Pe,
         arch,
-        abi: Abi::Win64,
+        abi: if arch == Arch::X86 { Abi::X86 } else { Abi::Win64 },
         library: characteristics & 0x2000 != 0,
         entry: (entry != 0).then(|| base.wrapping_add(entry)),
         base,
@@ -97,6 +97,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         exports: Vec::new(),
         libraries: Vec::new(),
         unwind: Vec::new(),
+        got: None,
         dotnet: directory(14).0 != 0,
     };
 
@@ -142,7 +143,21 @@ fn coff_symbols(pe: &Pe, image: &mut Image, table: u64, count: u64, strings: u64
             (false, true) => continue,
         };
         let addr = home.addr.wrapping_add(value);
+        let name = if image.arch == Arch::X86 { undecorated(&name) } else { name };
         image.symbols.push(Symbol { name, addr, size: 0, kind });
+    }
+}
+
+/// x86 compilers add `_` before C names, and `@8` after those of functions that
+/// remove 8 bytes of parameters. A leading `@` marks `fastcall`.
+fn undecorated(name: &str) -> String {
+    if let Some(import) = name.strip_prefix("__imp_") {
+        return format!("__imp_{}", undecorated(import));
+    }
+    let plain = name.strip_prefix(['_', '@']).unwrap_or(name);
+    match plain.rsplit_once('@') {
+        Some((n, bytes)) if !n.is_empty() && !bytes.is_empty() && bytes.bytes().all(|b| b.is_ascii_digit()) => n.to_string(),
+        _ => plain.to_string(),
     }
 }
 

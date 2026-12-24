@@ -2,9 +2,9 @@
 //! source language.
 
 use crate::decompile::switch;
-use crate::image::{Image, SymbolKind};
+use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::packs::{self, Detection, LanguagePack};
-use crate::x64::{decode, Insn, Operand};
+use crate::x64::{decode, Insn, Operand, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Limits that keep damaged or hostile files from exhausting memory.
@@ -84,6 +84,21 @@ impl Function {
         self.code.values()
     }
 
+    /// Register that receives the return address, when that is all the function
+    /// does. x86 code calls such helpers to learn its own position.
+    pub fn position_register(&self) -> Option<u8> {
+        let mut code = self.instructions().filter(|i| i.name != "endbr32");
+        let (Some(load), Some(end), None) = (code.next(), code.next(), code.next()) else { return None };
+        match (load.name, &load.operands[..]) {
+            ("mov", [Operand::Reg(r), Operand::Mem(m)])
+                if m.word == 4 && m.base == Some(RSP) && m.index.is_none() && m.disp == 0 && r.size == 4 && end.name == "ret" =>
+            {
+                Some(r.num)
+            }
+            _ => None,
+        }
+    }
+
     pub fn calls(&self) -> BTreeSet<u64> {
         self.instructions().filter(|i| i.name == "call").filter_map(Insn::target).collect()
     }
@@ -127,15 +142,23 @@ impl Program {
         program
     }
 
+    pub fn decode(&self, at: u64) -> Option<Insn> {
+        decode(self.image.bytes_at(at), at, self.image.arch == Arch::X64)
+    }
+
     /// Name of the import reached by a stub that only jumps to it.
     fn forwarded_import(&self, addr: u64) -> Option<String> {
         let mut at = addr;
         for _ in 0..2 {
-            let insn = decode(self.image.bytes_at(at), at)?;
+            let insn = self.decode(at)?;
             match (insn.name, insn.operands.first()) {
-                ("endbr64", _) => at = insn.end(),
+                ("endbr64" | "endbr32", _) => at = insn.end(),
                 ("jmp", Some(Operand::Mem(m))) if m.rip => {
                     return self.image.imports.get(&(m.disp as u64)).map(|i| i.name.clone());
+                }
+                ("jmp", Some(Operand::Mem(m))) if m.base == Some(RBX) && m.index.is_none() => {
+                    let slot = self.image.got?.wrapping_add(m.disp as u64) & 0xffff_ffff;
+                    return self.image.imports.get(&slot).map(|i| i.name.clone());
                 }
                 _ => return None,
             }
@@ -260,16 +283,23 @@ impl Program {
                     }
                 }
                 // The address of a function used as a value, such as a callback.
-                let address = match (insn.name, insn.operands.get(1)) {
-                    ("lea", Some(Operand::Mem(m))) if m.rip => m.disp as u64,
-                    ("mov", Some(Operand::Imm(v))) if *v > 0xffff => *v as u64,
+                let address = match (insn.name, &insn.operands[..]) {
+                    ("lea", [_, Operand::Mem(m)]) if m.rip => m.disp as u64,
+                    ("lea", [_, Operand::Mem(m)]) if m.index.is_none() => match self.image.got {
+                        Some(base) if m.base.is_some() => base.wrapping_add(m.disp as u64) & 0xffff_ffff,
+                        _ => continue,
+                    },
+                    ("mov", [_, Operand::Imm(v)]) | ("push", [Operand::Imm(v)]) if *v > 0xffff => *v as u64,
                     _ => continue,
                 };
                 if function.code.contains_key(&address) || !self.image.is_code(address) {
                     continue;
                 }
                 let bytes = self.image.bytes_at(address);
-                let prologue = [&[0x55][..], &[0xf3, 0x0f, 0x1e, 0xfa], &[0x48, 0x83, 0xec], &[0x53]];
+                let prologue: &[&[u8]] = match self.image.abi {
+                    Abi::X86 => &[&[0x55], &[0xf3, 0x0f, 0x1e, 0xfb], &[0x83, 0xec], &[0x53], &[0x56], &[0x57], &[0x8b, 0xff]],
+                    _ => &[&[0x55], &[0xf3, 0x0f, 0x1e, 0xfa], &[0x48, 0x83, 0xec], &[0x53]],
+                };
                 if prologue.iter().any(|p| bytes.starts_with(p)) {
                     references.push((address, Found::Referenced));
                 }
@@ -325,7 +355,7 @@ impl Program {
                     f.damaged = true;
                     break;
                 }
-                let Some(insn) = self.image.is_code(at).then(|| decode(self.image.bytes_at(at), at)).flatten()
+                let Some(insn) = self.image.is_code(at).then(|| self.decode(at)).flatten()
                 else {
                     f.damaged = true;
                     break;
@@ -408,7 +438,9 @@ impl Program {
 
     /// Functions worth showing: not import stubs, not runtime support code.
     pub fn own_functions(&self) -> impl Iterator<Item = &Function> {
-        self.functions.values().filter(|f| f.forwards.is_none() && !self.pack.is_runtime(&f.name))
+        self.functions.values().filter(|f| {
+            f.forwards.is_none() && !self.pack.is_runtime(&f.name) && f.position_register().is_none()
+        })
     }
 
     /// Name of the function whose address is stored in an import table entry,

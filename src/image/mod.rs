@@ -63,6 +63,20 @@ impl Arch {
 pub enum Abi {
     SysV,
     Win64,
+    /// 32-bit x86: parameters on the stack, on both systems.
+    X86,
+}
+
+impl Abi {
+    /// Size of an address and of a stack slot, in bytes.
+    pub fn word(self) -> u8 {
+        if self == Abi::X86 { 4 } else { 8 }
+    }
+
+    /// Size of the C type `long`, in bytes.
+    pub fn long(self) -> u8 {
+        if self == Abi::SysV { 8 } else { 4 }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +132,8 @@ pub struct Image {
     pub libraries: Vec<String>,
     /// Function ranges (start, end) listed in the unwind tables.
     pub unwind: Vec<(u64, u64)>,
+    /// Value that position independent x86 code keeps in `ebx`.
+    pub got: Option<u64>,
     /// The file contains .NET metadata.
     pub dotnet: bool,
 }

@@ -11,6 +11,23 @@ pub fn programs() -> Vec<PathBuf> {
     out
 }
 
+/// The program that only makes sense for 32-bit x86.
+pub fn conventions() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs32/conventions.c")
+}
+
+/// Whether a compiler can make 32-bit programs here. This needs its 32-bit libraries.
+pub fn makes_x86(compiler: &str) -> bool {
+    let dir = scratch(&format!("x86-{compiler}-{:?}", std::thread::current().id()));
+    let source = dir.join("empty.c");
+    std::fs::write(&source, "#include <stdio.h>\nint main(void) { return 0; }").unwrap();
+    let works = compile(compiler, &["-m32"], &source, &dir.join("empty")).is_ok();
+    if !works {
+        eprintln!("skipped: {compiler} makes no 32-bit programs here");
+    }
+    works
+}
+
 /// A new, empty directory for one test.
 pub fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);

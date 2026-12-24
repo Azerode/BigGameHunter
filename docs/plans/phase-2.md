@@ -41,3 +41,44 @@ Known limits:
 - Some functions show parameters they do not use, when they pass their registers on to a function with variable arguments.
 - A signed addition is assumed not to overflow when only the sign of its result is tested, as C itself does.
 - Vectorised loops are correct but long: one line per lane, not the original loop.
+
+## Part 2 in detail: x86
+
+### Approach
+
+The x64 decoder and translator are extended with a 32-bit mode rather than copied: most instructions are the same. The size of an address becomes a property of the program (`word`, 4 or 8 bytes), carried by each function and by the calling convention instead of being written as `8` in the code.
+
+### Steps
+
+1. **Files.** Read 32-bit ELF and PE files: headers, imports, exports, relocations, `.eh_frame`. Follow the import stubs, including the position independent ones that go through `ebx`.
+2. **Instructions.** 32-bit mode of the decoder: no REX prefix, `inc` and `dec` in one byte, absolute addresses instead of addresses relative to the instruction pointer, `pusha`, and the complete x87 set. Checked against `objdump` on real programs, as for x64.
+3. **Position independent code.** `call` to the next instruction and the `__x86.get_pc_thunk` helpers give the current address. They become constants, so that accesses to data show the data.
+4. **Calls.** Parameters come from the stack. The convention of each function is found from its code: `ret n` means the callee removes its parameters (`stdcall`), and a read of `ecx` or `edx` before any write means `fastcall` or `thiscall`. The stack pointer after a call follows from it.
+5. **x87.** The depth of the register stack is followed through each function, so that each register becomes an ordinary variable. Values are shown as `double`; the extra precision of the processor is not reproduced.
+6. **64-bit values.** Two registers that hold the halves of one number (`add` then `adc`, `edx:eax` results, helper functions such as `__divdi3`) become one variable where both halves are always used together. Elsewhere, the two halves stay visible and correct.
+7. **Tests.** The round trip runs on 32-bit programs from GCC, Clang and MinGW, recompiled with `-m32`.
+
+### Limits accepted in this part
+
+- 16-bit code and segments other than `fs` and `gs` are not analysed.
+- Structured exception handling of Windows is shown as the code that installs it.
+
+### Results of part 2
+
+- The seven test programs and a new one for the calling conventions give the same results after decompilation at `-O0`, `-O1` and `-O2` with GCC and MinGW, and at `-O0` and `-O2` with Clang. At `-O1` with Clang, one of the eight does not compile again: a loop starts one element before its table, on the end of another table.
+- 12 programs and libraries of 32-bit Linux (`bash`, `tar`, `make`, `grep` and others) were read without a crash: 5,004 functions, 97% complete, 87% without `goto`.
+- 39 programs and libraries of 32-bit Windows, those of Wine, were read without a crash: 10,239 functions, 96% complete, 91% without `goto`.
+- In a test program without symbols, every function is still found, on 32-bit Linux and Windows as on x64. 5,000 damaged files, x86 and x64, caused no crash.
+
+Beyond the plan:
+
+- A list of the 12,000 functions of the Windows libraries tells how many bytes each one removes from the stack. It comes from the names in the MinGW-w64 import libraries.
+- Pointers to library functions are followed through registers and the stack, so calls that reuse a pointer show their function and its arguments.
+- The data of the current thread appears as `NtCurrentTeb()` on Windows and `__builtin_thread_pointer()` on Linux, on x64 too.
+- The result no longer changes from one run to the next.
+
+Known limits:
+
+- Programs built with Microsoft compilers were not tested, because none is available here. Their conventions and support functions are handled, but only checked with GCC, Clang and MinGW.
+- A 64-bit value is sometimes still shown as two halves, mostly in optimised code.
+- When the code does not tell how much an unknown function removes from the stack, the arguments of the calls that follow can be missing. This was seen in 22 functions of the seven Windows files checked for it, which hold several thousand.

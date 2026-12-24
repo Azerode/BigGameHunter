@@ -8,7 +8,7 @@ use crate::image::Abi;
 pub enum Place {
     /// A register location, see `ir::LOCATIONS`.
     Register(usize),
-    /// Position on the stack, counted in 8-byte slots after the return address.
+    /// Position on the stack, counted in slots of one address after the return address.
     Stack(usize),
 }
 
@@ -43,6 +43,9 @@ pub fn int_registers(abi: Abi) -> &'static [usize] {
     match abi {
         Abi::SysV => &[7, 6, 2, 1, 8, 9],
         Abi::Win64 => &[1, 2, 8, 9],
+        // Only `fastcall` and `thiscall` functions, and those that a compiler
+        // only calls from the same file, use registers.
+        Abi::X86 => &[0, 2, 1],
     }
 }
 
@@ -50,6 +53,7 @@ pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {
     match abi {
         Abi::SysV => VECTOR..VECTOR + 8,
         Abi::Win64 => VECTOR..VECTOR + 4,
+        Abi::X86 => VECTOR..VECTOR + 3,
     }
 }
 
@@ -58,18 +62,24 @@ pub fn clobbered(abi: Abi) -> Vec<usize> {
     let mut out: Vec<usize> = match abi {
         Abi::SysV => vec![0, 1, 2, 6, 7, 8, 9, 10, 11],
         Abi::Win64 => vec![0, 1, 2, 8, 9, 10, 11],
+        Abi::X86 => vec![0, 1, 2],
     };
-    let vectors = if abi == Abi::SysV { 16 } else { 6 };
+    let vectors = match abi {
+        Abi::SysV => 16,
+        Abi::Win64 => 6,
+        Abi::X86 => 8,
+    };
     out.extend((0..vectors).flat_map(|n| [VECTOR + n, VECTOR_HIGH + n]));
     out.push(FLAGS);
     out
 }
 
-/// Assigns parameter places in order. `true` means floating point.
-pub fn places(abi: Abi, floats: &[bool]) -> Vec<Place> {
+/// Assigns parameter places in order, from the size of each and whether it is
+/// floating point.
+pub fn places(abi: Abi, kinds: &[(u8, bool)]) -> Vec<Place> {
     let (mut ints, mut vectors, mut stack) = (0, 0, 0);
     let mut out = Vec::new();
-    for (i, &float) in floats.iter().enumerate() {
+    for (i, &(size, float)) in kinds.iter().enumerate() {
         out.push(match abi {
             Abi::Win64 if i < 4 => Place::Register(if float { VECTOR + i } else { int_registers(abi)[i] }),
             Abi::Win64 => Place::Stack(i),
@@ -80,6 +90,10 @@ pub fn places(abi: Abi, floats: &[bool]) -> Vec<Place> {
             Abi::SysV if !float && ints < 6 => {
                 ints += 1;
                 Place::Register(int_registers(abi)[ints - 1])
+            }
+            Abi::X86 => {
+                stack += usize::from(size.max(1).div_ceil(4));
+                Place::Stack(stack - usize::from(size.max(1).div_ceil(4)))
             }
             Abi::SysV => {
                 stack += 1;
@@ -92,16 +106,17 @@ pub fn places(abi: Abi, floats: &[bool]) -> Vec<Place> {
 
 impl Signature {
     pub fn from_prototype(p: Prototype, abi: Abi) -> Signature {
-        let floats: Vec<bool> = p.params.iter().map(CType::is_float).collect();
-        let params = places(abi, &floats)
+        let word = abi.word();
+        let kinds: Vec<(u8, bool)> = p.params.iter().map(|t| (t.size(word), t.is_float())).collect();
+        let params = places(abi, &kinds)
             .into_iter()
             .zip(&p.params)
-            .map(|(place, t)| Param { place, size: t.size().max(1), float: t.is_float(), extent: None })
+            .map(|(place, t)| Param { place, size: t.size(word).max(1), float: t.is_float(), extent: None })
             .collect();
         let returns = Some(match &p.result {
             CType::Void => Returns::Nothing,
             CType::Float(s) => Returns::Float(*s),
-            t => Returns::Int(t.size()),
+            t => Returns::Int(t.size(word)),
         });
         Signature { params, returns, variadic: p.variadic, prototype: Some(p) }
     }
@@ -109,7 +124,7 @@ impl Signature {
 
 /// Types of the values consumed by a `printf` or `scanf` format.
 /// Returns `None` when the format uses something unusual.
-pub fn format_arguments(format: &str, scan: bool) -> Option<Vec<CType>> {
+pub fn format_arguments(format: &str, scan: bool, abi: Abi) -> Option<Vec<CType>> {
     let mut out = Vec::new();
     let mut chars = format.chars().peekable();
     while let Some(c) = chars.next() {
@@ -126,6 +141,7 @@ pub fn format_arguments(format: &str, scan: bool) -> Option<Vec<CType>> {
                 '*' => out.push(CType::Int(4, true)),
                 '-' | '+' | ' ' | '#' | '.' | '0'..='9' | '\'' => {}
                 'l' => long += 1,
+                'z' | 't' if abi.word() == 4 => long = 0,
                 'z' | 'j' | 't' => long = 2,
                 'h' => long -= 1,
                 'I' => {
@@ -136,7 +152,8 @@ pub fn format_arguments(format: &str, scan: bool) -> Option<Vec<CType>> {
                 'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
                     let signed = matches!(c, 'd' | 'i');
                     let size = match (long, scan) {
-                        (l, _) if l > 0 => 8,
+                        (1, _) => abi.long(),
+                        (l, _) if l > 1 => 8,
                         (-1, true) => 2,
                         (-2, true) => 1,
                         _ => 4,
@@ -190,18 +207,23 @@ mod tests {
 
     #[test]
     fn windows_and_linux_parameter_registers() {
-        let mixed = [false, true, false];
+        let mixed = [(4, false), (8, true), (4, false)];
         let r = |p: Place| matches!(p, Place::Register(_)).then_some(p);
         assert_eq!(places(Abi::SysV, &mixed), [7, VECTOR, 6].map(Place::Register));
         assert_eq!(places(Abi::Win64, &mixed), [1, VECTOR + 1, 8].map(Place::Register));
-        assert!(r(places(Abi::Win64, &[false; 5])[4]).is_none());
+        assert_eq!(places(Abi::X86, &mixed), [0, 1, 3].map(Place::Stack));
+        assert!(r(places(Abi::Win64, &[(8, false); 5])[4]).is_none());
     }
 
     #[test]
     fn formats() {
-        let types = format_arguments("%d%% %-5s %.2f %ld\n", false).unwrap();
+        let types = format_arguments("%d%% %-5s %.2f %ld\n", false, Abi::SysV).unwrap();
         assert_eq!(types, [CType::Int(4, true), CType::Char.pointer(), CType::Float(8), CType::Int(8, true)]);
-        assert_eq!(format_arguments("%d", true).unwrap(), [CType::Int(4, true).pointer()]);
-        assert!(format_arguments("%", false).is_none());
+        assert_eq!(format_arguments("%d", true, Abi::SysV).unwrap(), [CType::Int(4, true).pointer()]);
+        assert!(format_arguments("%", false, Abi::SysV).is_none());
+        let sizes = |abi| format_arguments("%ld %zu %lld", false, abi).unwrap().iter().map(|t| t.size(8)).collect::<Vec<_>>();
+        assert_eq!(sizes(Abi::SysV), [8, 8, 8]);
+        assert_eq!(sizes(Abi::Win64), [4, 8, 8]);
+        assert_eq!(sizes(Abi::X86), [4, 4, 8]);
     }
 }

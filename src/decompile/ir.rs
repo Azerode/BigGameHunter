@@ -57,6 +57,8 @@ pub enum Bin {
     FNe,
     FLt,
     FLe,
+    /// Status word of the x87 unit after it compared two values.
+    FStatus,
     /// True when either operand is not a number.
     FUnordered,
     LogAnd,
@@ -167,7 +169,13 @@ pub enum Expr {
     /// A value the decompiler could not determine. The tag is the address of
     /// the call that destroyed a register, `STACK_GUARD`, or 0.
     Unknown(u8, u64),
+    /// Address of the data that the system keeps for the current thread.
+    Thread(u8),
 }
+
+/// Added to the tag of a call: what it left in `edx`, which holds the upper
+/// half of 64-bit results in 32-bit code.
+pub const HIGH_HALF: u64 = 1 << 63;
 
 /// Tag of the random value that guards the stack frame.
 pub const STACK_GUARD: u64 = 1;
@@ -411,15 +419,20 @@ pub struct Var {
 }
 
 /// Locations 0-15 are general registers, 16-31 the low halves of vector
-/// registers, 32-47 their high halves, and 48 the flags.
+/// registers, 32-47 their high halves, 48 the flags, 49-56 the x87 stack from
+/// its bottom, and 57 the x87 status word.
 pub const VECTOR: usize = 16;
 pub const VECTOR_HIGH: usize = 32;
 pub const FLAGS: usize = 48;
-pub const LOCATIONS: usize = 49;
+pub const FP_STACK: usize = 49;
+pub const FP_STATUS: usize = 57;
+pub const LOCATIONS: usize = 58;
 
 #[derive(Debug, Clone)]
 pub struct Func {
     pub addr: u64,
+    /// Size of an address in bytes.
+    pub word: u8,
     pub blocks: Vec<Block>,
     pub vars: Vec<Var>,
 }
@@ -442,8 +455,8 @@ impl Func {
 
     pub fn size_of(&self, e: &Expr) -> u8 {
         match e {
-            Expr::Const(_, s) | Expr::Float(_, s) | Expr::Unknown(s, _) => *s,
-            Expr::Addr(_) | Expr::Stack(_) => 8,
+            Expr::Const(_, s) | Expr::Float(_, s) | Expr::Unknown(s, _) | Expr::Thread(s) => *s,
+            Expr::Addr(_) | Expr::Stack(_) => self.word,
             Expr::Var(v) => self.vars[*v].size,
             Expr::Load { size, .. } => *size,
             Expr::Un(Un::LogNot, ..) | Expr::Cond(..) => 1,

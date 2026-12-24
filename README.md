@@ -22,7 +22,7 @@ Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, 
 
 | | Now | Later |
 | --- | --- | --- |
-| Processors | x64 | x86, ARM64 |
+| Processors | x64, x86 | ARM64 |
 | Languages | C | C++, C#, VB6, and others through language packs |
 | Interface | Command line | Desktop application |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
@@ -52,7 +52,7 @@ cargo build --release
 cargo test
 ```
 
-The result is `target/release/bgh`. For a Linux executable that runs on any distribution, add `--target x86_64-unknown-linux-musl`. The tests compile small C programs, so they need GCC or Clang; those for the other system also use MinGW and Wine, and are skipped without them.
+The result is `target/release/bgh`. For a Linux executable that runs on any distribution, add `--target x86_64-unknown-linux-musl`. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`), and those for Windows need MinGW and Wine. Tests whose tools are missing are skipped.
 
 ## Add a language
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::ctype::parse_prototype;
 use crate::image::{Abi, Format};
 use crate::model::Function;
-use crate::x64::{Operand, RegClass, RCX, RDI, RDX};
+use crate::x64::{Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -34,7 +34,7 @@ fn library() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
 }
 
 const NEVER_RETURN: &[&str] = &[
-    "exit", "_exit", "_Exit", "abort", "quick_exit", "__assert_fail", "_assert", "__stack_chk_fail", "longjmp",
+    "exit", "_exit", "_Exit", "abort", "quick_exit", "__assert_fail", "_assert", "__stack_chk_fail", "__stack_chk_fail_local", "longjmp",
     "ExitProcess", "__libc_start_main", "_cexit_and_exit", "err", "errx",
 ];
 
@@ -54,6 +54,8 @@ const RUNTIME: &[&str] = &[
     "_initialize_onexit_table", "_register_onexit_function", "_execute_onexit_table", "_amsg_exit", "_onexit",
     "mingw_onexit", "__wgetmainargs", "exit", "abort", "at_quick_exit", "tzset", "_tzset", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
     "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms",
+    "__divdi3", "__udivdi3", "__moddi3", "__umoddi3", "__udivmoddi4", "__divmoddi4", "__stack_chk_fail_local",
+    "setlocale_codepage_hack", "init_codepage_func", "msvcrt___lc_codepage_func",
     "rvOK", "sulp", "bigcomp", "decrease_scientific", "__strtold", "__strtodg", "optimize_alloc", "release_ptrs", "resize_wbuf", "cleanup_return", "in_ch", "back_ch", "__strtof", "get_va_nth", "strtod", "strtof", "log", "exp",
 ];
 
@@ -77,7 +79,8 @@ fn windows_start(program: &Program, entry: u64) -> Vec<(u64, String)> {
     let mut level = vec![entry];
     for _ in 0..3 {
         for f in level.iter().filter_map(|a| program.functions.get(a)) {
-            if let Some(main) = main_call(f) {
+            let main = if program.image.abi == Abi::X86 { main_call_x86(f) } else { main_call(f) };
+            if let Some(main) = main.filter(|m| program.functions.get(m).is_some_and(|f| f.forwards.is_none())) {
                 let mut out = vec![(entry, "mainCRTStartup".to_string()), (main, "main".to_string())];
                 if f.addr != entry {
                     out.push((f.addr, "__tmainCRTStartup".to_string()));
@@ -88,6 +91,79 @@ fn windows_start(program: &Program, entry: u64) -> Vec<(u64, String)> {
         level = level.iter().filter_map(|a| program.functions.get(a)).flat_map(|f| f.calls()).collect();
     }
     Vec::new()
+}
+
+/// Last value pushed by glibc start-up code before it calls __libc_start_main.
+fn pushed_main(program: &Program, start: &Function) -> Option<u64> {
+    let image = &program.image;
+    let from_got = |m: &Mem| match m.base {
+        Some(_) => image.got.map(|g| g.wrapping_add(m.disp as u64) & 0xffff_ffff),
+        None => Some(m.disp as u64),
+    };
+    let mut loaded = None;
+    let mut pushed = None;
+    for insn in start.instructions() {
+        match (insn.name, &insn.operands[..]) {
+            ("lea", [_, Operand::Mem(m)]) => loaded = from_got(m),
+            ("push", [Operand::Reg(_)]) => pushed = loaded.take(),
+            ("push", [Operand::Imm(v)]) => pushed = Some(*v as u64),
+            ("push", [Operand::Mem(m)]) => pushed = from_got(m).and_then(|a| image.read_uint(a, 4)),
+            _ => {}
+        }
+    }
+    let main = pushed.filter(|&a| image.is_code(a))?;
+    // It may only jump to the real one.
+    let first = program.decode(main)?;
+    Some(if first.name == "jmp" { first.target().unwrap_or(main) } else { main })
+}
+
+/// A call with three arguments that were all read from memory.
+fn main_call_x86(f: &Function) -> Option<u64> {
+    let mut loaded: Vec<u8> = Vec::new();
+    let mut slots: Vec<i64> = Vec::new();
+    let mut depth = 0;
+    for insn in f.instructions() {
+        let read = |o: &Operand| match o {
+            Operand::Reg(r) => loaded.contains(&r.num),
+            Operand::Mem(_) => true,
+            _ => false,
+        };
+        match (insn.name, &insn.operands[..]) {
+            ("call", _) => {
+                slots.sort_unstable();
+                if slots == [depth, depth + 4, depth + 8] {
+                    if let Some(target) = insn.target() {
+                        return Some(target);
+                    }
+                }
+                slots.clear();
+                // `__p___argv` and others return the address of the value.
+                loaded.retain(|r| *r != RAX);
+            }
+            ("push", [o]) => {
+                depth -= 4;
+                if read(o) {
+                    slots.push(depth);
+                }
+            }
+            ("mov", [Operand::Mem(m), o]) if m.base == Some(RSP) && m.index.is_none() => {
+                slots.retain(|s| *s != depth + m.disp);
+                if read(o) {
+                    slots.push(depth + m.disp);
+                }
+            }
+            ("mov", [Operand::Reg(r), o]) => {
+                let read = read(o);
+                loaded.retain(|x| *x != r.num);
+                if read {
+                    loaded.push(r.num);
+                }
+            }
+            ("add", [Operand::Reg(r), Operand::Imm(n)]) if r.num == RSP => depth += n,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A call with a 32-bit number and two pointers, all loaded just before.
@@ -128,7 +204,7 @@ impl LanguagePack for CPack {
             name: "C",
             version: "0.1.0",
             contract: CONTRACT,
-            architectures: &["x64"],
+            architectures: &["x86", "x64"],
             systems: &["Windows", "Linux"],
         }
     }
@@ -176,7 +252,10 @@ impl LanguagePack for CPack {
         }
         let plain = self.unchecked(plain).map_or(plain, |u| u.0);
         let (_, text) = self.declaration(plain)?;
-        let mut p = parse_prototype(text, image.abi)?;
+        // Characters of 32-bit Windows programs have two bytes, unlike those of Linux.
+        let short = image.format == Format::Pe && image.abi == Abi::X86;
+        let text = if short { text.replace("wchar_t", "unsigned short") } else { text.to_string() };
+        let mut p = parse_prototype(&text, image.abi)?;
         p.name = plain.to_string();
         Some(p)
     }
@@ -229,10 +308,10 @@ impl LanguagePack for CPack {
             usize::from(flags.is_none_or(|f| f & bits != 0))
         };
         match name {
-            "open" => Some(creates(value(1))),
-            "openat" => Some(creates(value(2))),
+            "open" | "open64" => Some(creates(value(1))),
+            "openat" | "openat64" => Some(creates(value(2))),
             // Reading the flags or the owner takes no argument.
-            "fcntl" => Some(usize::from(!matches!(value(1), Some(1 | 3 | 9)))),
+            "fcntl" | "fcntl64" => Some(usize::from(!matches!(value(1), Some(1 | 3 | 9)))),
             "ioctl" => Some(1),
             _ => None,
         }
@@ -279,9 +358,15 @@ impl LanguagePack for CPack {
         let image = &program.image;
         // push rcx; push rax; cmp rax, 0x1000
         const GCC_STACK_PROBE: &[u8] = &[0x51, 0x50, 0x48, 0x3d, 0x00, 0x10, 0x00, 0x00];
+        const GCC_STACK_PROBE_X86: &[u8] = &[0x51, 0x50, 0x3d, 0x00, 0x10, 0x00, 0x00];
+        // push ecx; lea ecx, [esp+4]; sub ecx, eax; sbb eax, eax
+        const MSVC_STACK_PROBE_X86: &[u8] = &[0x51, 0x8d, 0x4c, 0x24, 0x04, 0x2b, 0xc8, 0x1b, 0xc0];
         for &addr in program.functions.keys() {
-            if image.bytes_at(addr).starts_with(GCC_STACK_PROBE) {
+            let code = image.bytes_at(addr);
+            if code.starts_with(GCC_STACK_PROBE) || code.starts_with(GCC_STACK_PROBE_X86) {
                 out.push((addr, "___chkstk_ms".to_string()));
+            } else if code.starts_with(MSVC_STACK_PROBE_X86) {
+                out.push((addr, "__chkstk".to_string()));
             }
         }
         let Some(entry) = image.entry else { return out };
@@ -291,6 +376,10 @@ impl LanguagePack for CPack {
         }
         let Some(start) = program.functions.get(&entry) else { return out };
         out.push((entry, "_start".to_string()));
+        if image.abi == Abi::X86 {
+            out.extend(pushed_main(program, start).map(|a| (a, "main".to_string())));
+            return out;
+        }
         // glibc start-up code passes `main` as the first argument of __libc_start_main.
         let first_argument = |o: Option<&Operand>| matches!(o, Some(Operand::Reg(r)) if r.num == RDI);
         for insn in start.instructions() {

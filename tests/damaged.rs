@@ -45,13 +45,15 @@ fn damaged_files_never_crash() {
     let Some(cc) = common::compiler() else { return };
     let dir = common::scratch("damaged");
     let mut originals = Vec::new();
-    let mut compilers = vec![cc];
-    compilers.extend(["x86_64-w64-mingw32-gcc"].into_iter().filter(|c| common::installed(c)));
-    for (i, c) in compilers.iter().enumerate() {
+    let mut compilers = vec![(cc, "-g0")];
+    compilers.extend(Some((cc, "-m32")).filter(|_| common::makes_x86(cc)));
+    let windows = [("x86_64-w64-mingw32-gcc", "-g0"), ("i686-w64-mingw32-gcc", "-g0")];
+    compilers.extend(windows.into_iter().filter(|c| common::installed(c.0)));
+    for (i, (c, target)) in compilers.iter().enumerate() {
         for (name, flags) in [("switches", "-O0"), ("numbers", "-O2")] {
             let out = dir.join(format!("{name}{i}"));
             let source = common::programs().into_iter().find(|p| p.ends_with(format!("{name}.c"))).unwrap();
-            common::compile(c, &[flags, "-s"], &source, &out).unwrap();
+            common::compile(c, &[flags, target, "-s"], &source, &out).unwrap();
             let out = if out.exists() { out } else { out.with_extension("exe") };
             originals.push(std::fs::read(out).unwrap());
         }
@@ -75,7 +77,7 @@ fn damaged_files_never_crash() {
         let start = Instant::now();
         let result = std::panic::catch_unwind(|| {
             let Ok(image) = Image::load(&bytes) else { return Vec::new() };
-            if image.arch != Arch::X64 {
+            if !matches!(image.arch, Arch::X86 | Arch::X64) {
                 return Vec::new();
             }
             let program = Program::analyse(image);
