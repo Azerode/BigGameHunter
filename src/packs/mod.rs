@@ -49,6 +49,9 @@ pub trait LanguagePack: Sync {
     /// Functions added by the compiler or the runtime, hidden by default.
     fn is_runtime(&self, name: &str) -> bool;
 
+    /// Calls added by the compiler that change nothing the source can see.
+    fn is_invisible(&self, name: &str) -> bool;
+
     fn never_returns(&self, name: &str) -> bool;
 
     /// Finds functions by following the language's start-up code.

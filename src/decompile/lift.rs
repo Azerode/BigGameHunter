@@ -77,7 +77,10 @@ impl<'a> Lifter<'a> {
     fn read(&mut self, o: &Operand, size: u8) -> Expr {
         match o {
             Operand::Reg(r) => self.read_reg(r),
-            Operand::Mem(m) if m.segment.is_some() => Expr::Unknown(m.size, 0),
+            Operand::Mem(m) if m.segment.is_some() => {
+                let guard = m.disp == 0x28 && m.base.is_none() && m.index.is_none();
+                Expr::Unknown(m.size, if guard { STACK_GUARD } else { 0 })
+            }
             Operand::Mem(m) => Expr::load(self.address(m), m.size),
             Operand::Imm(v) => Expr::int(*v as u64, size),
             Operand::Target(t) => Expr::Addr(*t),

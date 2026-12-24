@@ -22,7 +22,8 @@ pub fn optimize(func: &mut Func, image: &Image) {
 
 fn clean(func: &mut Func, image: &Image) {
     for _ in 0..24 {
-        let mut changed = simplify_all(func);
+        let mut changed = read_constants(func, image);
+        changed |= simplify_all(func);
         changed |= propagate(func);
         changed |= remove_dead(func);
         changed |= inline_single_uses(func, image);
@@ -32,26 +33,69 @@ fn clean(func: &mut Func, image: &Image) {
     }
 }
 
+/// Replaces reads of constant memory by their value.
+fn read_constants(func: &mut Func, image: &Image) -> bool {
+    let mut changed = false;
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Load { addr, size, float } = e else { return };
+            let Expr::Addr(a) = **addr else { return };
+            if !is_fixed(addr, image) || image.imports.contains_key(&a) {
+                return;
+            }
+            let Some(v) = image.read_uint(a, u64::from(*size)) else { return };
+            *e = if *float {
+                Expr::Float(if *size == 4 { f64::from(f32::from_bits(v as u32)) } else { f64::from_bits(v) }, *size)
+            } else if *size == 8 && v >= 0x1000 && image.section_at(v).is_some() {
+                Expr::Addr(v)
+            } else {
+                Expr::int(v, *size)
+            };
+            changed = true;
+        })
+    });
+    // Storing the bits of a float is storing the float.
+    for s in func.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let Stmt::Store { float: float @ false, value, .. } = s {
+            if let Expr::Cast(Cast::FloatToBits, _, _, x) = value {
+                *value = std::mem::replace(x, Expr::Const(0, 1));
+                *float = true;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn simplify_all(func: &mut Func) -> bool {
     let shape = Func { addr: func.addr, blocks: Vec::new(), vars: std::mem::take(&mut func.vars) };
     let mut changed = false;
     func.for_each_expr_mut(&mut |e| changed |= simplify(e, &shape));
     func.vars = shape.vars;
-    for b in &mut func.blocks {
+    let mut cut: Vec<(BlockId, BlockId)> = Vec::new();
+    for (id, b) in func.blocks.iter_mut().enumerate() {
         if let Term::Branch(c, yes, no) = &b.term {
-            let target = match c.as_const() {
-                Some(0) => *no,
-                Some(_) => *yes,
-                None if yes == no => *yes,
+            let (target, other) = match c.as_const() {
+                Some(0) => (*no, *yes),
+                Some(_) => (*yes, *no),
+                None if yes == no => (*yes, *no),
                 None => continue,
             };
-            // Keep the edge when phis depend on it; it is only a constant test.
-            let other = if target == *yes { *no } else { *yes };
-            if other == target {
-                b.term = Term::Jump(target);
-                changed = true;
+            b.term = Term::Jump(target);
+            if other != target {
+                cut.push((id, other));
             }
+            changed = true;
         }
+    }
+    // A test with a known result leaves one edge unused.
+    for (from, to) in &cut {
+        for p in &mut func.blocks[*to].phis {
+            p.args.retain(|a| a.0 != *from);
+        }
+    }
+    if !cut.is_empty() {
+        super::graph::remove_unreachable(func);
     }
     changed
 }
@@ -64,6 +108,10 @@ fn is_trivial(e: &Expr) -> bool {
         Expr::Cast(kind, _, _, x) => {
             matches!(kind, Cast::Zext | Cast::Sext | Cast::Trunc | Cast::BitsToFloat | Cast::FloatToBits)
                 && is_trivial(x)
+        }
+        // Rounding term of a signed division by a power of two.
+        Expr::Bin(Bin::Shr, _, s, c) if c.as_const().is_some() => {
+            matches!(&**s, Expr::Bin(Bin::Sar, _, x, c) if c.as_const().is_some() && matches!(**x, Expr::Var(_)))
         }
         // A mix of an old register value and new low bits.
         Expr::Bin(Bin::Or, _, a, _) => {
@@ -83,7 +131,10 @@ fn propagate(func: &mut Func) -> bool {
         for s in &b.stmts {
             if let Stmt::Assign(v, e) = s {
                 let pure = !e.reads_memory() && !e.has_call();
-                if is_trivial(e) && pure && e.nodes() < 24 && !e.any(&mut |x| *x == Expr::Var(*v)) {
+                // A source variable set to a constant keeps its name.
+                let named = matches!(e, Expr::Const(..) | Expr::Float(..))
+                    && matches!(func.vars[*v].origin, Origin::StackSlot(_));
+                if is_trivial(e) && pure && !named && e.nodes() < 24 && !e.any(&mut |x| *x == Expr::Var(*v)) {
                     value.insert(*v, e.clone());
                 }
             }
@@ -659,7 +710,7 @@ fn comparison_switches(func: &mut Func) {
             if lo > hi {
                 continue;
             }
-            let usable = b == root || (preds[b].len() == 1 && func.blocks[b].stmts.is_empty() && func.blocks[b].phis.is_empty());
+            let usable = !inner.contains(&b) && (b == root || (preds[b].len() == 1 && func.blocks[b].stmts.is_empty() && func.blocks[b].phis.is_empty()));
             let step = test(func, b).filter(|t| usable && t.1 == subject && t.2 == size);
             let Some((op, _, _, c, yes, no)) = step else {
                 leaves.push((from, b, lo, hi, holes));
@@ -750,6 +801,48 @@ fn comparison_switches(func: &mut Func) {
             }
         }
         func.blocks[root].term = Term::Switch(subject, cases, default);
+    }
+}
+
+/// Moves `y = x + 1` after the last use of `x` when both are the same source
+/// variable, so that they can share one name. Runs in SSA form.
+pub fn sink_updates(func: &mut Func) {
+    let vars = &func.vars;
+    let mut partner: HashMap<VarId, Vec<VarId>> = HashMap::new();
+    for p in func.blocks.iter().flat_map(|b| &b.phis) {
+        for (_, e) in &p.args {
+            if let Expr::Var(v) = e {
+                partner.entry(*v).or_default().push(p.var);
+            }
+        }
+    }
+    let related = |v: VarId, w: VarId| {
+        let slot = matches!(vars[v].origin, Origin::StackSlot(_)) && vars[v].origin == vars[w].origin;
+        slot || partner.get(&v).is_some_and(|p| p.contains(&w))
+    };
+    for b in &mut func.blocks {
+        for i in (0..b.stmts.len()).rev() {
+            let Stmt::Assign(v, e) = &b.stmts[i] else { continue };
+            let v = *v;
+            if e.reads_memory() || e.has_call() {
+                continue;
+            }
+            let mut old = Vec::new();
+            e.visit(&mut |e| {
+                if let Expr::Var(w) = e {
+                    if *w != v && related(v, *w) {
+                        old.push(*w);
+                    }
+                }
+            });
+            let mentions = |s: &Stmt, v: VarId| s.exprs().into_iter().any(|e| e.any(&mut |e| *e == Expr::Var(v)));
+            let end = (i + 1..b.stmts.len()).find(|&j| mentions(&b.stmts[j], v)).unwrap_or(b.stmts.len());
+            let last = (i + 1..end).rev().find(|&j| old.iter().any(|&w| mentions(&b.stmts[j], w)));
+            if let Some(last) = last {
+                let s = b.stmts.remove(i);
+                b.stmts.insert(last, s);
+            }
+        }
     }
 }
 

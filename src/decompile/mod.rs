@@ -88,7 +88,7 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
     let order = callees_first(program, only);
     let mut facts: HashMap<u64, Facts> = HashMap::new();
     for &addr in &order {
-        let (_, f) = analyse(&program.functions[&addr], &cx, None);
+        let (_, f) = analyse(&program.functions[&addr], &cx, None, None);
         let signature = Signature { params: f.params.clone(), returns: Some(own_result(&f)), ..Signature::default() };
         cx.signatures.insert(addr, signature);
         facts.insert(addr, f);
@@ -101,7 +101,7 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
             }
         }
         if round == 0 {
-            let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None).1);
+            let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied()).1);
             for (addr, f) in order.iter().zip(again) {
                 if let Some(s) = cx.signatures.get_mut(addr) {
                     s.params = f.params.clone();
@@ -112,7 +112,8 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
     }
     let bodies = in_parallel(&order, |addr| {
         let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
-        let (mut body, _) = analyse(&program.functions[&addr], &cx, Some(&signature));
+        let (mut body, _) = analyse(&program.functions[&addr], &cx, Some(&signature), signature.returns);
+        optimize::sink_updates(&mut body.func);
         ssa::destruct(&mut body.func);
         optimize::merge_blocks(&mut body.func);
         optimize::duplicate_returns(&mut body.func);
@@ -185,7 +186,7 @@ fn callees_first(program: &Program, only: Option<&HashSet<u64>>) -> Vec<u64> {
 }
 
 /// Runs the analysis. With a signature, the result is the final body.
-fn analyse(source: &Function, cx: &Context, known: Option<&Signature>) -> (Body, Facts) {
+fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: Option<Returns>) -> (Body, Facts) {
     let abi = cx.program.image.abi;
     let built = build::build(source, cx);
     let mut func = built.func;
@@ -207,10 +208,9 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>) -> (Body,
             on_stack.insert(slot, var);
         }
     }
-    let returns = known.and_then(|s| s.returns);
-    if let Some(returns) = returns {
-        set_return_values(&mut func, returns);
-    }
+    // Before the result is known, keep what the function seems to compute.
+    let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(8) };
+    set_return_values(&mut func, returns.unwrap_or(provisional));
     for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
         func.vars[v].param = Some(i);
     }
@@ -381,11 +381,25 @@ fn own_result(f: &Facts) -> Returns {
 
 fn decide_returns(program: &Program, facts: &HashMap<u64, Facts>) -> HashMap<u64, Returns> {
     let mut out: HashMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
+    // Callers that only read the low bits show the real size of a result.
+    let mut widest: HashMap<u64, u8> = HashMap::new();
+    for (callee, kind) in facts.values().flat_map(|f| &f.used_results) {
+        if let Returns::Int(s) = kind {
+            let w = widest.entry(*callee).or_default();
+            *w = (*w).max(*s);
+        }
+    }
+    for (callee, w) in &widest {
+        if let Some(Returns::Int(s)) = out.get_mut(callee) {
+            *s = (*s).min(*w);
+        }
+    }
     for f in facts.values() {
         for (callee, kind) in &f.used_results {
             if let Some(r) = out.get_mut(callee) {
                 match (*r, *kind) {
                     (Returns::Unknown, k) => *r = k,
+                    (Returns::Int(a), Returns::Int(b)) => *r = Returns::Int(a.max(b.min(widest[callee]))),
                     (Returns::Float(_), _) => {}
                     (_, k @ Returns::Float(_)) => *r = k,
                     _ => {}
@@ -447,12 +461,12 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
         e.visit(&mut |x| match x {
             Expr::Var(v) => {
                 if let Some(a) = result.get(v) {
-                    out.push((*a, Returns::Int(func.vars[*v].size.max(4))));
+                    out.push((*a, Returns::Int(func.vars[*v].size)));
                 }
             }
             Expr::Call(c) if !(top && std::ptr::eq(x, e)) => {
                 if let Callee::Address(a) = c.callee {
-                    let kind = if c.float { Returns::Float(c.size) } else { Returns::Int(c.size.max(4)) };
+                    let kind = if c.float { Returns::Float(c.size) } else { Returns::Int(c.size) };
                     out.push((a, kind));
                 }
             }

@@ -155,11 +155,19 @@ pub enum Expr {
     /// Condition code applied to flags.
     Cond(u8, Box<Expr>),
     /// A value the decompiler could not determine. The tag is the address of
-    /// the call that destroyed a register, or 0.
+    /// the call that destroyed a register, `STACK_GUARD`, or 0.
     Unknown(u8, u64),
 }
 
+/// Tag of the random value that guards the stack frame.
+pub const STACK_GUARD: u64 = 1;
+
 impl Expr {
+    /// True when both expressions always have the same value.
+    pub fn same_value(&self, other: &Expr) -> bool {
+        self == other && !self.any(&mut |e| matches!(e, Expr::Unknown(_, 0) | Expr::Call(_)))
+    }
+
     pub fn int(value: u64, size: u8) -> Expr {
         Expr::Const(value & mask(size), size)
     }

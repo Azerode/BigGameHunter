@@ -126,6 +126,15 @@ impl Files<'_> {
         name
     }
 
+    fn float(&self, v: f64, size: u8) -> String {
+        if !v.is_finite() {
+            self.header("math.h");
+            let name = if v.is_nan() { "NAN" } else { "INFINITY" };
+            return if v < 0.0 { format!("-{name}") } else { name.to_string() };
+        }
+        if size == 4 { format!("{:?}f", v as f32) } else { format!("{v:?}") }
+    }
+
     fn header(&self, name: &'static str) {
         self.headers.borrow_mut().insert(name);
     }
@@ -225,12 +234,7 @@ impl Printer<'_> {
     fn base(&self, e: &Expr) -> Option<Base> {
         match e {
             Expr::Stack(k) => {
-                let i = self.body.objects.iter().position(|o| *k >= o.start && *k < o.end);
-                let Some(i) = i else {
-                    // An address just past an object.
-                    let i = self.body.objects.iter().position(|o| *k == o.end)?;
-                    return Some(self.object_base(i, *k));
-                };
+                let i = self.body.object_index(*k)?;
                 Some(self.object_base(i, *k))
             }
             Expr::Addr(a) => {
@@ -505,20 +509,7 @@ impl Printer<'_> {
         match e {
             Expr::Const(v, s) => literal(*v, *s, true),
             Expr::Float(v, s) => {
-                let mut text = if v.is_nan() {
-                    self.files.header("math.h");
-                    "NAN".to_string()
-                } else if v.is_infinite() {
-                    self.files.header("math.h");
-                    if *v < 0.0 { "-INFINITY".to_string() } else { "INFINITY".to_string() }
-                } else if *s == 4 {
-                    format!("{:?}", *v as f32)
-                } else {
-                    format!("{v:?}")
-                };
-                if *s == 4 && v.is_finite() {
-                    text.push('f');
-                }
+                let text = self.files.float(*v, *s);
                 let precedence = if text.starts_with('-') { UNARY } else { ATOM };
                 Text::new(text, precedence, CType::Float(*s))
             }
@@ -1306,7 +1297,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
                 used.insert(*v);
             }
             Expr::Stack(k) => {
-                objects.extend(body.objects.iter().position(|o| *k >= o.start && *k <= o.end));
+                objects.extend(body.object_index(*k));
             }
             _ => {}
         })
@@ -1524,6 +1515,8 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         let mut element = match (&usage.sizes[..], &usage.element) {
             (_, Some(t)) if t.size() > 0 && usage.sizes.iter().all(|s| s.0 == t.size() && s.1 == t.is_float()) => t.clone(),
             ([(s, float)], _) => super::types::element(*s, *float),
+            // The same memory moved as raw bits and used as a number.
+            ([(s, _), (z, _)], _) if s == z => super::types::element(*s, true),
             ([], _) if size == 8 || size == 4 => int(size as u8, true),
             ([], _) => CType::Char,
             _ => int(1, false),
@@ -1584,8 +1577,8 @@ fn write_globals(files: &Files) -> Vec<(String, String)> {
         let last = values.iter().rposition(|v| *v != 0);
         let one = |v: u64| -> String {
             match &g.element {
-                CType::Float(4) => format!("{:?}f", f32::from_bits(v as u32)),
-                CType::Float(_) => format!("{:?}", f64::from_bits(v)),
+                CType::Float(4) => files.float(f64::from(f32::from_bits(v as u32)), 4),
+                CType::Float(_) => files.float(f64::from_bits(v), 8),
                 CType::Int(s, signed) => literal(v, *s, *signed).s,
                 CType::Char => character(v).unwrap_or_else(|| literal(v, 1, true).s),
                 _ if v == 0 => "0".to_string(),

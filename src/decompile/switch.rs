@@ -49,7 +49,9 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
             break;
         }
     }
-    let limit = before.iter().find(|i| i.name == "cmp").and_then(|i| match i.operands.get(1) {
+    // Some compilers compare with a subtraction whose result is not used.
+    let subtracts = |i: &&&Insn| i.name == "sub" && std::ptr::eq(**i, before[0]);
+    let limit = before.iter().find(|i| i.name == "cmp" || subtracts(i)).and_then(|i| match i.operands.get(1) {
         Some(crate::x64::Operand::Imm(v)) if *v >= 0 => Some(*v as u64),
         _ => None,
     })?;

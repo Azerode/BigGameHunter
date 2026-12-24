@@ -107,7 +107,11 @@ struct Inference<'a> {
 }
 
 pub fn element(size: u8, float: bool) -> CType {
-    if float { CType::Float(size) } else { CType::Int(size, true) }
+    match (float, size) {
+        (true, _) => CType::Float(size),
+        (_, 1) => CType::Char,
+        _ => CType::Int(size, true),
+    }
 }
 
 fn is_plain(t: &CType) -> bool {
@@ -116,7 +120,7 @@ fn is_plain(t: &CType) -> bool {
 
 impl Inference<'_> {
     fn object_at(&self, k: i64) -> Option<usize> {
-        self.body.objects.iter().position(|o| k >= o.start && k < o.end)
+        self.body.object_index(k)
     }
 
     /// Type of an expression, when something more than its size is known.
@@ -244,10 +248,8 @@ impl Inference<'_> {
                 // Bytes read through a pointer: text or raw data.
                 if let Some(v) = base_variable(addr, &self.vars) {
                     if let Some(t) = &mut self.vars[v].pointer {
-                        if let CType::Int(s, old) = t {
-                            if *s == *size && !signed {
-                                *old = false;
-                            }
+                        if t.size() == *size && is_plain(t) && !signed {
+                            *t = CType::Int(*size, false);
                         }
                     }
                 }
@@ -338,6 +340,12 @@ impl Inference<'_> {
 }
 
 impl Body {
+    /// The stack object that contains an address, or that ends right there.
+    pub fn object_index(&self, k: i64) -> Option<usize> {
+        let inside = self.objects.iter().position(|o| k >= o.start && k < o.end);
+        inside.or_else(|| self.objects.iter().position(|o| k == o.end))
+    }
+
     /// True for expressions that produce a floating point value.
     pub fn func_is_float(&self, e: &Expr) -> bool {
         match e {
@@ -431,6 +439,19 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         .collect();
     let mut typed = Typed { vars, objects, result: CType::Void };
     typed.result = result_type(&state, body, role.map(|p| p.result));
+    if let CType::Int(size, signed) = &mut typed.result {
+        // The result has the sign of what is returned.
+        let mut kinds = body.func.blocks.iter().filter_map(|b| match &b.term {
+            Term::Return(v) => match v.first()? {
+                Expr::Var(v) => typed.vars[*v].is_signed().into(),
+                Expr::Bin(Bin::UDiv | Bin::URem | Bin::Shr, ..) => Some(false),
+                Expr::Const(..) => None,
+                _ => Some(true),
+            },
+            _ => None,
+        });
+        *signed = if *size == 1 { false } else { !kinds.any(|k| !k) };
+    }
     typed
 }
 
@@ -484,7 +505,7 @@ fn simple_type(e: &Expr, typed: &Typed, body: &Body, cx: &Context) -> Option<CTy
     match e {
         Expr::Var(v) => Some(typed.vars[*v].clone()),
         Expr::Stack(k) => {
-            let i = body.objects.iter().position(|o| *k >= o.start && *k < o.end)?;
+            let i = body.object_index(*k)?;
             Some(typed.objects[i].clone().pointer())
         }
         Expr::Addr(a) => super::emit::string_at(&cx.program.image, *a).map(|_| CType::Char.pointer()),

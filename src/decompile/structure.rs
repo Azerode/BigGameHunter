@@ -266,9 +266,9 @@ impl Builder<'_> {
 
     fn loop_from(&mut self, h: BlockId, next: Option<BlockId>, place: Place) -> Vec<Node> {
         let body = self.loops[h].clone().unwrap_or_default();
-        let exit = self.loop_exit(h, &body).filter(|e| !self.emitted[*e]);
+        let exit = self.loop_exit(h, &body);
         // The loop writes its exit block only if nothing outside leads to it.
-        let own_exit = exit.filter(|&e| body.contains(&self.dom.idom[e]) && !self.deferred.contains(&e));
+        let own_exit = exit.filter(|&e| !self.emitted[e] && body.contains(&self.dom.idom[e]) && !self.deferred.contains(&e));
         self.deferred.extend(own_exit);
 
         let func = self.func;
@@ -410,6 +410,25 @@ fn has_continue(nodes: &[Node]) -> bool {
     })
 }
 
+/// Finds the assignment that starts a loop variable, when it can move to the
+/// loop without changing anything.
+fn initializer(before: &[Node], v: VarId) -> Option<usize> {
+    let mut later: Vec<&Stmt> = Vec::new();
+    for (i, n) in before.iter().enumerate().rev().take(6) {
+        let Node::Stmt(s @ Stmt::Assign(x, e)) = n else { return None };
+        if *x == v {
+            let safe = !e.has_call() && e.nodes() < 12 && (later.is_empty() || !e.reads_memory());
+            let kept = later.iter().all(|s| {
+                let changes = matches!(s, Stmt::Assign(y, _) if e.any(&mut |e| *e == Expr::Var(*y)));
+                !changes && !s.exprs().into_iter().any(|e| e.any(&mut |e| *e == Expr::Var(v)))
+            });
+            return (safe && kept).then_some(i);
+        }
+        later.push(s);
+    }
+    None
+}
+
 fn tidy(nodes: &mut Vec<Node>, labels: &HashSet<BlockId>) {
     nodes.retain(|n| !matches!(n, Node::Label(b) if !labels.contains(b)));
     for n in nodes.iter_mut() {
@@ -440,12 +459,9 @@ fn tidy(nodes: &mut Vec<Node>, labels: &HashSet<BlockId>) {
                 nodes[i] = Node::For(None, c, step, body);
             }
         }
-        if let Node::For(init @ None, _, Stmt::Assign(v, _), _) = &nodes[i] {
-            let _ = init;
-            let starts = i > 0
-                && matches!(&nodes[i - 1], Node::Stmt(Stmt::Assign(x, e)) if x == v && !e.has_call() && e.nodes() < 12);
-            if starts {
-                if let Node::Stmt(first) = nodes.remove(i - 1) {
+        if let Node::For(None, _, Stmt::Assign(v, _), _) = &nodes[i] {
+            if let Some(at) = initializer(&nodes[..i], *v) {
+                if let Node::Stmt(first) = nodes.remove(at) {
                     i -= 1;
                     if let Node::For(init, ..) = &mut nodes[i] {
                         *init = Some(first);

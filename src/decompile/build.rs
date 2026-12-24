@@ -98,6 +98,10 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     0
                 };
                 written.clear();
+                if name.as_ref().is_some_and(|n| cx.program.pack.is_invisible(n)) {
+                    // Stack probes keep every register, and so does the rest in practice.
+                    return;
+                }
                 let returns = signature.as_ref().and_then(|s| s.returns).unwrap_or(Returns::Unknown);
                 let (size, float) = match returns {
                     Returns::Float(s) => (s, true),
@@ -596,10 +600,14 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
     let sizes: BTreeMap<i64, u8> = variables.iter().map(|(&k, &v)| (k, func.vars[v].size)).collect();
     func.for_each_expr_mut(&mut |e| {
         e.visit_mut(&mut |e| {
-            if let Expr::Load { addr, size, .. } = e {
+            if let Expr::Load { addr, size, float } = e {
                 if let Expr::Stack(k) = **addr {
                     if let Some(&v) = variables.get(&k) {
-                        *e = Expr::cast(Cast::Trunc, sizes[&k], *size, Expr::Var(v));
+                        let (size, float) = (*size, *float);
+                        *e = Expr::cast(Cast::Trunc, sizes[&k], size, Expr::Var(v));
+                        if float {
+                            *e = Expr::cast(Cast::BitsToFloat, size, size, e.clone());
+                        }
                     }
                 }
             }
@@ -627,8 +635,17 @@ fn collect_slots(func: &Func) -> BTreeMap<i64, Slot> {
     // Temporaries that hold the value of a slot, and what was computed from it.
     let mut loaded: HashMap<VarId, i64> = HashMap::new();
     let mut derived: HashMap<VarId, i64> = HashMap::new();
+    // Temporaries that hold a register to be saved by `push`.
+    let mut saved: HashSet<VarId> = HashSet::new();
+    let mut changed: HashSet<VarId> = HashSet::new();
     for (id, b) in func.blocks.iter().enumerate() {
         for s in &b.stmts {
+            if let (0, Stmt::Assign(v, e)) = (id, s) {
+                changed.insert(*v);
+                if matches!(e, Expr::Var(r) if *r < LOCATIONS && !changed.contains(r)) {
+                    saved.insert(*v);
+                }
+            }
             for e in s.exprs() {
                 e.visit(&mut |e| match e {
                     Expr::Load { addr, size, .. } => {
@@ -671,7 +688,7 @@ fn collect_slots(func: &Func) -> BTreeMap<i64, Slot> {
                         slot.scalar = true;
                     }
                     // Saved registers and parameters.
-                    if id == 0 && entry_register(value).is_some() {
+                    if id == 0 && (entry_register(value).is_some() || matches!(value, Expr::Var(v) if saved.contains(v))) {
                         slot.scalar = true;
                     }
                 }

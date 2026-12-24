@@ -159,7 +159,8 @@ const NEVER_RETURN: &[&str] = &[
 
 /// Names added by GCC, Clang, glibc and MinGW start-up code.
 const RUNTIME: &[&str] = &[
-    "_start", "_init", "_fini", "deregister_tm_clones", "register_tm_clones", "__do_global_dtors_aux",
+    "_start", "_init", "__gcc_register_frame", "__gcc_deregister_frame", "register_frame_ctor", "__tlregdtor",
+    "mingw_get_invalid_parameter_handler", "mingw_set_invalid_parameter_handler", "_fini", "deregister_tm_clones", "register_tm_clones", "__do_global_dtors_aux",
     "frame_dummy", "__libc_csu_init", "__libc_csu_fini", "_dl_relocate_static_pie", "mainCRTStartup",
     "WinMainCRTStartup", "__main", "atexit", "__do_global_dtors", "__do_global_ctors", "pre_c_init",
     "pre_cpp_init", "_setargv", "_matherr", "_fpreset", "fpreset", "__report_error", "mark_section_writable",
@@ -274,6 +275,10 @@ impl LanguagePack for CPack {
         RUNTIME.contains(&name) || RUNTIME_PREFIXES.iter().any(|p| name.starts_with(p))
     }
 
+    fn is_invisible(&self, name: &str) -> bool {
+        matches!(name, "___chkstk_ms" | "__main" | "__chkstk" | "__alloca_probe")
+    }
+
     fn never_returns(&self, name: &str) -> bool {
         NEVER_RETURN.contains(&name)
     }
@@ -281,6 +286,13 @@ impl LanguagePack for CPack {
     fn find_functions(&self, program: &Program) -> Vec<(u64, String)> {
         let mut out = Vec::new();
         let image = &program.image;
+        // push rcx; push rax; cmp rax, 0x1000
+        const GCC_STACK_PROBE: &[u8] = &[0x51, 0x50, 0x48, 0x3d, 0x00, 0x10, 0x00, 0x00];
+        for &addr in program.functions.keys() {
+            if image.bytes_at(addr).starts_with(GCC_STACK_PROBE) {
+                out.push((addr, "___chkstk_ms".to_string()));
+            }
+        }
         let Some(entry) = image.entry.filter(|_| image.format == Format::Elf && image.abi == Abi::SysV) else {
             return out;
         };
