@@ -17,6 +17,7 @@ pub mod ir;
 mod lift;
 mod optimize;
 mod pairs;
+mod records;
 mod signature;
 mod simplify;
 mod split;
@@ -31,11 +32,11 @@ mod x87;
 pub use emit::{Output, SourceFile};
 
 use crate::arm64::{Op, LAST};
-use crate::ctype::CType;
-use crate::image::Abi;
+use crate::ctype::{CType, Prototype};
+use crate::image::{Abi, Format};
 use crate::model::{Function, Program};
 use crate::x64::Insn;
-use build::StackObject;
+use build::{NamedSlot, StackObject};
 use ir::*;
 use signature::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +58,46 @@ impl Context<'_> {
         Some(Signature::from_prototype(p, self.program.image.abi))
     }
 
+    /// Largest alignment of a number inside a structure.
+    fn most_aligned(&self) -> u64 {
+        let old = self.program.image.abi == Abi::X86 && self.program.image.format == Format::Elf;
+        if old { 4 } else { 8 }
+    }
+
+    fn symbols(&self) -> bool {
+        !self.program.symbols.is_empty()
+    }
+
+    /// Declaration of a function of the program, when it is known.
+    fn declaration(&self, addr: u64) -> Option<Prototype> {
+        let own = self.signatures.get(&addr).and_then(|s| s.prototype.clone());
+        own.or_else(|| self.program.pack.role(&self.program.functions[&addr].name, &self.program.image))
+    }
+
+    /// Signature from the symbols, unless the code shows that the compiler
+    /// passes the parameters in another way.
+    fn described(&self, addr: u64, facts: &Facts) -> Option<Signature> {
+        self.program.described(addr)?;
+        let abi = self.program.image.abi;
+        let mut s = Signature::from_prototype(self.program.declaration(addr)?, abi);
+        let on_x87 = self.x87_results.get(&addr) == Some(&true);
+        if abi == Abi::X86 && on_x87 != matches!(s.returns, Some(Returns::Float(_))) {
+            return None;
+        }
+        // The x87 always returns a number of its own size.
+        if on_x87 {
+            s.returns = Some(Returns::Float(8));
+        }
+        for seen in &facts.params {
+            match s.params.iter_mut().find(|p| p.place == seen.place) {
+                Some(p) => p.extent = seen.extent,
+                None if s.variadic => {}
+                None => return None,
+            }
+        }
+        Some(s)
+    }
+
     /// Whether a call leaves a result on the x87 stack, when it is known.
     fn float_result(&self, call: &Insn, target: Option<u64>) -> Option<bool> {
         let import = match target {
@@ -72,7 +113,8 @@ impl Context<'_> {
     /// Bytes a called function accesses through one of its pointer arguments.
     fn argument_extent(&self, call: &Call, index: usize) -> Option<u64> {
         if let Callee::Import(name) = &call.callee {
-            let size = self.program.pack.size_argument(name, index).and_then(|i| call.args.get(i));
+            let place = if name.starts_with("bgh_fill") && index == 0 { Some(2) } else { self.program.pack.size_argument(name, index) };
+            let size = place.and_then(|i| call.args.get(i));
             if let Some(size) = size.and_then(Expr::as_const).filter(|s| *s > 0 && *s < 1 << 24) {
                 return Some(size);
             }
@@ -100,6 +142,21 @@ pub struct Body {
     /// Variable of each parameter that is used.
     param_vars: Vec<Option<VarId>>,
     objects: Vec<StackObject>,
+    /// Local variables that the symbols describe.
+    locals: Vec<NamedSlot>,
+}
+
+impl Body {
+    /// The described variable that starts at a place of the stack.
+    fn local_at(&self, k: i64) -> Option<&NamedSlot> {
+        self.locals.iter().find(|l| l.start == k)
+    }
+
+    /// The described variable that a stack object holds, if it holds just one.
+    fn local_object(&self, i: usize) -> Option<&NamedSlot> {
+        let o = &self.objects[i];
+        self.local_at(o.start).filter(|l| l.end == o.end)
+    }
 }
 
 /// What one function reveals about itself and about the functions it calls.
@@ -141,12 +198,17 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
             failed.insert(addr);
             continue;
         };
-        let signature = Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None };
+        let signature = cx.described(addr, &f).unwrap_or_else(|| {
+            Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None }
+        });
         cx.signatures.insert(addr, signature);
         facts.insert(addr, f);
     }
     for round in 0..2 {
-        let returns = decide_returns(program, &facts);
+        let mut returns = decide_returns(program, &facts);
+        for (addr, s) in cx.signatures.iter().filter(|s| s.1.prototype.is_some()) {
+            returns.insert(*addr, s.returns.unwrap_or(Returns::Nothing));
+        }
         for (addr, r) in &returns {
             if let Some(s) = cx.signatures.get_mut(addr) {
                 s.returns = Some(*r);
@@ -159,7 +221,7 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
                     failed.insert(*addr);
                     continue;
                 };
-                if let Some(s) = cx.signatures.get_mut(addr) {
+                if let Some(s) = cx.signatures.get_mut(addr).filter(|s| s.prototype.is_none()) {
                     s.params = f.params.clone();
                 }
                 facts.insert(*addr, f);
@@ -188,6 +250,7 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
         split::avoid_gotos(&mut body.func);
         name_ends(&mut body);
         name_global_ends(&mut body.func, program);
+        count_from_starts(&mut body.func, program);
         body
     });
     for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
@@ -253,6 +316,46 @@ fn name_global_ends(func: &mut Func, program: &Program) {
             let section = |a| program.image.section_at(a).map(|s| s.addr);
             if section(start) == section(end - 1) && (size == 0 || start + size == *end) {
                 **other = Expr::bin(Bin::Add, word, Expr::Addr(start), Expr::int(end - start, word));
+            }
+        })
+    });
+}
+
+/// Compilers can count from `-n` to zero from the end of an array, or from three
+/// with a place before it. Writes such
+/// an access from its start, because something else is at that place.
+fn count_from_starts(func: &mut Func, program: &Program) {
+    let mut firsts: BTreeMap<VarId, Option<i64>> = BTreeMap::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        let Stmt::Assign(v, e) = s else { continue };
+        let first = match e {
+            Expr::Const(c, size) => Some(sign_extend(*c, *size)),
+            Expr::Bin(Bin::Add, _, x, c) if **x == Expr::Var(*v) && c.as_const().is_some() => continue,
+            _ => None,
+        };
+        firsts.entry(*v).and_modify(|x| *x = x.filter(|x| first == Some(*x))).or_insert(first);
+    }
+    firsts.retain(|_, first| first.is_some_and(|c| c != 0));
+    if firsts.is_empty() {
+        return;
+    }
+    let word = func.word;
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Bin(Bin::Add, _, a, b) = e else { return };
+            let (place, index) = if matches!(**a, Expr::Addr(_)) { (a, &**b) } else { (b, &**a) };
+            let Expr::Addr(at) = **place else { return };
+            let (x, scale) = match index {
+                Expr::Bin(Bin::Mul, _, x, s) => (&**x, s.as_const()),
+                Expr::Bin(Bin::Shl, _, x, n) => (&**x, n.as_const().filter(|n| *n < 8).map(|n| 1 << n)),
+                x => (x, Some(1)),
+            };
+            let (Expr::Var(v), Some(scale)) = (x, scale) else { return };
+            let Some(first) = firsts.get(v).copied().flatten() else { return };
+            let begin = at.wrapping_add((first as u64).wrapping_mul(scale));
+            let Some(start) = program.object_containing(begin) else { return };
+            if program.object_containing(at) != Some(start) {
+                **place = Expr::bin(Bin::Add, word, Expr::Addr(start), Expr::int(at.wrapping_sub(start), word));
             }
         })
     });
@@ -373,6 +476,30 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
         func.vars[v].param = Some(i);
     }
+    // Parameters keep the size that the symbols declare.
+    if let Some(s) = known.filter(|s| s.prototype.is_some() && cx.symbols()) {
+        for p in s.params.iter().filter(|p| !p.float) {
+            let v = match p.place {
+                Place::Register(r) => received.get(&r),
+                Place::Stack(n) => on_stack.get(&n),
+            };
+            func.widths.extend(v.map(|v| (*v, p.size)));
+        }
+    }
+    // Code of x86 can move a floating point parameter as whole numbers.
+    let declared = known.filter(|s| s.prototype.is_some() && cx.symbols()).map_or(&[][..], |s| &s.params);
+    for p in declared.iter().filter(|p| p.float) {
+        let Place::Stack(n) = p.place else { continue };
+        let Some(&v) = on_stack.get(&n).filter(|v| !func.vars[**v].float && func.vars[**v].size == p.size) else { continue };
+        func.for_each_expr_mut(&mut |e| {
+            e.visit_mut(&mut |e| {
+                if *e == Expr::Var(v) {
+                    *e = Expr::cast(Cast::FloatToBits, p.size, p.size, Expr::Var(v));
+                }
+            })
+        });
+        func.vars[v].float = true;
+    }
     optimize::optimize(&mut func, &cx.program.image);
     let passed_on: Vec<Option<VarId>> = int_registers(abi).iter().map(|r| received.get(r).copied()).collect();
     drop_guessed_arguments(&mut func, &passed_on);
@@ -439,11 +566,12 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let body = Body {
         addr: source.addr,
         func,
-        variadic: named.is_some() && !params.is_empty(),
+        variadic: known.filter(|s| s.prototype.is_some()).map_or(named.is_some() && !params.is_empty(), |s| s.variadic),
         params,
         returns: returns.unwrap_or(Returns::Unknown),
         param_vars,
         objects: built.objects,
+        locals: built.locals,
     };
     (body, facts)
 }

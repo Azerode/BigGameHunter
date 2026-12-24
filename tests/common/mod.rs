@@ -11,6 +11,11 @@ pub fn programs() -> Vec<PathBuf> {
     out
 }
 
+/// Programs that only come back whole with their symbols.
+pub fn records() -> Vec<PathBuf> {
+    ["lists.c", "layouts.c"].map(|f| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/records").join(f)).to_vec()
+}
+
 /// The program that only makes sense for 32-bit x86.
 pub fn conventions() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs32/conventions.c")
@@ -47,35 +52,50 @@ pub fn compile(compiler: &str, flags: &[&str], source: &Path, out: &Path) -> Res
     if done.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&done.stderr).into_owned()) }
 }
 
-/// The headers of the MinGW compiler for x64 also describe Windows on ARM64.
+/// The headers of the MinGW compiler for x64 also describe the other systems.
 const WINDOWS_HEADERS: &str = "/usr/x86_64-w64-mingw32/include";
 
-pub fn makes_windows_arm64() -> bool {
+/// Whether `compile_windows` works here.
+pub fn makes_windows() -> bool {
     ["clang", "ld.lld"].into_iter().all(installed)
         && Command::new("llvm-dlltool").output().is_ok()
         && Path::new(WINDOWS_HEADERS).exists()
 }
 
-/// Makes a program for Windows on ARM64 without any library for it: the C
-/// functions come from a DLL that is only described here.
-pub fn compile_windows_arm64(flags: &[&str], source: &Path, out: &Path) -> Result<(), String> {
-    const FUNCTIONS: &str = "__acrt_iob_func calloc exit fprintf free malloc memcpy memmove memset printf putchar puts qsort sprintf sqrt sscanf strcat strchr strcmp strcpy strlen";
-    let target = "--target=aarch64-w64-windows-gnu";
+/// What Clang and its linker call the processors.
+pub const WINDOWS_X64: [&str; 3] = ["x86_64", "i386:x86-64", "i386pep"];
+pub const WINDOWS_X86: [&str; 3] = ["i686", "i386", "i386pe"];
+pub const WINDOWS_ARM64: [&str; 3] = ["aarch64", "arm64", "arm64pe"];
+
+/// Makes a program for Windows without any library for it: the C functions come
+/// from a DLL that is only described here. With `-gcodeview` in the options,
+/// its symbols go to a PDB file next to it.
+pub fn compile_windows([cpu, machine, emulation]: [&str; 3], flags: &[&str], source: &Path, out: &Path) -> Result<(), String> {
+    const FUNCTIONS: &str = "calloc exit fprintf free malloc memcpy memmove memset printf putchar puts qsort sprintf sqrt sscanf strcat strchr strcmp strcpy strlen";
+    let target = &format!("--target={cpu}-w64-windows-gnu");
     let file = |extension| out.with_extension(extension);
     let write = |path: &Path, text: String| std::fs::write(path, text).map_err(|e| e.to_string());
     let run = |command: &mut Command| {
         let done = command.output().map_err(|e| e.to_string())?;
         if done.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&done.stderr).into_owned()) }
     };
-    // Compilers call these two in every program that needs them.
-    write(&file("s"), ".globl __main\n__main: ret\n.globl __chkstk\n__chkstk: ret\n".to_string())?;
-    write(&file("def"), format!("LIBRARY msvcrt.dll\nEXPORTS\n{}\n", FUNCTIONS.replace(' ', "\n")))?;
+    // Compilers call these in every program that needs them. Names for x86 have
+    // one more underscore.
+    let empty = ["__main", "___main", "__chkstk", "___chkstk_ms"].map(|n| format!(".globl {n}\n{n}: ret\n"));
+    write(&file("s"), empty.concat())?;
+    let arm64 = if cpu == "aarch64" { "__acrt_iob_func\n" } else { "" };
+    write(&file("def"), format!("LIBRARY msvcrt.dll\nEXPORTS\n{arm64}{}\n", FUNCTIONS.replace(' ', "\n")))?;
     let plain = ["-D__MSVCRT_VERSION__=0x700", "-D__USE_MINGW_ANSI_STDIO=0", "-isystem", WINDOWS_HEADERS];
     run(Command::new("clang").arg(target).args(plain).args(flags).args(["-w", "-c", "-o"]).args([&file("o"), source]))?;
     run(Command::new("clang").args([target, "-c", "-o"]).args([file("start.o"), file("s")]))?;
-    run(Command::new("llvm-dlltool").args(["-m", "arm64", "-d"]).arg(file("def")).arg("-l").arg(file("lib")))?;
+    run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("def")).arg("-l").arg(file("lib")))?;
+    let mut link = Command::new("ld.lld");
+    if flags.contains(&"-gcodeview") {
+        link.arg(format!("--pdb={}", file("pdb").display()));
+    }
+    let entry = if cpu == "i686" { "_main" } else { "main" };
     let inputs = [file("o"), file("start.o"), file("lib")];
-    run(Command::new("ld.lld").args(["-m", "arm64pe", "-e", "main"]).args(inputs).arg("-o").arg(out))
+    run(link.args(["-m", emulation, "-e", entry]).args(inputs).arg("-o").arg(out))
 }
 
 /// The compiler for this system, or `None` with a message when there is none.

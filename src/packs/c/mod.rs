@@ -5,6 +5,7 @@ use crate::arm64::{self, Addresses, Op};
 use crate::ctype::parse_prototype;
 use crate::image::{Abi, Format};
 use crate::model::Function;
+use crate::symbols::LibraryType;
 use crate::x64::{Insn, Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
@@ -61,7 +62,7 @@ const RUNTIME: &[&str] = &[
 ];
 
 const RUNTIME_PREFIXES: &[&str] = &[
-    "__mingw", "_mingw", "__gdtoa", "__pformat", "__tmainCRT", "__dyn_tls", "__w64", "__acrt", "__set_", "__p_",
+    "_RTC_", "__security_", "__scrt_", "__vcrt_", "__GSHandler", "__isa_available", "_DllMainCRTStartup", "dllmain_", "__mingw", "_mingw", "__gdtoa", "__pformat", "__tmainCRT", "__dyn_tls", "__w64", "__acrt", "__set_", "__p_",
     "__write_memory", "__setusermatherr", "__getmainargs", "__iob", "__b2d", "__d2b", "__Balloc", "__Bfree",
     "__mult", "__multadd", "__i2b", "__pow5mult", "__lshift", "__cmp_D2A", "__diff", "__lo0bits", "__trailz",
     "__rshift", "__quorem", "__freedtoa", "__nrv_alloc", "__rv_alloc", "__strcp", "__s2b", "__ratio", "__match",
@@ -238,6 +239,44 @@ impl CPack {
     }
 }
 
+/// Structures of `windows.h` that often appear in symbols.
+fn is_windows_type(name: &str) -> bool {
+    let Some(name) = name.strip_prefix("struct ").or_else(|| name.strip_prefix("union ")) else { return false };
+    let handle = name.strip_suffix("__").is_some_and(|n| n.starts_with('H') && n.bytes().all(|b| b.is_ascii_uppercase()));
+    handle || WINDOWS_TYPES.contains(&name) || name.starts_with("_IMAGE_") && !name.contains("__")
+}
+
+const WINDOWS_TYPES: &[&str] = &[
+    "_CONTEXT", "_CRITICAL_SECTION", "_EXCEPTION_POINTERS", "_EXCEPTION_RECORD", "_EXCEPTION_REGISTRATION_RECORD",
+    "_FILETIME", "_FLOATING_SAVE_AREA", "_GUID", "_LARGE_INTEGER", "_LIST_ENTRY", "_LUID", "_M128A", "_MEMORYSTATUS",
+    "_MEMORY_BASIC_INFORMATION", "_NT_TIB", "_OSVERSIONINFOA", "_OSVERSIONINFOW", "_OVERLAPPED",
+    "_PROCESS_INFORMATION", "_RTL_CRITICAL_SECTION", "_RTL_CRITICAL_SECTION_DEBUG", "_RUNTIME_FUNCTION",
+    "_SECURITY_ATTRIBUTES", "_SINGLE_LIST_ENTRY", "_SLIST_ENTRY", "_SLIST_HEADER", "_STARTUPINFOA", "_STARTUPINFOW",
+    "_SYSTEMTIME", "_SYSTEM_INFO", "_ULARGE_INTEGER", "_WIN32_FIND_DATAA", "_WIN32_FIND_DATAW", "_XSAVE_FORMAT",
+    "tagBITMAPINFO", "tagBITMAPINFOHEADER", "tagMSG", "tagPAINTSTRUCT", "tagPOINT", "tagRECT", "tagRGBQUAD", "tagSIZE",
+    "tagWNDCLASSA", "tagWNDCLASSEXA", "tagWNDCLASSEXW", "tagWNDCLASSW",
+];
+
+/// Whether code is the function of Microsoft compilers that checks that nothing
+/// wrote over the return address: it compares its argument with a global
+/// variable, and then returns or stops the program.
+fn compares_cookie(code: &[u8], x86: bool) -> bool {
+    // cmp ecx, [cookie]  or  cmp rcx, [cookie]
+    let compare: &[u8] = if x86 { &[0x3b, 0x0d] } else { &[0x48, 0x3b, 0x0d] };
+    let Some(rest) = code.strip_prefix(compare).and_then(|c| c.get(4..)) else { return false };
+    // Newer versions put a prefix before the jump and the return.
+    let rest = rest.strip_prefix(&[0xf2]).unwrap_or(rest);
+    let after = match rest {
+        [0x75, _, after @ ..] => after,
+        _ => return false,
+    };
+    match x86 {
+        true => matches!(after, [0xc3, ..] | [0xf2 | 0xf3, 0xc3, ..]),
+        // rol rcx, 16; test cx, 0xffff
+        false => after.starts_with(&[0x48, 0xc1, 0xc1, 0x10, 0x66, 0xf7, 0xc1, 0xff, 0xff]),
+    }
+}
+
 impl LanguagePack for CPack {
     fn manifest(&self) -> Manifest {
         Manifest {
@@ -380,13 +419,51 @@ impl LanguagePack for CPack {
         })
     }
 
+    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType> {
+        let hidden = |header, name| Some(LibraryType { header, hidden: Some(name) });
+        let header = match name {
+            "struct _IO_FILE" | "struct _iobuf" | "FILE" => return hidden("stdio.h", "FILE"),
+            "struct __dirstream" | "DIR" => return hidden("dirent.h", "DIR"),
+            "struct tm" => "time.h",
+            _ if image.format == Format::Pe && is_windows_type(name) => "windows.h",
+            // Windows headers declare the others in their own way.
+            _ if image.format == Format::Pe => return None,
+            "div_t" | "ldiv_t" | "lldiv_t" => "stdlib.h",
+            "struct timespec" => "time.h",
+            "struct timeval" | "struct timezone" => "sys/time.h",
+            "struct stat" => "sys/stat.h",
+            "struct dirent" => "dirent.h",
+            "struct sockaddr" => "sys/socket.h",
+            "struct sockaddr_in" | "struct in_addr" => "netinet/in.h",
+            "struct addrinfo" | "struct hostent" => "netdb.h",
+            "struct passwd" => "pwd.h",
+            "struct group" => "grp.h",
+            "struct termios" => "termios.h",
+            "struct winsize" => "sys/ioctl.h",
+            "struct rusage" | "struct rlimit" => "sys/resource.h",
+            "struct option" => "getopt.h",
+            "struct utsname" => "sys/utsname.h",
+            "struct pollfd" => "poll.h",
+            "struct iovec" => "sys/uio.h",
+            "struct lconv" => "locale.h",
+            "struct sigaction" | "__sigset_t" => "signal.h",
+            _ => return None,
+        };
+        Some(LibraryType { header, hidden: None })
+    }
+
     fn is_runtime(&self, name: &str) -> bool {
         let name = name.split("_constprop_").next().unwrap_or(name);
         name.ends_with("_D2A") || RUNTIME.contains(&name) || RUNTIME_PREFIXES.iter().any(|p| name.starts_with(p))
     }
 
     fn is_invisible(&self, name: &str) -> bool {
-        matches!(name, "___chkstk_ms" | "__main" | "__chkstk" | "__alloca_probe")
+        matches!(
+            name,
+            "___chkstk_ms" | "__main" | "__chkstk" | "__alloca_probe"
+                // Checks of Microsoft compilers: the stack pointer, the memory around arrays, the return address.
+                | "_RTC_CheckEsp" | "_RTC_CheckStackVars" | "__security_check_cookie"
+        )
     }
 
     fn never_returns(&self, name: &str) -> bool {
@@ -401,8 +478,15 @@ impl LanguagePack for CPack {
         const GCC_STACK_PROBE_X86: &[u8] = &[0x51, 0x50, 0x3d, 0x00, 0x10, 0x00, 0x00];
         // push ecx; lea ecx, [esp+4]; sub ecx, eax; sbb eax, eax
         const MSVC_STACK_PROBE_X86: &[u8] = &[0x51, 0x8d, 0x4c, 0x24, 0x04, 0x2b, 0xc8, 0x1b, 0xc0];
+        // jne over the ret; ret; push ebp; mov ebp, esp
+        const STACK_POINTER_CHECK: &[u8] = &[0x75, 0x01, 0xc3, 0x55, 0x8b, 0xec];
         for &addr in program.functions.keys() {
             let code = image.bytes_at(addr);
+            if image.format == Format::Pe && compares_cookie(code, image.abi == Abi::X86) {
+                out.push((addr, "__security_check_cookie".to_string()));
+            } else if image.format == Format::Pe && code.starts_with(STACK_POINTER_CHECK) {
+                out.push((addr, "_RTC_CheckEsp".to_string()));
+            }
             if code.starts_with(GCC_STACK_PROBE) || code.starts_with(GCC_STACK_PROBE_X86) {
                 out.push((addr, "___chkstk_ms".to_string()));
             } else if code.starts_with(MSVC_STACK_PROBE_X86) {

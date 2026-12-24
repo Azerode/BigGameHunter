@@ -2,10 +2,11 @@
 
 use super::ir::*;
 use super::structure::{structure, Node};
-use super::types::{infer_all, split, Shared, Typed};
+use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Body, Context};
 use crate::ctype::CType;
 use crate::image::{Format, Image};
+use crate::symbols::{Part, Step};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -154,7 +155,44 @@ impl Files<'_> {
 
     fn global_at(&self, addr: u64) -> Option<(u64, &Global)> {
         let (&start, g) = self.globals.range(..=addr).next_back()?;
-        (addr < start + (g.count * u64::from(g.element.size(self.cx.program.image.abi.word()))).max(1)).then_some((start, g))
+        (addr < start + (g.count * self.size(&g.element)).max(1)).then_some((start, g))
+    }
+
+    /// A value stored in the program, written as C.
+    fn constant(&self, v: u64, t: &CType) -> String {
+        match t {
+            CType::Float(4) => self.float(f64::from(f32::from_bits(v as u32)), 4),
+            CType::Float(_) => self.float(f64::from_bits(v), 8),
+            CType::Int(s, signed) => literal(v, *s, *signed).s,
+            CType::Char => character(v).unwrap_or_else(|| literal(v, 1, true).s),
+            _ if v == 0 => "0".to_string(),
+            _ => pointer_value(self, v, t),
+        }
+    }
+
+    /// Address of a described part of a global variable.
+    fn nested(&self, start: u64, g: &Global, distance: u64) -> Option<(String, CType)> {
+        let symbols = &self.cx.program.symbols;
+        symbols.variables.get(&start)?;
+        let whole = CType::Array(Box::new(g.element.clone()), g.count);
+        let (steps, t) = symbols.path(if g.scalar { &g.element } else { &whole }, distance, &[], Part::Address)?;
+        if distance == 0 {
+            return Some((if g.scalar { format!("&{}", g.name) } else { g.name.clone() }, t));
+        }
+        let path: String = steps
+            .iter()
+            .map(|s| match s {
+                Step::Field(name) => format!(".{name}"),
+                Step::Index(n, _) => format!("[{n}]"),
+            })
+            .collect();
+        let amp = if matches!(t, CType::Array(..)) { "" } else { "&" };
+        Some((format!("{amp}{}{path}", g.name), t))
+    }
+
+    /// Size of a type in bytes, structures included.
+    fn size(&self, t: &CType) -> u64 {
+        self.cx.program.symbols.size(t)
     }
 }
 
@@ -280,7 +318,8 @@ impl Printer<'_> {
     fn object_base(&self, i: usize, k: i64) -> Base {
         let element = self.typed.objects[i].clone();
         let o = &self.body.objects[i];
-        let scalar = o.end - o.start == i64::from(element.size(self.word()));
+        let array = self.body.local_object(i).is_some_and(|l| matches!(l.t, CType::Array(..)));
+        let scalar = !array && o.end - o.start == self.files.size(&element) as i64;
         Base {
             text: Text::new(self.object_names[i].clone(), ATOM, element.clone().pointer()),
             element,
@@ -336,12 +375,150 @@ impl Printer<'_> {
         })
     }
 
+    /// Text for memory that the symbols describe as a value of this kind.
+    fn known_place(&self, addr: &Expr, size: u8, float: bool) -> Option<Text> {
+        self.known_part(addr, Part::Value(size, float))
+    }
+
+    fn known_part(&self, addr: &Expr, wanted: Part) -> Option<Text> {
+        let parts = split(addr, &|e| self.is_pointer(e));
+        let base = self.base(parts.base?)?;
+        self.part(&base, &parts.terms, parts.offset.wrapping_add(base.delta), wanted)
+    }
+
+    /// The field of a few bits that a mask selects, with the position it has in
+    /// the value read.
+    fn bit_field(&self, e: &Expr, mask: u64) -> Option<(Text, u32)> {
+        let (e, mut limit) = without_casts(e);
+        let (load, moved) = match e {
+            Expr::Bin(Bin::Shr | Bin::Sar, size, x, n) => {
+                limit = limit.min(u32::from(*size) * 8);
+                let (x, inner) = without_casts(x);
+                let n = u32::try_from(n.as_const()?).ok()?;
+                limit = limit.min(inner.checked_sub(n)?);
+                (x, n)
+            }
+            _ => (e, 0),
+        };
+        let (low, count) = (mask.trailing_zeros(), mask.count_ones());
+        if mask == 0 || mask >> low != u64::MAX >> (64 - count) || low + count > limit {
+            return None;
+        }
+        Some((self.bits(load, low + moved, count)?, low))
+    }
+
+    fn bits(&self, load: &Expr, first: u32, count: u32) -> Option<Text> {
+        let Expr::Load { addr, size, float: false } = load else { return None };
+        if first + count > u32::from(*size) * 8 {
+            return None;
+        }
+        self.known_part(addr, Part::Bits(first as u8, count as u8))
+    }
+
+    /// A signed field, which is moved to the top and back to repeat its sign.
+    fn signed_bits(&self, size: u8, x: &Expr, back: &Expr) -> Option<Text> {
+        let (x, limit) = without_casts(x);
+        let Expr::Bin(Bin::Shl, _, x, up) = x else { return None };
+        let (load, _) = without_casts(x);
+        let (up, back, all) = (up.as_const()?, back.as_const()?, u64::from(size) * 8);
+        if up > back || back >= all || u64::from(limit) < all {
+            return None;
+        }
+        self.bits(load, (back - up) as u32, (all - back) as u32).filter(|t| t.t.is_signed())
+    }
+
+    /// A store that only changes one field of a few bits.
+    fn bit_store(&self, addr: &Expr, size: u8, value: &Expr) -> Option<String> {
+        if !self.files.cx.symbols() {
+            return None;
+        }
+        let load = Expr::Load { addr: Box::new(addr.clone()), size, float: false };
+        let old = |e: &Expr| *without_casts(e).0 == load;
+        let all = u64::MAX >> (64 - u32::from(size) * 8);
+        let field = |mask: u64| self.bit_field(&load, mask & all);
+        let (value, limit) = without_casts(value);
+        if limit < u32::from(size) * 8 {
+            return None;
+        }
+        let Expr::Bin(op, _, a, b) = value else { return None };
+        let c = b.as_const().map(|c| c & all);
+        // Every bit of the field is set, or cleared.
+        if old(a) && c.is_some() {
+            return match op {
+                Bin::Or => {
+                    let (place, low) = field(c?)?;
+                    let v = if place.t.is_signed() { "-1".to_string() } else { (c? >> low).to_string() };
+                    Some(format!("{} = {v};", place.s))
+                }
+                Bin::And => Some(format!("{} = 0;", field(!c?)?.0.s)),
+                _ => None,
+            };
+        }
+        if *op != Bin::Or {
+            return None;
+        }
+        let kept = |e: &Expr| match without_casts(e).0 {
+            Expr::Bin(Bin::And, _, x, m) if old(x) => m.as_const().map(|m| !m & all),
+            _ => None,
+        };
+        let (mask, new) = kept(a).map(|m| (m, b)).or_else(|| kept(b).map(|m| (m, a)))?;
+        let (place, low) = field(mask)?;
+        if let Some(c) = new.as_const().map(|c| c & all) {
+            let count = mask.count_ones();
+            let negative = place.t.is_signed() && c >> low >> (count - 1) == 1;
+            let v = if negative { (c >> low) as i64 - (1 << count) } else { (c >> low) as i64 };
+            return (c & !mask == 0).then(|| format!("{} = {v};", place.s));
+        }
+        if possible_bits(new) & all & !mask != 0 {
+            return None;
+        }
+        // The field drops the higher bits by itself.
+        let mut x: &Expr = new;
+        let mut moved = low == 0;
+        loop {
+            x = match x {
+                Expr::Cast(Cast::Zext | Cast::Trunc, from, to, y) if u64::MAX >> (64 - u32::from(*from.min(to)) * 8) & mask == mask => y,
+                Expr::Bin(Bin::And, _, y, m) if m.as_const().is_some_and(|m| m & mask == mask) => y,
+                Expr::Bin(Bin::Shl, _, y, n) if !moved && n.is_const(low.into()) => {
+                    moved = true;
+                    y
+                }
+                Expr::Bin(Bin::Mul, _, y, n) if !moved && n.is_const(1 << low) => {
+                    moved = true;
+                    y
+                }
+                _ => break,
+            };
+            // After the move, the bits of the field start at zero.
+            if moved && low > 0 {
+                return Some(self.bit_assignment(&place, x, mask >> low));
+            }
+        }
+        moved.then(|| self.bit_assignment(&place, x, mask))
+    }
+
+    fn bit_assignment(&self, place: &Text, mut x: &Expr, mask: u64) -> String {
+        loop {
+            x = match x {
+                Expr::Cast(Cast::Zext | Cast::Trunc, from, to, y) if u64::MAX >> (64 - u32::from(*from.min(to)) * 8) & mask == mask => y,
+                Expr::Bin(Bin::And, _, y, m) if m.as_const().is_some_and(|m| m & mask == mask) => y,
+                _ => return format!("{} = {};", place.s, self.expr(x).s),
+            }
+        }
+    }
+
     /// Text for the memory at an address.
     fn place(&self, addr: &Expr, size: u8, float: bool) -> Text {
         let wanted = if float { CType::Float(size) } else { int(size, true) };
         let parts = split(addr, &|e| self.is_pointer(e));
         if let Some(base) = parts.base.and_then(|b| self.base(b)) {
             let offset = parts.offset.wrapping_add(base.delta);
+            if let Some(text) = self.part(&base, &parts.terms, offset, Part::Value(size, float)) {
+                return text;
+            }
+            if let Some(text) = self.part(&base, &parts.terms, offset, Part::Address) {
+                return Text::new(format!("*({}){}", wanted.clone().pointer().name(), text.at(UNARY)), UNARY, wanted);
+            }
             let same = base.element.size(self.word()) == size && base.element.is_float() == float;
             if same {
                 if let Some(index) = self.offset(&parts.terms, offset, u64::from(size)) {
@@ -363,6 +540,55 @@ impl Printer<'_> {
         }
         let address = self.typed_int(addr, self.word(), true);
         Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted)
+    }
+
+    /// Text for a part of a described structure or array: its value, or its
+    /// address when no size is given.
+    fn part(&self, base: &Base, terms: &[(&Expr, u64)], offset: i64, wanted: Part) -> Option<Text> {
+        if !matches!(base.element, CType::Record(_) | CType::Array(..)) {
+            return None;
+        }
+        let unit = self.files.size(&base.element).max(1);
+        // Terms that choose an element, and terms that lead inside it.
+        // A structure that ends with an array without a length is alone.
+        let open = self.files.cx.program.symbols.is_open(&base.element) && offset >= unit as i64;
+        let (outer, inner): (Vec<(&Expr, u64)>, Vec<(&Expr, u64)>) =
+            terms.iter().partition(|t| !open && t.1 as i64 % unit as i64 == 0);
+        let whole = if open { 0 } else { offset.div_euclid(unit as i64) };
+        let rest = offset.wrapping_sub(whole.wrapping_mul(unit as i64)) as u64;
+        let index = self.offset(&outer, whole.checked_mul(unit as i64)?, unit)?;
+        let first = index.constant == Some(0);
+        if wanted == Part::Address && rest == 0 && inner.is_empty() {
+            return None;
+        }
+        let scales: Vec<u64> = inner.iter().map(|t| t.1).collect();
+        let (steps, t) = self.files.cx.program.symbols.path(&base.element, rest, &scales, wanted)?;
+        let mut s = match base.kind {
+            Kind::Scalar if first => base.text.s.clone(),
+            Kind::Scalar => format!("(&{})[{}]", base.text.s, index.s),
+            Kind::Pointer if first && matches!(base.element, CType::Array(..)) => format!("(*{})", base.text.at(UNARY)),
+            Kind::Pointer if first => format!("{}->", base.text.at(POSTFIX)),
+            _ => format!("{}[{}]", base.text.at(POSTFIX), index.s),
+        };
+        for step in &steps {
+            match step {
+                Step::Field(name) => {
+                    if !s.ends_with("->") {
+                        s.push('.');
+                    }
+                    s.push_str(name);
+                }
+                Step::Index(n, scaled) => {
+                    let scaled: Vec<(&Expr, u64)> = scaled.iter().map(|&(i, factor)| (inner[i].0, factor)).collect();
+                    let _ = write!(s, "[{}]", self.offset(&scaled, *n as i64, 1)?.s);
+                }
+            }
+        }
+        Some(match (wanted, t) {
+            (Part::Address, CType::Array(t, _)) => Text::new(s, POSTFIX, t.pointer()),
+            (Part::Value(..) | Part::Bits(..), t) => Text::new(s, POSTFIX, t),
+            (Part::Address, t) => Text::new(format!("&{s}"), UNARY, t.pointer()),
+        })
     }
 
     fn byte_address(&self, base: &Base, terms: &[(&Expr, u64)], offset: i64) -> Text {
@@ -389,9 +615,12 @@ impl Printer<'_> {
         let parts = split(e, &|e| self.is_pointer(e));
         let base = self.base(parts.base?)?;
         let offset = parts.offset.wrapping_add(base.delta);
-        let unit = u64::from(base.element.size(self.word()).max(1));
+        if let Some(text) = self.part(&base, &parts.terms, offset, Part::Address) {
+            return Some(text);
+        }
+        let unit = self.files.size(&base.element).max(1);
         let t = base.element.clone().pointer();
-        if base.element.size(self.word()) == 0 && (offset != 0 || !parts.terms.is_empty()) {
+        if self.files.size(&base.element) == 0 && (offset != 0 || !parts.terms.is_empty()) {
             return Some(self.byte_address(&base, &parts.terms, offset));
         }
         let Some(index) = self.offset(&parts.terms, offset, unit) else {
@@ -581,6 +810,7 @@ impl Printer<'_> {
 
     fn program_address(&self, a: u64) -> Text {
         let program = self.files.cx.program;
+        let a = program.behind(a).unwrap_or(a);
         if let Some(f) = program.functions.get(&a) {
             self.mention(f);
             return Text::new(f.name.clone(), ATOM, CType::Function);
@@ -703,6 +933,22 @@ impl Printer<'_> {
             let t = arithmetic(s, p, x, y);
             if size < 4 && stays { Text { exact: true, t: kind, ..t } } else { t }
         };
+        if let (Bin::And, true) = (op, self.files.cx.symbols()) {
+            let field = b.as_const().and_then(|mask| self.bit_field(a, mask));
+            if let Some((t, 0)) = field.filter(|f| !f.0.t.is_signed()) {
+                return t;
+            }
+        }
+        if let Some(t) = (op == Bin::Sar).then(|| self.signed_bits(size, a, b)).flatten() {
+            return t;
+        }
+        if let (Bin::Eq | Bin::Ne, Expr::Bin(Bin::And, _, x, mask), Some(c)) = (op, a, b.as_const()) {
+            let field = mask.as_const().filter(|m| c & !m == 0).and_then(|mask| self.bit_field(x, mask));
+            if let Some((t, low)) = field.filter(|f| !f.0.t.is_signed()) {
+                let s = if op == Bin::Eq { "==" } else { "!=" };
+                return self.binary(s, 7, t, literal(c >> low, 4, true), truth);
+            }
+        }
         match op {
             Bin::Add => arithmetic("+", 10, self.sized_int(a, size), self.sized_int(b, size)),
             Bin::Sub => arithmetic("-", 10, self.sized_int(a, size), self.sized_int(b, size)),
@@ -1007,6 +1253,16 @@ impl Printer<'_> {
         match s {
             Stmt::Assign(v, e) => self.assignment(*v, e),
             Stmt::Store { addr, size, float, value } => {
+                // A constant for a number of a structure, moved as raw bits.
+                if let (Some(c), 4 | 8) = (value.as_const(), *size) {
+                    let place = self.known_place(addr, *size, true);
+                    if let Some(place) = place.filter(|_| self.known_place(addr, *size, false).is_none()) {
+                        return format!("{} = {};", place.s, self.files.constant(c, &place.t));
+                    }
+                }
+                if let Some(s) = self.bit_store(addr, *size, value) {
+                    return s;
+                }
                 let float = *float || self.body.func_is_float(value);
                 let place = self.place(addr, *size, float);
                 let old = Expr::Load { addr: Box::new(addr.clone()), size: *size, float };
@@ -1036,7 +1292,7 @@ impl Printer<'_> {
         }
         let float = place.t.is_float();
         if let CType::Pointer(element) = &place.t {
-            let unit = u64::from(element.size(self.word()).max(1));
+            let unit = self.files.size(element).max(1);
             let count = b.as_const().filter(|c| c % unit == 0)? / unit;
             return match (op, count) {
                 (Bin::Add, 1) => Some(format!("{}++;", place.at(POSTFIX))),
@@ -1251,6 +1507,33 @@ struct Base {
     kind: Kind,
 }
 
+/// An expression without the conversions around it, and the number of low bits
+/// that all of them keep.
+fn without_casts(mut e: &Expr) -> (&Expr, u32) {
+    let mut limit = 64;
+    while let Expr::Cast(Cast::Zext | Cast::Trunc, from, to, x) = e {
+        limit = limit.min(u32::from(*from.min(to)) * 8);
+        e = x;
+    }
+    (e, limit)
+}
+
+/// Bits that can be set in the value of an expression.
+fn possible_bits(e: &Expr) -> u64 {
+    match e {
+        Expr::Const(c, _) => *c,
+        Expr::Cast(Cast::Zext | Cast::Trunc, from, to, x) => possible_bits(x) & u64::MAX >> (64 - u32::from(*from.min(to)) * 8),
+        Expr::Bin(Bin::And, _, a, b) => possible_bits(a) & possible_bits(b),
+        Expr::Bin(Bin::Or, _, a, b) => possible_bits(a) | possible_bits(b),
+        Expr::Bin(Bin::Shl, _, a, n) if n.as_const().is_some_and(|n| n < 64) => possible_bits(a) << n.as_const().unwrap_or(0),
+        Expr::Bin(Bin::Shr, _, a, n) if n.as_const().is_some_and(|n| n < 64) => possible_bits(a) >> n.as_const().unwrap_or(0),
+        Expr::Bin(Bin::Mul, _, a, n) if n.as_const().is_some_and(u64::is_power_of_two) => {
+            possible_bits(a) << n.as_const().unwrap_or(1).trailing_zeros()
+        }
+        _ => u64::MAX,
+    }
+}
+
 fn is_logical(e: &Expr) -> bool {
     super::simplify::is_boolean(e)
 }
@@ -1289,6 +1572,14 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
     let base = "program";
     let mut header = String::from("// Generated by BigGameHunter. Names without symbols are suggestions.\n#pragma once\n\n");
     let data = write_globals(&files);
+    let mut structures = String::new();
+    if cx.symbols() {
+        let text = functions.iter().map(|f| &f.1).chain(data.iter().map(|d| &d.0)).chain(prototypes.values());
+        let text: Vec<&str> = text.map(String::as_str).collect();
+        let (definitions, needed) = super::records::define(cx, &text.join("\n"));
+        structures = definitions;
+        needed.into_iter().for_each(|h| files.header(h));
+    }
     if matches!(cx.program.image.abi, crate::image::Abi::SysV | crate::image::Abi::Arm64) {
         header.push_str("#define _GNU_SOURCE\n");
     }
@@ -1306,6 +1597,9 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
                 let _ = writeln!(header, "{text}");
             }
         }
+    }
+    if !structures.is_empty() {
+        let _ = write!(header, "\n// Structures\n{structures}");
     }
     let unknown = files.unknown.borrow();
     if !unknown.is_empty() {
@@ -1429,9 +1723,11 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     for i in objects {
         let o = &body.objects[i];
         let t = &typed.objects[i];
-        let count = (o.end - o.start) / i64::from(t.size(body.func.word).max(1));
+        let count = (o.end - o.start) / files.size(t).max(1) as i64;
         let name = &printer.object_names[i];
-        let text = if count == 1 { t.declare(name) } else { t.declare(&format!("{name}[{count}]")) };
+        let text = if let Some(l) = body.local_object(i) {
+            l.t.declare(name)
+        } else if count == 1 { t.declare(name) } else { t.declare(&format!("{name}[{count}]")) };
         let _ = writeln!(declarations, "    {text};");
     }
 
@@ -1461,6 +1757,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
 }
 
 fn parameter_name(files: &Files, source: &Function, i: usize) -> String {
+    if let Some(p) = files.cx.program.described(source.addr).and_then(|f| f.params.get(i)).filter(|p| !p.name.is_empty()) {
+        return p.name.clone();
+    }
     let role = files.cx.program.pack.role(&source.name, &files.cx.program.image);
     match (role, i) {
         (Some(_), 0) if source.name == "main" => "argc".to_string(),
@@ -1474,13 +1773,43 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     let source = &files.cx.program.functions[&body.addr];
     let mut names = vec![String::new(); body.func.vars.len()];
     let mut taken: BTreeSet<String> = files.globals.values().map(|g| g.name.clone()).collect();
+    let mut used = vec![false; names.len()];
+    body.func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| match e {
+            Expr::Var(v) => used[*v] = true,
+            // A variable with the name of a function would hide it.
+            Expr::Call(c) => match &c.callee {
+                Callee::Address(a) => {
+                    taken.extend(files.cx.program.functions.get(a).map(|f| f.name.clone()));
+                }
+                Callee::Import(name) => {
+                    taken.insert(crate::model::identifier(name));
+                }
+                Callee::Pointer(_) => {}
+            },
+            _ => {}
+        })
+    });
+    for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, _) = s {
+            used[*v] = true;
+        }
+    }
     for (i, v) in body.param_vars.iter().enumerate() {
-        let name = parameter_name(files, source, i);
-        taken.insert(name.clone());
+        let name = unique(parameter_name(files, source, i), &mut taken);
         if let Some(v) = v {
             names[*v] = name;
         }
     }
+    // Names of the source, from the symbols.
+    for (v, var) in body.func.vars.iter().enumerate() {
+        let (Origin::StackSlot(k) | Origin::Named(k)) = var.origin else { continue };
+        if let Some(l) = body.local_at(k).filter(|_| names[v].is_empty() && used[v]) {
+            names[v] = unique(l.name.clone(), &mut taken);
+        }
+    }
+    let own_names: Vec<Option<String>> =
+        (0..body.objects.len()).map(|i| body.local_object(i).map(|l| unique(l.name.clone(), &mut taken))).collect();
     // Loop counters get the traditional names.
     fn counters(nodes: &[Node], out: &mut Vec<VarId>) {
         for n in nodes {
@@ -1567,12 +1896,27 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
         .objects
         .iter()
         .zip(&typed.objects)
-        .map(|(o, t)| {
+        .zip(own_names)
+        .map(|((o, t), name)| {
+            if let Some(name) = name {
+                return name;
+            }
             let single = o.end - o.start == i64::from(t.size(body.func.word));
             fresh(if single { "local" } else if *t == CType::Char { "buffer" } else { "array" }, &mut taken)
         })
         .collect();
     (names, object_names)
+}
+
+/// The name itself, or with a number when something else already has it.
+fn unique(name: String, taken: &mut BTreeSet<String>) -> String {
+    let mut out = name.clone();
+    let mut n = 2;
+    while !taken.insert(out.clone()) {
+        out = format!("{name}_{n}");
+        n += 1;
+    }
+    out
 }
 
 fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
@@ -1620,6 +1964,26 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             let count = entries.len().max(1) as u64;
             out.insert(addr, Global { name, element, count, scalar: false, library: false });
             continue;
+        }
+        if let Some(v) = program.symbols.variables.get(&addr) {
+            let total = program.symbols.size(&v.t);
+            let library = program.pack.library_object(&v.name);
+            if let (true, None) = (total > 0, library) {
+                let mut found = Vec::new();
+                super::records::addresses(cx, addr, &v.t, &mut found, 0);
+                for v in found {
+                    let inside = program.object_containing(v).unwrap_or(v);
+                    let known = program.functions.contains_key(&v) || out.contains_key(&inside) || string_at(image, v).is_some();
+                    if !known && image.section_at(v).is_some_and(|s| !s.exec) {
+                        wanted.entry(inside).or_default().indexed = true;
+                    }
+                }
+                let element = element_of(&v.t).clone();
+                let count = total / program.symbols.size(&element).max(1);
+                let name = unique(program.objects.get(&addr).map_or(&v.name, |o| &o.0).clone(), &mut names);
+                out.insert(addr, Global { name, element, count, scalar: !matches!(v.t, CType::Array(..)), library: false });
+                continue;
+            }
         }
         let named = program.objects.get(&addr);
         let section_end = image.section_at(addr).map_or(addr + step, |s| s.addr + s.size);
@@ -1703,22 +2067,21 @@ fn write_globals(files: &Files) -> Vec<(String, String)> {
         }
         let declaration =
             if g.scalar { g.element.declare(&g.name) } else { g.element.declare(&format!("{}[{}]", g.name, g.count)) };
+        if program.symbols.variables.contains_key(&addr) {
+            let t = if g.scalar { g.element.clone() } else { CType::Array(Box::new(g.element.clone()), g.count) };
+            let scalar = |_, v, t: &CType| files.constant(v, t);
+            let value = super::records::value(files.cx, addr, &t, &scalar).map(|v| format!(" = {v}")).unwrap_or_default();
+            let note = if files.size(&t) > super::records::VALUE_LIMIT { ", too large to show" } else { "" };
+            out.push((declaration.clone(), format!("{declaration}{value}; // 0x{addr:x}{note}")));
+            continue;
+        }
         let size = u64::from(g.element.size(image.abi.word()));
         let values: Vec<u64> = match relative_table(addr) {
             Some(table) => (0..g.count).map_while(|i| relative_entry(image, table, i)).collect(),
             None => (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect(),
         };
         let last = values.iter().rposition(|v| *v != 0);
-        let one = |v: u64| -> String {
-            match &g.element {
-                CType::Float(4) => files.float(f64::from(f32::from_bits(v as u32)), 4),
-                CType::Float(_) => files.float(f64::from_bits(v), 8),
-                CType::Int(s, signed) => literal(v, *s, *signed).s,
-                CType::Char => character(v).unwrap_or_else(|| literal(v, 1, true).s),
-                _ if v == 0 => "0".to_string(),
-                _ => pointer_value(files, v, &g.element),
-            }
-        };
+        let one = |v: u64| files.constant(v, &g.element);
         let value = match last {
             None => String::new(),
             Some(_) if g.scalar => format!(" = {}", one(values[0])),
@@ -1751,6 +2114,7 @@ fn list(values: &[u64], one: &dyn Fn(u64) -> String) -> String {
 
 fn pointer_value(files: &Files, v: u64, element: &CType) -> String {
     let program = files.cx.program;
+    let v = program.behind(v).unwrap_or(v);
     if let Some(f) = program.functions.get(&v) {
         match &f.forwards {
             None => {
@@ -1773,6 +2137,10 @@ fn pointer_value(files: &Files, v: u64, element: &CType) -> String {
     }
     match own {
         Some((start, g)) => {
+            if let Some((steps, _)) = files.nested(start, g, v - start) {
+                let t = if matches!(element, CType::Pointer(_)) { "" } else { "(void *)" };
+                return format!("{t}{steps}");
+            }
             let amp = if g.scalar { "&" } else { "" };
             if start == v {
                 format!("(void *){amp}{}", g.name)

@@ -1,6 +1,7 @@
 //! Intermediate representation shared by every decompilation step.
 
 use crate::ctype::CType;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Index into `Func::vars`.
 pub type VarId = usize;
@@ -433,6 +434,8 @@ pub struct Block {
 pub enum Origin {
     Register(u8),
     StackSlot(i64),
+    /// Another value kept in the slot of a variable that has a name.
+    Named(i64),
     Temp,
 }
 
@@ -462,6 +465,10 @@ pub struct Func {
     pub word: u8,
     pub blocks: Vec<Block>,
     pub vars: Vec<Var>,
+    /// Stack slots that the symbols give a name.
+    pub named: BTreeSet<i64>,
+    /// Declared sizes of parameters, which narrowing keeps.
+    pub widths: BTreeMap<VarId, u8>,
 }
 
 impl Func {

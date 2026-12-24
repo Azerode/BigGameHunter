@@ -8,9 +8,10 @@ use super::stackargs::{self, Outgoing};
 use super::{pairs, Context, x87};
 use crate::arm64::{self, Addresses, Op};
 use crate::ctype::CType;
-use crate::image::Abi;
+use crate::image::{Abi, Format};
 use crate::model::{Function, Program, IMPORTED};
-use crate::x64::{Insn, Operand, RegClass, RAX, RDX, RSP};
+use crate::symbols::FrameBase;
+use crate::x64::{Insn, Operand, RegClass, RAX, RBP, RDX, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Memory in the stack frame whose address is used, such as an array.
@@ -20,9 +21,19 @@ pub struct StackObject {
     pub end: i64,
 }
 
+/// A local variable described by the symbols, at its place in the frame.
+#[derive(Debug, Clone)]
+pub struct NamedSlot {
+    pub start: i64,
+    pub end: i64,
+    pub name: String,
+    pub t: CType,
+}
+
 pub struct Built {
     pub func: Func,
     pub objects: Vec<StackObject>,
+    pub locals: Vec<NamedSlot>,
     /// Stack slot variables that may be parameters, with their position.
     pub stack_params: BTreeMap<usize, VarId>,
     /// Parameter registers in the order the function saves them, with their size.
@@ -30,7 +41,7 @@ pub struct Built {
 }
 
 pub fn build(source: &Function, cx: &Context) -> Built {
-    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new() };
+    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new() };
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
@@ -41,7 +52,9 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         func.new_var(size, Origin::Register(n as u8));
     }
     let mut stack_calls = make_blocks(source, cx, &mut func);
-    resolve_stack(cx, &mut func, &mut stack_calls);
+    let frame = resolve_stack(cx, &mut func, &mut stack_calls);
+    let locals = named_slots(cx, source.addr, frame);
+    start_at_arrays(&mut func, &locals);
     if func.word == 4 {
         stackargs::forget_alignment(&mut func);
     }
@@ -53,8 +66,217 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         join_indexed_addresses(&mut func);
     }
     let save_order = save_order(&func, cx.program.image.abi);
-    let (objects, stack_params) = promote_slots(cx, &mut func);
-    Built { func, objects, stack_params, save_order }
+    show_constant_sizes(&mut func);
+    if cx.program.image.format == Format::Pe {
+        drop_debug_fill(&mut func);
+    }
+    func.named = locals.iter().map(|l| l.start).collect();
+    let (objects, stack_params) = promote_slots(cx, &mut func, &locals);
+    Built { func, objects, locals, stack_params, save_order }
+}
+
+/// Finds the local variables of the symbols in the frame. `frame` tells where
+/// the frame pointer and the stack pointer stay in the body of the function,
+/// and where the function aligned its stack.
+fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlot> {
+    let symbols = &cx.program.symbols;
+    let mut out: Vec<NamedSlot> = Vec::new();
+    for l in symbols.functions.get(&addr).map_or(&[][..], |f| &f.locals) {
+        let base = match l.base {
+            FrameBase::Caller => Some(cx.program.image.abi.word().into()),
+            FrameBase::Aligned => frame[2].or(Some(0)),
+            FrameBase::FramePointer => frame[0],
+            FrameBase::StackPointer => frame[1],
+        };
+        let size = i64::try_from(symbols.size(&l.t)).unwrap_or(0).min(1 << 30);
+        let Some(start) = base.map(|b| b.wrapping_add(l.offset)).filter(|s| size > 0 && s.unsigned_abs() < 1 << 32) else { continue };
+        // Variables of different blocks can share a place. The largest names it.
+        let mut new = NamedSlot { start, end: start + size, name: l.name.clone(), t: l.t.clone() };
+        while let Some(i) = out.iter().position(|o| o.start < new.end && new.start < o.end) {
+            let mut old = out.remove(i);
+            if old.end - old.start >= new.end - new.start {
+                std::mem::swap(&mut old, &mut new);
+            }
+            if old.start < new.start || old.end > new.end {
+                (new.start, new.end) = (new.start.min(old.start), new.end.max(old.end));
+                new.t = CType::Array(Box::new(CType::Int(1, false)), (new.end - new.start) as u64);
+            }
+        }
+        out.push(new);
+    }
+    out
+}
+
+/// Compilers that do not optimise compute `frame + 4 * i`, and subtract the
+/// place of the array afterwards. Starts from the array instead.
+fn start_at_arrays(func: &mut Func, locals: &[NamedSlot]) {
+    let word = func.word;
+    let inside = |k: i64| locals.iter().any(|l| (l.start..l.end).contains(&k));
+    for b in &mut func.blocks {
+        // Variables that hold a place of the stack, a constant and another variable.
+        let mut sums: BTreeMap<VarId, (Option<i64>, i64, VarId)> = BTreeMap::new();
+        for s in &mut b.stmts {
+            let Stmt::Assign(v, e) = s else { continue };
+            // Only temporaries keep their value until the subtraction.
+            let of = |x: &VarId| sums.get(x).copied().or((*x >= LOCATIONS).then_some((None, 0, *x)));
+            let sum = match e {
+                Expr::Var(x) => of(x),
+                Expr::Bin(op @ (Bin::Add | Bin::Sub), size, x, y) if *size == word => match (&**x, &**y) {
+                    (Expr::Stack(k), Expr::Var(x)) | (Expr::Var(x), Expr::Stack(k)) if *op == Bin::Add => {
+                        of(x).filter(|s| s.0.is_none()).map(|s| (Some(*k), s.1, s.2))
+                    }
+                    (Expr::Var(x), Expr::Const(c, _)) => of(x).map(|(k, sum, x)| {
+                        let c = sign_extend(*c, word);
+                        (k, if *op == Bin::Add { sum.wrapping_add(c) } else { sum.wrapping_sub(c) }, x)
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some((k, c, x)) = sum else {
+                sums.remove(v);
+                continue;
+            };
+            sums.insert(*v, (k, c, x));
+            let Some(k) = k else { continue };
+            let start = k.wrapping_add(c);
+            // Nothing but the saved frame pointer is at the first place.
+            let saved = locals.is_empty() && k == -i64::from(word) && c < 0;
+            if c != 0 && (saved || inside(start)) {
+                *e = Expr::bin(Bin::Add, word, Expr::Var(x), Expr::Stack(start));
+            }
+        }
+    }
+}
+
+/// Debug builds of Microsoft compilers fill the frame with 0xcc bytes when a
+/// function starts, to reveal variables that are read too early. The source
+/// has no trace of it.
+fn drop_debug_fill(func: &mut Func) {
+    fn saved(e: &Expr) -> Option<VarId> {
+        match e {
+            Expr::Var(v) => Some(*v),
+            Expr::Cast(Cast::Trunc, _, _, e) => saved(e),
+            _ => None,
+        }
+    }
+    const FILL: u64 = 0xcccc_cccc;
+    /// Every variable has four such bytes on both sides.
+    const SHORTEST: u64 = 12;
+    let Some(b) = func.blocks.first_mut() else { return };
+    let mut known: BTreeMap<VarId, u64> = BTreeMap::new();
+    let mut filled = Vec::new();
+    let mut total = 0;
+    for (i, s) in b.stmts.iter().enumerate() {
+        match s {
+            Stmt::Assign(v, e) => match constant_value(e, &known) {
+                Some(c) => {
+                    known.insert(*v, c);
+                }
+                None => {
+                    known.remove(v);
+                }
+            },
+            Stmt::Store { addr: Expr::Stack(_), size: 4, value, .. } if constant_value(value, &known) == Some(FILL) => {
+                total += 4;
+                filled.push(i);
+            }
+            // Saved registers.
+            Stmt::Store { addr: Expr::Stack(_), value, .. } if saved(value).is_some_and(|v| !known.contains_key(&v)) => {}
+            Stmt::Eval(Expr::Call(c)) if matches!(&c.callee, Callee::Import(n) if n == "bgh_fill32") => {
+                let [_, value, bytes] = &c.args[..] else { break };
+                let bytes = constant_value(bytes, &known).filter(|_| constant_value(value, &known) == Some(FILL));
+                let Some(bytes) = bytes else { break };
+                total += bytes;
+                filled.push(i);
+            }
+            _ => break,
+        }
+    }
+    if total >= SHORTEST {
+        let mut i = 0;
+        b.stmts.retain(|_| {
+            i += 1;
+            !filled.contains(&(i - 1))
+        });
+    }
+}
+
+/// Gives copies and fills their constant size right away, because it tells how
+/// large the objects of the frame are.
+fn show_constant_sizes(func: &mut Func) {
+    for b in &mut func.blocks {
+        let mut known: BTreeMap<VarId, u64> = BTreeMap::new();
+        for s in &mut b.stmts {
+            match s {
+                Stmt::Assign(v, e) => match constant_value(e, &known) {
+                    Some(c) => {
+                        known.insert(*v, c);
+                    }
+                    None => {
+                        known.remove(v);
+                    }
+                },
+                Stmt::Eval(Expr::Call(c)) if matches!(c.callee, Callee::Import(_)) => {
+                    let size = func.word;
+                    for a in c.args.iter_mut().filter(|a| matches!(a, Expr::Var(_))) {
+                        if let Some(value) = constant_value(a, &known) {
+                            *a = Expr::int(value, size);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn constant_value(e: &Expr, known: &BTreeMap<VarId, u64>) -> Option<u64> {
+    let mask = |v: u64, size: u8| if size >= 8 { v } else { v & ((1 << (8 * u32::from(size))) - 1) };
+    match e {
+        Expr::Const(c, size) => Some(mask(*c, *size)),
+        Expr::Var(v) => known.get(v).copied(),
+        Expr::Cast(Cast::Trunc | Cast::Zext, from, to, e) => Some(mask(constant_value(e, known)?, *from.min(to))),
+        Expr::Bin(Bin::Mul, size, a, b) => {
+            Some(mask(constant_value(a, known)?.wrapping_mul(constant_value(b, known)?), *size))
+        }
+        _ => None,
+    }
+}
+
+/// Where the frame pointer and the stack pointer are most of the time, and where
+/// the stack pointer is right after it was aligned.
+fn frame_registers(func: &Func, abi: Abi, inputs: &[Option<State>]) -> [Option<i64>; 3] {
+    let frame = if abi.is_arm64() { usize::from(crate::arm64::location(29)) } else { usize::from(RBP) };
+    let aligned = |s: &Stmt| match s {
+        Stmt::Assign(v, Expr::Bin(Bin::And, size, _, m)) if m.as_const().is_some_and(|m| sign_extend(m, *size) < 0) => Some(*v),
+        _ => None,
+    };
+    let first = func.blocks.first().zip(inputs.first().cloned().flatten()).and_then(|(b, mut state)| {
+        state.vars.resize(func.vars.len(), None);
+        b.stmts.iter().find_map(|s| {
+            state.apply(s, func.word);
+            match state[aligned(s)?] {
+                Some(Known::Stack(k)) => Some(k),
+                _ => None,
+            }
+        })
+    });
+    let usual = [frame, usize::from(RSP)].map(|register| {
+        let mut seen: BTreeMap<i64, usize> = BTreeMap::new();
+        for (b, input) in func.blocks.iter().zip(inputs) {
+            let Some(mut state) = input.clone() else { continue };
+            state.vars.resize(func.vars.len(), None);
+            for s in &b.stmts {
+                state.apply(s, func.word);
+                if let Some(Known::Stack(k)) = state[register] {
+                    *seen.entry(k).or_default() += 1;
+                }
+            }
+        }
+        seen.into_iter().max_by_key(|s| s.1).map(|s| s.0)
+    });
+    [usual[0], usual[1], first]
 }
 
 /// Number of named parameters of a function that accepts more arguments.
@@ -136,7 +358,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
         let source = &program.functions[&addr];
-        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new() };
+        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new() };
         (0..LOCATIONS).for_each(|n| {
             func.new_var(func.word, Origin::Register(n as u8));
         });
@@ -285,7 +507,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 } else {
                     0
                 };
-                written.clear();
+                let changes = target.and_then(|t| cx.changes.get(&t)).copied().unwrap_or(u128::MAX);
+                // The compiler can prepare arguments early, when it knows that
+                // the calls before leave them alone.
+                let passed = signature.as_ref().map_or(&[][..], |s| &s.params);
+                written.retain(|&r| changes & 1 << r == 0 && passed.iter().all(|p| p.place != Place::Register(r)));
                 if name.as_ref().is_some_and(|n| cx.program.pack.is_invisible(n)) {
                     // Stack probes keep every register, and so does the rest in practice.
                     // The one of Microsoft compilers for x86 also reserves the memory.
@@ -294,6 +520,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     }
                     return;
                 }
+                let certain = signature.as_ref().is_some_and(|s| s.prototype.is_some());
                 let returns = signature.as_ref().and_then(|s| s.returns).unwrap_or(Returns::Unknown);
                 let returns = match returns {
                     Returns::Float(s) if on_x87 => Returns::Float(s),
@@ -315,12 +542,12 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 } else {
                     Stmt::Assign(result, call)
                 });
-                let changes = target.and_then(|t| cx.changes.get(&t)).copied().unwrap_or(u128::MAX);
                 for r in clobbered(abi) {
                     // The result is assigned even when it only passes through.
                     let holds_result = match returns {
                         Returns::Float(_) => r == VECTOR && !on_x87,
                         Returns::Int(_) => r == RAX as usize,
+                        Returns::Nothing if certain => false,
                         _ => r == RAX as usize || r == VECTOR,
                     };
                     // The call itself changes the register of the return address.
@@ -445,6 +672,7 @@ fn resolve_callee(
     pointer: Option<Expr>,
 ) -> (Callee, Option<Signature>, Option<String>) {
     if let Some(t) = target {
+        let t = cx.program.behind(t).unwrap_or(t);
         if let Some(f) = cx.program.functions.get(&t) {
             if let Some(import) = &f.forwards {
                 return (Callee::Import(import.clone()), cx.library(import), Some(import.clone()));
@@ -671,7 +899,7 @@ fn lowest_address(func: &Func, inputs: &[Option<State>]) -> i64 {
     lowest
 }
 
-fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
+fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> [Option<i64>; 3] {
     let word = func.word;
     let count = func.vars.len();
     let got = cx.program.image.got;
@@ -684,6 +912,8 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
     if addresses {
         inputs = known_values(func, abi, lowest_address(func, &inputs), got, guard);
     }
+    let described = cx.program.symbols.functions.get(&func.addr).is_some_and(|f| !f.locals.is_empty());
+    let frame = if described { frame_registers(func, abi, &inputs) } else { [None; 3] };
     for b in 0..func.blocks.len() {
         let mut state = inputs[b].clone().unwrap_or_default();
         state.vars.resize(count, None);
@@ -754,6 +984,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
         }
         func.blocks[b].term = term;
     }
+    frame
 }
 
 /// Calls to compiler support functions for 64-bit values are plain operations.
@@ -1080,7 +1311,7 @@ fn remove_guard(func: &mut Func) -> Option<i64> {
     Some(slot)
 }
 
-fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
+fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
     let guard = remove_guard(func);
     let frame_end = entry_stack(cx.program.image.abi);
     let escapes = collect_escapes(cx, func);
@@ -1121,6 +1352,11 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
         };
         let boundary = guard.filter(|&g| g > start).map_or(boundary, |g| g.min(boundary));
         let (known, exact) = escapes[&start];
+        if let Some(l) = locals.iter().find(|l| (l.start..l.end).contains(&start)) {
+            // Another variable, unknown to the symbols, can use the same memory.
+            objects.push(StackObject { start: l.start, end: l.end.max(start + known as i64) });
+            continue;
+        }
         if known > 0 {
             objects.push(StackObject { start, end: start + known as i64 });
         }
@@ -1164,6 +1400,9 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
             objects.push(StackObject { start, end: next + 1 });
         }
     }
+    // Structures and arrays stay whole, even when only some parts are used.
+    let whole = locals.iter().filter(|l| matches!(l.t, CType::Record(_) | CType::Array(..)));
+    objects.extend(whole.map(|l| StackObject { start: l.start, end: l.end }));
     objects.sort_by_key(|o| (o.start, o.end));
     let mut merged: Vec<StackObject> = Vec::new();
     for o in objects {
@@ -1172,8 +1411,11 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
             _ => merged.push(o),
         }
     }
-    // A slot at the end is part of the object as a whole.
+    // A slot at the end is part of the object as a whole, and so is one that
+    // starts before it.
     for o in &mut merged {
+        let before = slots.range(o.start - 16..o.start).find(|(&k, s)| k + i64::from(s.sizes.last().copied().unwrap_or(1)) > o.start);
+        o.start = before.map_or(o.start, |b| *b.0);
         for (&k, s) in slots.range(o.start..o.end) {
             o.end = o.end.max(k + i64::from(s.sizes.last().copied().unwrap_or(1)));
         }

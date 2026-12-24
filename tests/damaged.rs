@@ -4,6 +4,8 @@ mod common;
 
 use bgh::image::{Arch, Image};
 use bgh::model::Program;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -20,16 +22,16 @@ impl Random {
     }
 }
 
-fn damage(original: &[u8], r: &mut Random) -> Vec<u8> {
+/// Changes some bytes. A few areas matter more than others.
+fn damage(original: &[u8], areas: &[(usize, usize)], r: &mut Random) -> Vec<u8> {
     const VALUES: [u8; 6] = [0, 0xff, 0x7f, 0x80, 1, 0xfe];
     let mut bytes = original.to_vec();
     if r.next(8) == 0 {
         bytes.truncate(r.next(original.len()));
     }
     for _ in 0..=r.next(12) {
-        // Headers hold the sizes and offsets that loaders trust.
-        let area = if r.next(2) == 0 { bytes.len().min(1024) } else { bytes.len() };
-        let at = r.next(area);
+        let (start, end) = if r.next(2) == 0 { areas[r.next(areas.len())] } else { (0, bytes.len()) };
+        let at = start + r.next(end - start);
         for i in 0..[1, 1, 2, 4, 8][r.next(5)] {
             let value = if r.next(2) == 0 { VALUES[r.next(6)] } else { r.next(256) as u8 };
             if let Some(b) = bytes.get_mut(at + i) {
@@ -39,6 +41,9 @@ fn damage(original: &[u8], r: &mut Random) -> Vec<u8> {
     }
     bytes
 }
+
+/// Headers hold the sizes and offsets that loaders trust.
+const HEADERS: (usize, usize) = (0, 1024);
 
 #[test]
 fn damaged_files_never_crash() {
@@ -58,8 +63,53 @@ fn damaged_files_never_crash() {
             originals.push(std::fs::read(out).unwrap());
         }
     }
+    try_damaged(&dir, originals.len(), 400, &|i, r| Image::load(&damage(&originals[i], &[HEADERS], r)).ok());
+}
+
+#[test]
+fn damaged_symbols_never_crash() {
+    let Some(cc) = common::compiler() else { return };
+    let dir = common::scratch("damaged-symbols");
+    // A program, and its symbols in one or more places.
+    let mut originals: Vec<(Vec<u8>, BTreeMap<String, Vec<u8>>)> = Vec::new();
+    let mut add = |out: &Path, compile: &dyn Fn(&Path)| {
+        for source in common::records() {
+            compile(&source);
+            let bytes = std::fs::read(out).unwrap();
+            let mut image = Image::load(&bytes).unwrap();
+            if let Ok(pdb) = std::fs::read(out.with_extension("pdb")) {
+                image.attach_symbols(&pdb).unwrap();
+            }
+            assert!(!image.debug.is_empty());
+            originals.push((bytes, image.debug));
+        }
+    };
+    let out = dir.join("program.exe");
+    for flags in [["-gdwarf-4", "-O0"], ["-gdwarf-5", "-O2"]] {
+        add(&out, &|source| common::compile(cc, &flags, source, &out).unwrap());
+    }
+    if !cfg!(windows) && common::makes_windows() {
+        for (machine, flag) in [(common::WINDOWS_X64, "-O2"), (common::WINDOWS_X86, "-O0")] {
+            let (flags, out) = (["-g", "-gcodeview", flag], dir.join(format!("{}.exe", machine[0])));
+            add(&out, &|source| common::compile_windows(machine, &flags, source, &out).unwrap());
+        }
+    }
+    try_damaged(&dir, originals.len(), 300, &|i, r| {
+        let (program, debug) = &originals[i];
+        let mut image = Image::load(program).ok()?;
+        let hit = r.next(debug.len());
+        let change = |(n, (name, bytes)): (usize, (&String, &Vec<u8>))| {
+            (name.clone(), if n == hit { damage(bytes, &[(0, bytes.len().min(4096))], r) } else { bytes.clone() })
+        };
+        image.debug = debug.iter().enumerate().map(change).collect();
+        Some(image)
+    });
+}
+
+/// Analyses damaged programs, and reports those that crash or take too long.
+fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize, &mut Random) -> Option<Image> + Sync)) {
     let number = |name: &str, default| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
-    let (rounds, seed) = (number("BGH_FUZZ_ROUNDS", 400), number("BGH_FUZZ_SEED", 1));
+    let (rounds, seed) = (number("BGH_FUZZ_ROUNDS", rounds), number("BGH_FUZZ_SEED", 1));
     let failures = Mutex::new(Vec::new());
     std::panic::set_hook(Box::new(|_| ()));
     let next = AtomicUsize::new(0);
@@ -70,20 +120,20 @@ fn damaged_files_never_crash() {
         }
         let mut r = Random(((i + seed * 1_000_000) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         r.next(1);
-        let bytes = damage(&originals[i % originals.len()], &mut r);
-        // Kept on disk while it is analysed, so that a file that never ends can be found.
+        // This file exists while the case runs, so that one that never ends can be found.
+        // Its number and the seed are enough to make the same damage again.
         let file = dir.join(format!("case{i}"));
-        std::fs::write(&file, &bytes).unwrap();
+        std::fs::write(&file, format!("seed {seed}")).unwrap();
         let start = Instant::now();
-        let result = std::panic::catch_unwind(|| {
-            let Ok(image) = Image::load(&bytes) else { return Vec::new() };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(image) = make(i % originals, &mut r) else { return Vec::new() };
             if !matches!(image.arch, Arch::X86 | Arch::X64 | Arch::Arm64) {
                 return Vec::new();
             }
             let program = Program::analyse(image);
             let output = bgh::decompile::decompile(&program, None);
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
-        });
+        }));
         let problem = match result {
             Err(_) => "crash".to_string(),
             Ok(lost) if !lost.is_empty() => format!("cannot decompile {lost:?}"),

@@ -145,10 +145,16 @@ pub struct Image {
     pub libraries: Vec<String>,
     /// Function ranges (start, end) listed in the unwind tables.
     pub unwind: Vec<(u64, u64)>,
+    /// Ranges that the unwind tables describe as pieces of a function.
+    pub pieces: Vec<(u64, u64)>,
     /// Value that position independent x86 code keeps in `ebx`.
     pub got: Option<u64>,
     /// Places where the system writes an address when it loads the program.
     pub pointers: BTreeSet<u64>,
+    /// Symbols for debuggers, by section name.
+    pub debug: BTreeMap<String, Vec<u8>>,
+    /// Identifies this build, in the program and in its separate symbols.
+    pub build: Vec<u8>,
     /// The file contains .NET metadata.
     pub dotnet: bool,
 }
@@ -162,6 +168,31 @@ impl Image {
         } else {
             err("not a Windows PE or Linux ELF file")
         }
+    }
+
+    /// Takes the symbols from the separate file of this program.
+    pub fn attach_symbols(&mut self, bytes: &[u8]) -> Result<(), LoadError> {
+        let mismatch = || err("these symbols belong to another program, or to another version of it");
+        if let Some(build) = crate::symbols::pdb_build(bytes) {
+            if build != self.build {
+                return mismatch();
+            }
+            self.debug = BTreeMap::from([(crate::symbols::PDB.to_string(), bytes.to_vec())]);
+            return Ok(());
+        }
+        let other = Image::load(bytes)?;
+        if self.build.is_empty() || other.build != self.build {
+            return mismatch();
+        }
+        if other.debug.is_empty() && other.symbols.is_empty() {
+            return err("this file contains no symbols");
+        }
+        self.debug = other.debug;
+        // Without its own table, a program only knows what it exports.
+        if other.symbols.len() > self.symbols.len() {
+            self.symbols = other.symbols;
+        }
+        Ok(())
     }
 
     /// Whether a value found at a place in memory looks like an address.

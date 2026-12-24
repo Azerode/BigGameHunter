@@ -16,6 +16,8 @@ pub struct Lifter<'a> {
     image: Option<&'a Image>,
     /// Constants of the current instruction may be addresses.
     addresses: bool,
+    /// Same for the end of the last object of a section.
+    compares_now: bool,
     pub(super) program: Option<&'a Image>,
     /// Number of values on the x87 stack.
     pub depth: u8,
@@ -47,6 +49,13 @@ pub enum Flow {
     Stop,
 }
 
+/// Whether an address belongs to the program. Loops can count up to the end of
+/// an array, or from there, and the last array ends where its section does.
+fn in_section(image: &Image, address: u64, or_ends: bool) -> bool {
+    let ends = || image.section_at(address.wrapping_sub(1)).is_some_and(|s| !s.exec && s.addr + s.size == address);
+    image.section_at(address).is_some() || or_ends && ends()
+}
+
 impl<'a> Lifter<'a> {
     pub fn new(func: &'a mut Func) -> Self {
         Lifter {
@@ -55,6 +64,7 @@ impl<'a> Lifter<'a> {
             at: 0,
             image: None,
             addresses: false,
+            compares_now: false,
             program: None,
             depth: 0,
             truncates: false,
@@ -76,7 +86,7 @@ impl<'a> Lifter<'a> {
     fn constant(&self, value: i64, size: u8) -> Expr {
         let address = value as u64 & mask(4);
         match self.image {
-            Some(i) if self.addresses && size == 4 && i.section_at(address).is_some() => Expr::Addr(address),
+            Some(i) if self.addresses && size == 4 && in_section(i, address, self.compares_now) => Expr::Addr(address),
             _ => Expr::int(value as u64, size),
         }
     }
@@ -115,7 +125,7 @@ impl<'a> Lifter<'a> {
         }
         if m.disp != 0 || parts.is_empty() {
             parts.push(match self.image {
-                Some(i) if i.section_at(m.disp as u64 & mask(4)).is_some() => Expr::Addr(m.disp as u64 & mask(4)),
+                Some(i) if in_section(i, m.disp as u64 & mask(4), m.index.is_some()) => Expr::Addr(m.disp as u64 & mask(4)),
                 _ => self.word(m.disp as u64),
             });
         }
@@ -250,6 +260,7 @@ impl<'a> Lifter<'a> {
             return self.arm64(i);
         }
         self.addresses = matches!(i.name, "mov" | "push" | "cmp" | "add" | "sub");
+        self.compares_now = i.name == "cmp";
         let size = i.size;
         let op = |n: usize| i.operands.get(n).copied().unwrap_or(Operand::Imm(0));
         match i.name {
