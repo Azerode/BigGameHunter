@@ -163,6 +163,12 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
         let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
         let (mut body, _) = analyse(&program.functions[&addr], &cx, Some(&signature), signature.returns);
         ssa::split_critical_edges(&mut body.func);
+        if program.image.abi == Abi::X86 {
+            optimize::restore_table_starts(&mut body.func, &|from, to| {
+                let section = |a| program.image.section_at(a).map(|s| s.addr);
+                section(from) != section(to) || !program.objects.contains_key(&from)
+            });
+        }
         optimize::sink_updates(&mut body.func);
         ssa::destruct(&mut body.func);
         optimize::merge_blocks(&mut body.func);
@@ -173,6 +179,7 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
         optimize::duplicate_returns(&mut body.func);
         optimize::merge_blocks(&mut body.func);
         split::avoid_gotos(&mut body.func);
+        name_ends(&mut body);
         body
     });
     for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
@@ -181,6 +188,37 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
     cx.signatures.retain(|addr, _| !failed.contains(addr));
     let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
     emit::write(&cx, bodies, failed)
+}
+
+/// A loop stops at the end of the array it started in, even when another object
+/// starts at the same address.
+fn name_ends(body: &mut Body) {
+    let mut pointers: BTreeMap<VarId, i64> = BTreeMap::new();
+    for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, Expr::Stack(k)) = s {
+            pointers.insert(*v, *k);
+        }
+    }
+    let objects = &body.objects;
+    let word = body.func.word;
+    body.func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Bin(op, _, a, b) = e else { return };
+            if !op.is_compare() {
+                return;
+            }
+            for (v, end) in [(0, 1), (1, 0)] {
+                let sides = [&**a, &**b];
+                let (Expr::Var(v), Expr::Stack(k)) = (sides[v], sides[end]) else { continue };
+                let from = pointers.get(v).and_then(|p| objects.iter().find(|o| (o.start..o.end).contains(p) && o.end == *k));
+                if let Some(o) = from.filter(|o| objects.iter().any(|x| x.start == o.end)) {
+                    let place = Expr::bin(Bin::Add, word, Expr::Stack(o.start), Expr::int((o.end - o.start) as u64, word));
+                    *(if end == 0 { &mut *a } else { &mut *b }) = Box::new(place);
+                    return;
+                }
+            }
+        })
+    });
 }
 
 /// Runs the work on one function. An error in this program while it handles an
@@ -258,12 +296,12 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let built = build::build(source, cx);
     let mut func = built.func;
     let entries = ssa::construct(&mut func);
-    let int_result = result_leaves(&func, 0);
-    let mut float_result = result_leaves(&func, 1);
+    let int_result = result_leaves(&func, 0, cx.program.image.got);
+    let mut float_result = result_leaves(&func, 1, None);
     if cx.x87_results.get(&source.addr) == Some(&true) {
         float_result.size = Some(8);
     }
-    let wide_result = abi == Abi::X86 && result_leaves(&func, 2).size.is_some();
+    let wide_result = abi == Abi::X86 && result_leaves(&func, 2, cx.program.image.got).size.is_some();
 
     // Mark received values, so that later steps can recognise them.
     let mut received: BTreeMap<usize, VarId> = BTreeMap::new();
@@ -374,7 +412,7 @@ fn ends_with_nop(source: &Function) -> bool {
     })
 }
 
-fn result_leaves(func: &Func, which: usize) -> Leaves {
+fn result_leaves(func: &Func, which: usize, got: Option<u64>) -> Leaves {
     let mut definition: BTreeMap<VarId, &Stmt> = BTreeMap::new();
     let mut phi: BTreeMap<VarId, &Phi> = BTreeMap::new();
     let mut other_use: BTreeSet<VarId> = BTreeSet::new();
@@ -443,7 +481,8 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
                 continue;
             }
         }
-        if other_use.contains(v) || matches!(value, Expr::Unknown(..)) {
+        let position = matches!(value, Expr::Addr(a) if Some(*a) == got);
+        if other_use.contains(v) || matches!(value, Expr::Unknown(..)) || position {
             certain = false;
             continue;
         }

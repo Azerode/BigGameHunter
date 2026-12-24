@@ -2,7 +2,7 @@
 //! source language.
 
 use crate::decompile::switch;
-use crate::image::{Arch, Image, SymbolKind};
+use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::packs::{self, Detection, LanguagePack};
 use crate::x64::{decode, Insn, Operand, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -142,7 +142,7 @@ impl Program {
         program
     }
 
-    fn decode(&self, at: u64) -> Option<Insn> {
+    pub fn decode(&self, at: u64) -> Option<Insn> {
         decode(self.image.bytes_at(at), at, self.image.arch == Arch::X64)
     }
 
@@ -283,16 +283,23 @@ impl Program {
                     }
                 }
                 // The address of a function used as a value, such as a callback.
-                let address = match (insn.name, insn.operands.get(1)) {
-                    ("lea", Some(Operand::Mem(m))) if m.rip => m.disp as u64,
-                    ("mov", Some(Operand::Imm(v))) if *v > 0xffff => *v as u64,
+                let address = match (insn.name, &insn.operands[..]) {
+                    ("lea", [_, Operand::Mem(m)]) if m.rip => m.disp as u64,
+                    ("lea", [_, Operand::Mem(m)]) if m.index.is_none() => match self.image.got {
+                        Some(base) if m.base.is_some() => base.wrapping_add(m.disp as u64) & 0xffff_ffff,
+                        _ => continue,
+                    },
+                    ("mov", [_, Operand::Imm(v)]) | ("push", [Operand::Imm(v)]) if *v > 0xffff => *v as u64,
                     _ => continue,
                 };
                 if function.code.contains_key(&address) || !self.image.is_code(address) {
                     continue;
                 }
                 let bytes = self.image.bytes_at(address);
-                let prologue = [&[0x55][..], &[0xf3, 0x0f, 0x1e, 0xfa], &[0x48, 0x83, 0xec], &[0x53]];
+                let prologue: &[&[u8]] = match self.image.abi {
+                    Abi::X86 => &[&[0x55], &[0xf3, 0x0f, 0x1e, 0xfb], &[0x83, 0xec], &[0x53], &[0x56], &[0x57], &[0x8b, 0xff]],
+                    _ => &[&[0x55], &[0xf3, 0x0f, 0x1e, 0xfa], &[0x48, 0x83, 0xec], &[0x53]],
+                };
                 if prologue.iter().any(|p| bytes.starts_with(p)) {
                     references.push((address, Found::Referenced));
                 }

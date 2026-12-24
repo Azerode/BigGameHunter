@@ -75,12 +75,18 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     let super::lift::Flow::Jump(None, Some(mut target)) = lifter.insn(code.get(&at)?) else { return None };
     let stmts = std::mem::take(&mut lifter.stmts);
     let mut state: BTreeMap<VarId, Expr> = BTreeMap::new();
-    if let Some((register, base)) = position_base(image, code) {
-        state.insert(register, Expr::Addr(base));
+    let position = position_base(image, code);
+    let kept = position.as_ref().and_then(|p| p.kept.clone());
+    if let Some(p) = &position {
+        state.insert(p.register, Expr::Addr(p.value));
     }
     let resolve = |e: &mut Expr, state: &BTreeMap<VarId, Expr>| {
         e.visit_mut(&mut |e| {
-            if let Expr::Var(v) = e {
+            if let (Expr::Load { addr, .. }, Some(p)) = (&*e, &position) {
+                if kept.as_ref() == Some(&**addr) {
+                    *e = Expr::Addr(p.value);
+                }
+            } else if let Expr::Var(v) = e {
                 if let Some(value) = state.get(v) {
                     if value.nodes() < 40 {
                         *e = value.clone();
@@ -117,8 +123,15 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     Some(SwitchTable { targets })
 }
 
-/// Register that x86 code computes its own position in, with its value.
-fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<(VarId, u64)> {
+/// Address that x86 code computes from its own position.
+struct Position {
+    register: VarId,
+    value: u64,
+    /// Place in the stack frame where it is kept.
+    kept: Option<Expr>,
+}
+
+fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<Position> {
     if image.abi != Abi::X86 {
         return None;
     }
@@ -138,7 +151,15 @@ fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<(VarId, u6
         };
         match (add.name, &add.operands[..]) {
             ("add", [Operand::Reg(r), Operand::Imm(n)]) if r.num == register => {
-                Some((register as VarId, call.end().wrapping_add(*n as u64) & mask(4)))
+                let kept = next(add).and_then(|i| match (i.name, &i.operands[..]) {
+                    ("mov", [Operand::Mem(m), Operand::Reg(r)]) if r.num == register && m.index.is_none() => {
+                        let (base, distance) = (Expr::Var(m.base? as usize), m.disp);
+                        Some(Expr::bin(Bin::Add, 4, base, Expr::int(distance as u64, 4)))
+                    }
+                    _ => None,
+                });
+                let value = call.end().wrapping_add(*n as u64) & mask(4);
+                Some(Position { register: register as VarId, value, kept })
             }
             _ => None,
         }

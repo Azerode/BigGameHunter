@@ -38,6 +38,10 @@ pub fn string_at(image: &Image, addr: u64) -> Option<String> {
         return None;
     }
     let text = image.c_string(addr)?;
+    // Zeros at the start of a number.
+    if text.is_empty() && addr % 4 == 0 && image.bytes_at(addr).starts_with(&[0; 4]) {
+        return None;
+    }
     let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\t' | '\r' | '\x1b' | '\x07' | '\x08');
     text.chars().all(|c| printable(c) && c != '\u{fffd}').then_some(text)
 }
@@ -572,7 +576,8 @@ impl Printer<'_> {
             }
         }
         let named = program.object_containing(a).is_some();
-        if !named {
+        let binary = self.files.shared.globals.get(&a).is_some_and(|u| u.binary);
+        if !named && !binary {
             if let Some(text) = string_at(&program.image, a) {
                 return Text::new(quote(&text), ATOM, CType::Char.pointer());
             }
@@ -1538,7 +1543,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         .globals
         .iter()
         .filter(|(a, usage)| {
-            let is_text = usage.sizes.is_empty() && !program.objects.contains_key(a) && string_at(image, **a).is_some();
+            let is_text = usage.sizes.is_empty() && !usage.binary && !program.objects.contains_key(a) && string_at(image, **a).is_some();
             let external = program.objects.get(a).filter(|_| **a & IMPORTED != 0);
             let variable = external.is_some_and(|o| program.pack.library_object(&o.0).is_some());
             variable || relative_table(**a).is_some() || image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
@@ -1600,6 +1605,13 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         };
         if element == int(1, true) {
             element = CType::Char;
+        }
+        // Only the address of the table is known to be used.
+        if word == 4 && usage.sizes.is_empty() && size >= step && size % step == 0 && element == CType::Char {
+            let points = |v: u64| v >= 0x1000 && image.section_at(v).is_some();
+            if (0..size / step).all(|i| image.read_uint(addr + i * step, step).is_some_and(points)) {
+                element = int(4, true);
+            }
         }
         // A table of addresses.
         if element.size(word) == word && !element.is_float() && size % step == 0 {

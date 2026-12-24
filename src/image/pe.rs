@@ -151,6 +151,9 @@ fn coff_symbols(pe: &Pe, image: &mut Image, table: u64, count: u64, strings: u64
 /// x86 compilers add `_` before C names, and `@8` after those of functions that
 /// remove 8 bytes of parameters. A leading `@` marks `fastcall`.
 fn undecorated(name: &str) -> String {
+    if let Some(import) = name.strip_prefix("__imp_") {
+        return format!("__imp_{}", undecorated(import));
+    }
     let plain = name.strip_prefix(['_', '@']).unwrap_or(name);
     match plain.rsplit_once('@') {
         Some((n, bytes)) if !n.is_empty() && !bytes.is_empty() && bytes.bytes().all(|b| b.is_ascii_digit()) => n.to_string(),

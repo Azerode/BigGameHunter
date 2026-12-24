@@ -806,7 +806,11 @@ fn retype_floats(func: &mut Func) {
             }
         }
         for s in &b.stmts {
-            s.exprs().into_iter().for_each(|e| uses(e, &mut votes));
+            match s {
+                // Memory takes the bits of any type.
+                Stmt::Store { addr, value: Expr::Var(_), .. } => uses(addr, &mut votes),
+                _ => s.exprs().into_iter().for_each(|e| uses(e, &mut votes)),
+            }
             if let Stmt::Assign(v, e) = s {
                 let bits = match e {
                     Expr::Cast(Cast::Zext, _, _, x) => x,
@@ -1566,4 +1570,41 @@ pub fn merge_blocks(func: &mut Func) {
             break;
         }
     }
+}
+
+/// In 32-bit code, `table[x - 1]` is one access from an address before the
+/// table. A test such as `x - 1 <= 6` shows where the table really starts.
+pub fn restore_table_starts(func: &mut Func, may_move: &dyn Fn(u64, u64) -> bool) {
+    let mut starts: BTreeMap<VarId, u64> = BTreeMap::new();
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| {
+            if let Expr::Bin(Bin::ULt | Bin::ULe, 4, a, b) = e {
+                for (x, limit) in [(a, b), (b, a)] {
+                    let Expr::Bin(Bin::Sub, 4, v, c) = &**x else { continue };
+                    if let (Expr::Var(v), Some(c), Some(_)) = (&**v, c.as_const(), limit.as_const()) {
+                        starts.insert(*v, c);
+                    }
+                }
+            }
+        })
+    });
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Bin(Bin::Add, 4, base, scaled) = e else { return };
+            let Expr::Addr(k) = **base else { return };
+            let (x, scale) = match &**scaled {
+                Expr::Bin(Bin::Mul, 4, x, s) => (&**x, s.as_const().unwrap_or(0)),
+                x => (x, 1),
+            };
+            let Expr::Var(v) = x else { return };
+            let Some(&first) = starts.get(v).filter(|_| scale > 0) else { return };
+            let start = k.wrapping_add(first.wrapping_mul(scale)) & mask(4);
+            if !may_move(k, start) {
+                return;
+            }
+            let index = Expr::bin(Bin::Sub, 4, x.clone(), Expr::int(first, 4));
+            let offset = if scale == 1 { index } else { Expr::bin(Bin::Mul, 4, index, Expr::int(scale, 4)) };
+            *e = Expr::bin(Bin::Add, 4, Expr::Addr(start), offset);
+        })
+    });
 }

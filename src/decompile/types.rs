@@ -20,6 +20,8 @@ pub struct Shared {
 /// How a piece of global memory is used.
 #[derive(Default, Clone, Debug)]
 pub struct Usage {
+    /// Copied with a size that shows it is more than a text.
+    pub binary: bool,
     pub sizes: Vec<(u8, bool)>,
     pub element: Option<CType>,
     /// Its address is used, or it is accessed with an index.
@@ -543,7 +545,9 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
     let mut note = |base: u64, offset: i64, indexed: bool, access: Option<(u8, bool)>, t: Option<CType>| {
         // Accesses at a fixed distance inside a named object belong to it.
         let at = base.wrapping_add(offset as u64);
-        let start = cx.program.object_containing(at).unwrap_or(if indexed { base } else { at });
+        // `table[x - 1]` starts at the base, not before it.
+        let inside = if indexed && offset < 0 { base } else { at };
+        let start = cx.program.object_containing(inside).unwrap_or(if indexed { base } else { at });
         let usage = globals.entry(start).or_default();
         if let Some(a) = access {
             if !usage.sizes.contains(&a) {
@@ -608,6 +612,19 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
             }
             b.term.exprs().into_iter().for_each(|e| look(e, None));
         }
+    }
+    for body in bodies {
+        body.func.for_each_expr(&mut |e| {
+            e.visit(&mut |e| {
+                let Expr::Call(c) = e else { return };
+                for (i, a) in c.args.iter().enumerate() {
+                    let Expr::Addr(a) = a else { continue };
+                    let Some(usage) = globals.get_mut(a) else { continue };
+                    let text = cx.program.image.c_string(*a).map_or(0, |t| t.len() as u64 + 1);
+                    usage.binary |= cx.argument_extent(c, i).is_some_and(|n| n > text + 3);
+                }
+            })
+        });
     }
     shared.globals = globals;
 }

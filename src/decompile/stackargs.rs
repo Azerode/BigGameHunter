@@ -297,17 +297,22 @@ pub fn forget_alignment(func: &mut Func) {
 
 /// Removes the addresses of stack memory that were stored in the stack, once
 /// everything that read them uses the address itself.
-pub fn drop_unread_addresses(func: &mut Func) {
+pub fn drop_unread_addresses(func: &mut Func, got: Option<u64>) {
     let slot = |s: &Stmt| match s {
         Stmt::Store { addr: Expr::Stack(k), size: 4, value: Expr::Stack(_), .. } if *k < 0 => Some(*k),
+        Stmt::Store { addr: Expr::Stack(k), size: 4, value: Expr::Addr(a), .. } if *k < 0 && Some(*a) == got => Some(*k),
         _ => None,
     };
     let mut slots: Vec<i64> = func.blocks.iter().flat_map(|b| &b.stmts).filter_map(slot).collect();
     slots.sort_unstable();
     slots.dedup();
     let mut taken = Vec::new();
+    let mut positions = Vec::new();
     for b in &func.blocks {
         for s in &b.stmts {
+            if matches!(s, Stmt::Store { value: Expr::Addr(a), .. } if Some(*a) == got) {
+                positions.extend(slot(s));
+            }
             for e in s.exprs() {
                 note_taken(e, matches!(s, Stmt::Store { addr, .. } if std::ptr::eq(addr, e)), &mut taken);
             }
@@ -315,7 +320,7 @@ pub fn drop_unread_addresses(func: &mut Func) {
     }
     for k in slots {
         // Memory after an address that is used may be reached through it.
-        if taken.iter().any(|&t| t <= k) {
+        if !positions.contains(&k) && taken.iter().any(|&t| t <= k) {
             continue;
         }
         let reads = |s: &[&Expr]| {
