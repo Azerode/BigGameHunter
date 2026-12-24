@@ -52,7 +52,7 @@ const RUNTIME: &[&str] = &[
     "_ValidateImageBase", "_gnu_exception_handler", "_pei386_runtime_relocator", "my_lconv_init", "_lock_file",
     "_unlock_file", "fesetenv", "wcrtomb", "mbrtowc", "wcsrtombs", "mbsrtowcs", "mbrlen", "sqrt", "pow", "fabs",
     "_initialize_onexit_table", "_register_onexit_function", "_execute_onexit_table", "_amsg_exit", "_onexit",
-    "mingw_onexit", "__wgetmainargs", "at_quick_exit", "tzset", "_tzset", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
+    "mingw_onexit", "__wgetmainargs", "exit", "abort", "at_quick_exit", "tzset", "_tzset", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
     "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms",
     "rvOK", "sulp", "bigcomp", "decrease_scientific", "__strtold", "__strtodg", "optimize_alloc", "release_ptrs", "resize_wbuf", "cleanup_return", "in_ch", "back_ch", "__strtof", "get_va_nth", "strtod", "strtof", "log", "exp",
 ];
