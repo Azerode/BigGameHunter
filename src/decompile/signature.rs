@@ -207,10 +207,11 @@ mod tests {
 
     #[test]
     fn windows_and_linux_parameter_registers() {
-        let mixed = [false, true, false];
+        let mixed = [(4, false), (8, true), (4, false)];
         let r = |p: Place| matches!(p, Place::Register(_)).then_some(p);
         assert_eq!(places(Abi::SysV, &mixed), [7, VECTOR, 6].map(Place::Register));
         assert_eq!(places(Abi::Win64, &mixed), [1, VECTOR + 1, 8].map(Place::Register));
+        assert_eq!(places(Abi::X86, &mixed), [0, 1, 3].map(Place::Stack));
         assert!(r(places(Abi::Win64, &[(8, false); 5])[4]).is_none());
     }
 

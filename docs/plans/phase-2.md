@@ -62,3 +62,23 @@ The x64 decoder and translator are extended with a 32-bit mode rather than copie
 
 - 16-bit code and segments other than `fs` and `gs` are not analysed.
 - Structured exception handling of Windows is shown as the code that installs it.
+
+### Results of part 2
+
+- The seven test programs and a new one for the calling conventions give the same results after decompilation at `-O0`, `-O1` and `-O2` with GCC and MinGW, and at `-O0` and `-O2` with Clang. At `-O1` with Clang, one of the eight does not compile again: a loop starts one element before its table, on the end of another table.
+- 12 programs and libraries of 32-bit Linux (`bash`, `tar`, `make`, `grep` and others) were read without a crash: 5,004 functions, 97% complete, 87% without `goto`.
+- 39 programs and libraries of 32-bit Windows, those of Wine, were read without a crash: 10,239 functions, 96% complete, 91% without `goto`.
+- In a test program without symbols, every function is still found, on 32-bit Linux and Windows as on x64. 5,000 damaged files, x86 and x64, caused no crash.
+
+Beyond the plan:
+
+- A list of the 12,000 functions of the Windows libraries tells how many bytes each one removes from the stack. It comes from the names in the MinGW-w64 import libraries.
+- Pointers to library functions are followed through registers and the stack, so calls that reuse a pointer show their function and its arguments.
+- The data of the current thread appears as `NtCurrentTeb()` on Windows and `__builtin_thread_pointer()` on Linux, on x64 too.
+- The result no longer changes from one run to the next.
+
+Known limits:
+
+- Programs built with Microsoft compilers were not tested, because none is available here. Their conventions and support functions are handled, but only checked with GCC, Clang and MinGW.
+- A 64-bit value is sometimes still shown as two halves, mostly in optimised code.
+- When the code does not tell how much an unknown function removes from the stack, the arguments of the calls that follow can be missing. This was seen in 22 functions of the seven Windows files checked for it, which hold several thousand.

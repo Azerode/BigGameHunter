@@ -90,10 +90,26 @@ fn limits_stop_the_analysis() {
 
 #[test]
 fn stripped_programs_keep_their_functions() {
-    let compilers = [common::compiler(), Some("x86_64-w64-mingw32-gcc").filter(|c| common::installed(c))];
-    for cc in compilers.into_iter().flatten() {
-        let full = build_with(cc, "full", "calls.c", &["-O0"]);
-        compare_stripped(&full, &build_with(cc, "stripped", "calls.c", &["-O0", "-s"]));
+    let native = common::compiler();
+    let mut compilers: Vec<(&str, &str)> = native.into_iter().map(|c| (c, "-g0")).collect();
+    compilers.extend(native.filter(|c| common::makes_x86(c)).map(|c| (c, "-m32")));
+    let windows = ["x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc"];
+    compilers.extend(windows.into_iter().filter(|c| common::installed(c)).map(|c| (c, "-g0")));
+    for (cc, target) in compilers {
+        let full = build_with(cc, "full", "calls.c", &["-O0", target]);
+        compare_stripped(&full, &build_with(cc, "stripped", "calls.c", &["-O0", target, "-s"]));
+    }
+}
+
+/// Reading the same file twice must give the same text.
+#[test]
+fn the_result_is_always_the_same() {
+    let Some(file) = build("same", "patterns.c", &["-O2"]) else { return };
+    let text = || bgh(&["decompile", file.to_str().unwrap()]).1;
+    let first = text();
+    assert!(!first.is_empty());
+    for _ in 0..4 {
+        assert!(text() == first, "two runs gave different results");
     }
 }
 

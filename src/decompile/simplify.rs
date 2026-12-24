@@ -821,7 +821,7 @@ pub fn lane(e: &Expr, offset: u32, size: u8, f: &Func) -> Option<Expr> {
     match e {
         Expr::Const(v, _) => Some(Expr::int(v >> offset, size)),
         Expr::Unknown(_, tag) => Some(Expr::Unknown(size, *tag)),
-        Expr::Bin(op @ (Bin::Or | Bin::And | Bin::Xor), 8, a, b) => {
+        Expr::Bin(op @ (Bin::Or | Bin::And | Bin::Xor), 4 | 8, a, b) => {
             let (a, b) = (lane(a, offset, size, f)?, lane(b, offset, size, f)?);
             Some(match op {
                 Bin::Or if a.is_const(0) => b,
@@ -924,6 +924,14 @@ fn cast(kind: Cast, from: u8, to: u8, a: &Expr, f: &Func) -> Option<Expr> {
     if kind == Trunc && from == 8 {
         if let Some(lane) = lane(a, 0, to, f).filter(|l| !matches!(l, Expr::Cast(Trunc, _, _, x) if **x == *a)) {
             return Some(lane);
+        }
+    }
+    // The second byte of a register that holds two small values.
+    if let (Trunc, 1, Expr::Bin(Bin::Shr, _, x, by)) = (kind, to, a) {
+        if by.is_const(8) && matches!(**x, Expr::Bin(Bin::Or, ..)) {
+            if let Some(byte) = lane(x, 8, 1, f) {
+                return Some(byte);
+            }
         }
     }
     if (kind, from, to) == (Trunc, 8, 4) {

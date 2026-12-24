@@ -248,7 +248,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 written.clear();
                 if name.as_ref().is_some_and(|n| cx.program.pack.is_invisible(n)) {
                     // Stack probes keep every register, and so does the rest in practice.
-                    // The one of Visual C++ for x86 also reserves the memory.
+                    // The one of Microsoft compilers for x86 also reserves the memory.
                     if abi == Abi::X86 && name.as_ref().is_some_and(|n| n == "__chkstk") {
                         lifter.set(RSP as usize, Expr::bin(Bin::Sub, 4, Expr::Var(RSP as usize), Expr::Var(RAX as usize)));
                     }
