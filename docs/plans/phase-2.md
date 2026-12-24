@@ -124,3 +124,28 @@ Known limits:
 - Atomic operations are shown as ordinary reads and writes.
 - A fused multiply and add is shown as `a + b * c`, which rounds once more.
 - A structure returned in two registers loses its second half, as on x64.
+
+## Part 4 in detail: symbols
+
+### Approach
+
+A new module, `src/symbols`, reads both formats into one description of the program: functions with their parameters and local variables, global variables, and structures. The rest of the application never knows whether it came from DWARF or PDB. Everything in it stays optional: a program without symbols gives exactly the same result as before.
+
+Symbols are untrusted like the program itself, so they are read inside the restricted process, with the same checks on every size and offset.
+
+### Steps
+
+1. **DWARF.** Versions 2 to 5, in ELF files and in the PE files that MinGW produces, compressed (`zlib`) or not. Entries are read when they are needed, because these tables are often larger than the program.
+2. **PDB.** The container, the types, the functions, the global data and the names that Microsoft and LLVM linkers write.
+3. **Finding the symbols.** Inside the program, then in a file beside it: `program.pdb` or `program.debug`. `--symbols FILE` names another place. The identifiers stored in both files are compared, so that the symbols of another version are never used.
+4. **Functions.** Names, parameters, result type. A compiler can remove parameters from a function it optimises; the declaration is not used when the file says so or when the code shows otherwise.
+5. **Variables.** Names and types of parameters, of global variables, and of local variables kept on the stack.
+6. **Structures.** Definitions in the header, and accesses written `p->next`, `list[i].name` or `a.b[3]` instead of offsets. Nested structures, unions, arrays and bit fields included. An access that matches no field keeps its present form.
+7. **Tests.** The round trip runs on programs with symbols, stripped of nothing. A new test compares the names, types and fields of the output with the source. Damaged symbols join the test of damaged files.
+
+### Limits accepted in this part
+
+- Local variables that an optimised program keeps in registers get their type from use, not their name.
+- Enumerations appear as integers.
+- C++ classes appear as plain structures.
+- Symbols split into `.dwo` or `dwz` files are not read, and nothing is downloaded from symbol servers.
