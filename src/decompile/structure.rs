@@ -435,6 +435,8 @@ fn initializer(before: &[Node], v: VarId) -> Option<usize> {
 
 fn tidy(nodes: &mut Vec<Node>, labels: &HashSet<BlockId>) {
     nodes.retain(|n| !matches!(n, Node::Label(b) if !labels.contains(b)));
+    // A block that starts a loop and joins two paths is announced twice.
+    nodes.dedup_by(|b, a| matches!((a, b), (Node::Label(x), Node::Label(y)) if x == y));
     for n in nodes.iter_mut() {
         match n {
             Node::If(_, a, b) => {

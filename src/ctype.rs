@@ -26,7 +26,9 @@ impl CType {
             CType::Void => 0,
             CType::Int(s, _) | CType::Float(s) => *s,
             CType::Char => 1,
-            _ => 8,
+            CType::Pointer(_) | CType::Function => 8,
+            // The content of a type known only by name is not known.
+            CType::Named(_) => 0,
         }
     }
 
@@ -130,6 +132,12 @@ fn parse_type(text: &str, abi: Abi) -> Option<CType> {
         "size_t" | "unsigned long long" => CType::Int(8, false),
         "float" => CType::Float(4),
         "double" => CType::Float(8),
+        "off_t" => CType::Int(8, true),
+        "pid_t" | "BOOL" => CType::Int(4, true),
+        "mode_t" | "uid_t" | "gid_t" | "socklen_t" | "DWORD" => CType::Int(4, false),
+        "wchar_t" if abi == Abi::Win64 => CType::Int(2, false),
+        "wchar_t" => CType::Int(4, true),
+        "HANDLE" => CType::Void.pointer(),
         "callback" => CType::Function,
         other => CType::Named(other.to_string()),
     };

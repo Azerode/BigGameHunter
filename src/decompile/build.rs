@@ -41,6 +41,35 @@ pub fn build(source: &Function, cx: &Context) -> Built {
     Built { func, objects, stack_params, save_order }
 }
 
+/// Number of named parameters of a function that accepts more arguments.
+/// Such a function tests `al` and saves the other argument registers together.
+pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
+    if abi != Abi::SysV {
+        return None;
+    }
+    let mut saved: HashMap<usize, i64> = HashMap::new();
+    let mut tests_al = false;
+    for i in source.instructions().take(60).take_while(|i| i.name != "call") {
+        match (i.name, &i.operands[..]) {
+            ("mov", [Operand::Mem(m), Operand::Reg(r)]) if r.size == 8 && !m.rip => {
+                saved.entry(r.num as usize).or_insert(m.disp);
+            }
+            ("test", [Operand::Reg(a), Operand::Reg(b)]) if a == b && a.num == RAX && a.size == 1 => tests_al = true,
+            _ => {}
+        }
+    }
+    if !tests_al {
+        return None;
+    }
+    let registers = int_registers(abi);
+    let last = registers.len() - 1;
+    let end = saved.get(&registers[last]);
+    let extra = (0..=last)
+        .take_while(|n| end.is_some_and(|e| saved.get(&registers[last - n]) == Some(&(e - 8 * *n as i64))))
+        .count();
+    (extra < registers.len()).then_some(registers.len() - extra)
+}
+
 /// A call whose arguments are not filled in yet.
 struct PendingCall {
     block: BlockId,
@@ -431,6 +460,8 @@ fn call_arguments(
     call.guessed_from = call.args.len();
     if let Some(p) = &signature.prototype {
         call.types = p.params.clone();
+    } else if signature.variadic {
+        call.types = vec![CType::Void; signature.params.len()];
     }
     if !signature.variadic {
         return;

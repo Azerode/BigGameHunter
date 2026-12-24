@@ -127,12 +127,22 @@ fn is_trivial(e: &Expr) -> bool {
         Expr::Bin(Bin::Add, 8, a, b) => {
             matches!(**a, Expr::Stack(_) | Expr::Addr(_) | Expr::Var(_)) && b.as_const().is_some()
         }
+        Expr::Bin(Bin::Sub, 8, a, b) => matches!(**a, Expr::Var(_)) && b.as_const().is_some(),
         _ => false,
     }
 }
 
 fn propagate(func: &mut Func) -> bool {
     let mut value: HashMap<VarId, Expr> = HashMap::new();
+    // The next value of a loop variable is an assignment of its own.
+    let mut joined = vec![false; func.vars.len()];
+    for p in func.blocks.iter().flat_map(|b| &b.phis) {
+        for (_, e) in &p.args {
+            if let Expr::Var(v) = e {
+                joined[*v] = true;
+            }
+        }
+    }
     for b in &func.blocks {
         for s in &b.stmts {
             if let Stmt::Assign(v, e) = s {
@@ -140,7 +150,8 @@ fn propagate(func: &mut Func) -> bool {
                 // A source variable set to a constant keeps its name.
                 let named = matches!(e, Expr::Const(..) | Expr::Float(..))
                     && matches!(func.vars[*v].origin, Origin::StackSlot(_));
-                if is_trivial(e) && pure && !named && e.nodes() < 24 && !e.any(&mut |x| *x == Expr::Var(*v)) {
+                let step = joined[*v] && matches!(e, Expr::Bin(Bin::Add | Bin::Sub, _, x, _) if matches!(**x, Expr::Var(_)));
+                if is_trivial(e) && pure && !named && !step && e.nodes() < 24 && !e.any(&mut |x| *x == Expr::Var(*v)) {
                     value.insert(*v, e.clone());
                 }
             }
@@ -861,6 +872,34 @@ pub fn sink_updates(func: &mut Func) {
             if let Some(last) = last {
                 let s = b.stmts.remove(i);
                 b.stmts.insert(last, s);
+            }
+        }
+    }
+    // `y = x + 1; if (x == 5) break; x = y;` becomes `if (x == 5) break; x = x + 1;`.
+    let preds = func.predecessors();
+    let counts = func.use_counts();
+    let mut only_edge: HashMap<VarId, Vec<BlockId>> = HashMap::new();
+    for p in func.blocks.iter().flat_map(|b| &b.phis) {
+        for (from, e) in &p.args {
+            if let Expr::Var(v) = e {
+                only_edge.entry(*v).or_default().push(*from);
+            }
+        }
+    }
+    for b in 0..func.blocks.len() {
+        if func.blocks[b].term.targets().len() < 2 {
+            continue;
+        }
+        for i in (0..func.blocks[b].stmts.len()).rev() {
+            let Stmt::Assign(v, e) = &func.blocks[b].stmts[i] else { continue };
+            if e.reads_memory() || e.has_call() {
+                continue;
+            }
+            let Some(edges) = only_edge.get(v) else { continue };
+            let to = edges[0];
+            if edges.len() == counts[*v] && edges.iter().all(|&x| x == to) && preds[to] == [b] {
+                let s = func.blocks[b].stmts.remove(i);
+                func.blocks[to].stmts.insert(0, s);
             }
         }
     }

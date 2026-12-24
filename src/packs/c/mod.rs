@@ -4,155 +4,33 @@ use super::*;
 use crate::ctype::parse_prototype;
 use crate::image::{Abi, Format};
 use crate::x64::{Operand, RDI};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 pub struct CPack;
 
-/// Standard library functions, grouped by header.
-const LIBRARY: &[(&str, &[&str])] = &[
-    (
-        "stdio.h",
-        &[
-            "int printf(const char *, ...)",
-            "int fprintf(FILE *, const char *, ...)",
-            "int sprintf(char *, const char *, ...)",
-            "int snprintf(char *, size_t, const char *, ...)",
-            "int scanf(const char *, ...)",
-            "int fscanf(FILE *, const char *, ...)",
-            "int sscanf(const char *, const char *, ...)",
-            "int puts(const char *)",
-            "FILE *__acrt_iob_func(unsigned int)",
-            "int putchar(int)",
-            "int putc(int, FILE *)",
-            "int fputs(const char *, FILE *)",
-            "int fputc(int, FILE *)",
-            "int getchar(void)",
-            "int getc(FILE *)",
-            "int fgetc(FILE *)",
-            "char *fgets(char *, int, FILE *)",
-            "FILE *fopen(const char *, const char *)",
-            "int fclose(FILE *)",
-            "int fflush(FILE *)",
-            "int feof(FILE *)",
-            "int ferror(FILE *)",
-            "size_t fread(void *, size_t, size_t, FILE *)",
-            "size_t fwrite(const void *, size_t, size_t, FILE *)",
-            "int fseek(FILE *, long, int)",
-            "long ftell(FILE *)",
-            "void rewind(FILE *)",
-            "int remove(const char *)",
-            "int ungetc(int, FILE *)",
-            "int getc(FILE *)",
-            "int rename(const char *, const char *)",
-            "void perror(const char *)",
-        ],
-    ),
-    (
-        "stdlib.h",
-        &[
-            "void *malloc(size_t)",
-            "void *calloc(size_t, size_t)",
-            "void *realloc(void *, size_t)",
-            "void free(void *)",
-            "void exit(int)",
-            "void abort(void)",
-            "int atoi(const char *)",
-            "long atol(const char *)",
-            "double atof(const char *)",
-            "long strtol(const char *, char **, int)",
-            "unsigned long strtoul(const char *, char **, int)",
-            "double strtod(const char *, char **)",
-            "int abs(int)",
-            "long labs(long)",
-            "int rand(void)",
-            "void srand(unsigned)",
-            "char *getenv(const char *)",
-            "int system(const char *)",
-            "void qsort(void *, size_t, size_t, callback)",
-            "void *bsearch(const void *, const void *, size_t, size_t, callback)",
-            "int atexit(callback)",
-        ],
-    ),
-    (
-        "string.h",
-        &[
-            "size_t strlen(const char *)",
-            "char *strcpy(char *, const char *)",
-            "char *strncpy(char *, const char *, size_t)",
-            "char *strcat(char *, const char *)",
-            "char *strncat(char *, const char *, size_t)",
-            "int strcmp(const char *, const char *)",
-            "int strncmp(const char *, const char *, size_t)",
-            "char *strchr(const char *, int)",
-            "char *strrchr(const char *, int)",
-            "char *strstr(const char *, const char *)",
-            "char *strtok(char *, const char *)",
-            "char *strdup(const char *)",
-            "char *strerror(int)",
-            "size_t strspn(const char *, const char *)",
-            "size_t strcspn(const char *, const char *)",
-            "void *memcpy(void *, const void *, size_t)",
-            "void *memmove(void *, const void *, size_t)",
-            "void *memset(void *, int, size_t)",
-            "void *memchr(const void *, int, size_t)",
-            "int memcmp(const void *, const void *, size_t)",
-        ],
-    ),
-    (
-        "ctype.h",
-        &[
-            "int isalpha(int)",
-            "int isdigit(int)",
-            "int isalnum(int)",
-            "int isspace(int)",
-            "int isupper(int)",
-            "int islower(int)",
-            "int ispunct(int)",
-            "int isxdigit(int)",
-            "int isprint(int)",
-            "int toupper(int)",
-            "int tolower(int)",
-        ],
-    ),
-    (
-        "math.h",
-        &[
-            "double sqrt(double)",
-            "double pow(double, double)",
-            "double sin(double)",
-            "double cos(double)",
-            "double tan(double)",
-            "double atan(double)",
-            "double atan2(double, double)",
-            "double exp(double)",
-            "double log(double)",
-            "double log10(double)",
-            "double floor(double)",
-            "double ceil(double)",
-            "double fabs(double)",
-            "double fmod(double, double)",
-            "double round(double)",
-            "float sqrtf(float)",
-            "float fabsf(float)",
-        ],
-    ),
-    (
-        "time.h",
-        &["time_t time(time_t *)", "clock_t clock(void)", "double difftime(time_t, time_t)"],
-    ),
-];
+/// Standard library and system functions, grouped by header.
+const LIBRARY: &str = include_str!("library.txt");
 
-const WINDOWS_API: &[&str] = &[
-    "void Sleep(unsigned int)",
-    "unsigned int GetLastError(void)",
-    "void ExitProcess(unsigned int)",
-    "void *GetProcessHeap(void)",
-    "void *GetModuleHandleA(const char *)",
-    "void *LoadLibraryA(const char *)",
-    "void *GetProcAddress(void *, const char *)",
-    "void *CreateFileA(const char *, unsigned int, unsigned int, void *, unsigned int, unsigned int, void *)",
-    "int CloseHandle(void *)",
-    "int MessageBoxA(void *, const char *, const char *, unsigned int)",
-];
+/// Declaration and header of each library function, by name.
+fn library() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
+    static TABLE: OnceLock<HashMap<&'static str, (&'static str, &'static str)>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut out = HashMap::new();
+        let mut header = "";
+        for line in LIBRARY.lines().filter(|l| !l.is_empty()) {
+            if let Some(name) = line.strip_prefix("# ") {
+                header = name;
+                continue;
+            }
+            let head = line.split('(').next().unwrap_or_default();
+            if let Some(name) = head.rsplit([' ', '*']).next() {
+                out.insert(name, (header, line));
+            }
+        }
+        out
+    })
+}
 
 const NEVER_RETURN: &[&str] = &[
     "exit", "_exit", "_Exit", "abort", "quick_exit", "__assert_fail", "_assert", "__stack_chk_fail", "longjmp",
@@ -191,16 +69,7 @@ const RUNTIME_PREFIXES: &[&str] = &[
 
 impl CPack {
     fn declaration(&self, name: &str) -> Option<(&'static str, &'static str)> {
-        let matches = |text: &&&str| {
-            let head = text.split('(').next().unwrap_or_default();
-            head.rsplit([' ', '*']).next() == Some(name)
-        };
-        for (header, functions) in LIBRARY {
-            if let Some(text) = functions.iter().find(matches) {
-                return Some((header, text));
-            }
-        }
-        WINDOWS_API.iter().find(matches).map(|text| ("windows.h", *text))
+        library().get(name).copied()
     }
 }
 
@@ -315,11 +184,15 @@ impl LanguagePack for CPack {
         self.declaration(name).map(|d| d.0)
     }
 
-    fn library_object(&self, name: &str) -> Option<&'static str> {
-        match name {
-            "stdin" | "stdout" | "stderr" => Some("stdio.h"),
-            _ => None,
-        }
+    fn library_object(&self, name: &str) -> Option<(&'static str, CType)> {
+        Some(match name {
+            "stdin" | "stdout" | "stderr" => ("stdio.h", CType::Named("FILE".into()).pointer()),
+            "optind" | "opterr" | "optopt" => ("getopt.h", CType::Int(4, true)),
+            "optarg" => ("getopt.h", CType::Char.pointer()),
+            "environ" => ("unistd.h", CType::Char.pointer().pointer()),
+            "program_invocation_name" | "program_invocation_short_name" => ("errno.h", CType::Char.pointer()),
+            _ => return None,
+        })
     }
 
     fn is_runtime(&self, name: &str) -> bool {

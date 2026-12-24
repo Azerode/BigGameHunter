@@ -48,7 +48,7 @@ impl Context<'_> {
                 return Some(size);
             }
         }
-        match (&call.callee, call.types.get(index)) {
+        match (&call.callee, call.declared(index)) {
             (_, Some(CType::Pointer(t))) => match **t {
                 CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),
                 CType::Pointer(_) => Some(8),
@@ -65,6 +65,8 @@ pub struct Body {
     pub addr: u64,
     func: Func,
     params: Vec<Param>,
+    /// Accepts more arguments than `params`.
+    variadic: bool,
     returns: Returns,
     /// Variable of each parameter that is used.
     param_vars: Vec<Option<VarId>>,
@@ -74,6 +76,7 @@ pub struct Body {
 /// What one function reveals about itself and about the functions it calls.
 struct Facts {
     params: Vec<Param>,
+    variadic: bool,
     int_result: Leaves,
     float_result: Leaves,
     ends_with_nop: bool,
@@ -95,7 +98,7 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
     let mut facts: HashMap<u64, Facts> = HashMap::new();
     for &addr in &order {
         let (_, f) = analyse(&program.functions[&addr], &cx, None, None);
-        let signature = Signature { params: f.params.clone(), returns: Some(own_result(&f)), ..Signature::default() };
+        let signature = Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None };
         cx.signatures.insert(addr, signature);
         facts.insert(addr, f);
     }
@@ -119,6 +122,7 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
     let bodies = in_parallel(&order, |addr| {
         let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
         let (mut body, _) = analyse(&program.functions[&addr], &cx, Some(&signature), signature.returns);
+        ssa::split_critical_edges(&mut body.func);
         optimize::sink_updates(&mut body.func);
         ssa::destruct(&mut body.func);
         optimize::merge_blocks(&mut body.func);
@@ -230,6 +234,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let live = |v: &VarId| used[*v] > 0;
     received.retain(|_, v| live(v));
     on_stack.retain(|_, v| live(v));
+    let named = build::variadic_parameters(source, abi);
     let mut params = Vec::new();
     let mut param_vars = Vec::new();
     match known {
@@ -243,7 +248,12 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
             params = s.params.clone();
         }
         None => {
-            for place in parameter_places(abi, &received, &on_stack, &built.save_order) {
+            let mut places = parameter_places(abi, &received, &on_stack, &built.save_order);
+            if let Some(named) = named {
+                let ints = &int_registers(abi)[..named];
+                places.retain(|p| matches!(p, Place::Register(r) if ints.contains(r)));
+            }
+            for place in places {
                 let var = match place {
                     Place::Register(r) => received.get(&r).copied(),
                     Place::Stack(n) => on_stack.get(&n).copied(),
@@ -267,6 +277,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let used_results = if known.is_none() { used_results(&func) } else { Vec::new() };
     let facts = Facts {
         params: params.clone(),
+        variadic: named.is_some() && !params.is_empty(),
         int_result,
         float_result,
         ends_with_nop: ends_with_nop(source),
@@ -275,6 +286,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let body = Body {
         addr: source.addr,
         func,
+        variadic: named.is_some() && !params.is_empty(),
         params,
         returns: returns.unwrap_or(Returns::Unknown),
         param_vars,

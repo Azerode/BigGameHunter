@@ -135,6 +135,13 @@ pub struct Call {
     pub float: bool,
 }
 
+impl Call {
+    /// Declared type of an argument. `Void` marks one without a declaration.
+    pub fn declared(&self, index: usize) -> Option<&CType> {
+        self.types.get(index).filter(|t| **t != CType::Void)
+    }
+}
+
 /// Sizes are in bytes. Comparisons produce a one-byte 0 or 1.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {

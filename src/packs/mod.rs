@@ -3,7 +3,7 @@
 
 mod c;
 
-use crate::ctype::Prototype;
+use crate::ctype::{CType, Prototype};
 use crate::image::Image;
 use crate::model::Program;
 
@@ -50,8 +50,8 @@ pub trait LanguagePack: Sync {
     /// Header that declares a standard library function.
     fn header(&self, name: &str) -> Option<&'static str>;
 
-    /// Variables defined by the standard library.
-    fn library_object(&self, name: &str) -> Option<&'static str>;
+    /// Header and type of a variable defined by the standard library.
+    fn library_object(&self, name: &str) -> Option<(&'static str, CType)>;
 
     /// Functions added by the compiler or the runtime, hidden by default.
     fn is_runtime(&self, name: &str) -> bool;

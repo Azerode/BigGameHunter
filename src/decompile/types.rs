@@ -152,8 +152,8 @@ impl Inference<'_> {
                 let base = parts.base?;
                 if let Expr::Addr(a) = base {
                     let name = self.cx.program.objects.get(a).map(|o| o.0.as_str()).unwrap_or_default();
-                    if self.cx.program.pack.library_object(name).is_some() {
-                        return Some(CType::Named("FILE".to_string()).pointer());
+                    if let Some((_, t)) = self.cx.program.pack.library_object(name) {
+                        return Some(t);
                     }
                 }
                 match self.type_of(base)? {
@@ -291,7 +291,7 @@ impl Inference<'_> {
             Expr::Cast(Cast::Zext, from, _, x) => self.sign(x, false, if *from < 4 { 8 } else { 1 }),
             Expr::Call(c) => {
                 for (i, a) in c.args.iter().enumerate() {
-                    let known = match (&c.callee, c.types.get(i)) {
+                    let known = match (&c.callee, c.declared(i)) {
                         (_, Some(t)) => Some(t.clone()),
                         (Callee::Address(f), _) => self.shared.params.get(&(*f, i)).cloned(),
                         _ => None,
@@ -570,11 +570,11 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
                     Expr::Addr(a) => note(*a, 0, true, None, None),
                     Expr::Call(c) => {
                         for (i, a) in c.args.iter().enumerate() {
-                            if let (Expr::Addr(x), Some(CType::Pointer(p))) = (a, c.types.get(i)) {
+                            if let (Expr::Addr(x), Some(CType::Pointer(p))) = (a, c.declared(i)) {
                                 let known = (**p != CType::Void).then(|| (**p).clone());
                                 note(*x, 0, true, None, known);
                             } else {
-                                walk(a, pointer, note, c.types.get(i).cloned());
+                                walk(a, pointer, note, c.declared(i).cloned());
                             }
                         }
                         if let Callee::Pointer(p) = &c.callee {

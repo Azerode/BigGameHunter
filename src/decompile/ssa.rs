@@ -160,8 +160,8 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
 }
 
 /// Turns the function back into ordinary code with assignments instead of phis.
+/// Expects `split_critical_edges` to have run.
 pub fn destruct(func: &mut Func) {
-    split_critical_edges(func);
     let live = live_in(func);
 
     // Only variables that may share a name need interference information.
@@ -355,7 +355,8 @@ fn sequence(func: &mut Func, mut copies: Vec<(VarId, Expr)>) -> Vec<Stmt> {
     out
 }
 
-fn split_critical_edges(func: &mut Func) {
+/// Gives every edge from a branch to a join a block of its own.
+pub fn split_critical_edges(func: &mut Func) {
     let preds = func.predecessors();
     for b in 0..func.blocks.len() {
         if func.blocks[b].term.targets().len() < 2 {
