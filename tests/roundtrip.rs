@@ -33,9 +33,11 @@ fn run(program: &Path, windows: bool) -> Result<String, String> {
     output(wine.env("HOME", &home).env("WINEPREFIX", home.join("prefix")).env("WINEDEBUG", "-all"))
 }
 
+/// `goto` is accepted only in optimised programs.
 fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
     let native = common::compiler().unwrap();
     let dir = common::scratch(test);
+    let optimised = !flags.contains(&"-O0");
     let mut failures = Vec::new();
     for source in common::programs() {
         let name = source.file_stem().unwrap().to_string_lossy().into_owned();
@@ -52,7 +54,7 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
                 return Err(String::from_utf8_lossy(&done.stderr).into_owned());
             }
             let text = std::fs::read_to_string(out.join("program.c")).unwrap();
-            for sign in ["goto ", "unknown value", "// Incomplete"] {
+            for sign in ["goto ", "unknown value", "// Incomplete"].into_iter().skip(usize::from(optimised)) {
                 if text.contains(sign) {
                     let mut around = String::new();
                     for part in text.split("\n\n").filter(|p| p.contains(sign)) {
@@ -79,6 +81,8 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
 fn programs_of_this_system() {
     if let Some(cc) = common::compiler() {
         round_trip("native", cc, &["-O0"], cfg!(windows));
+        round_trip("native-o1", cc, &["-O1"], cfg!(windows));
+        round_trip("native-o2", cc, &["-O2"], cfg!(windows));
     }
 }
 
@@ -89,6 +93,8 @@ fn clang_programs() {
         return;
     }
     round_trip("clang", "clang", &["-O0"], false);
+    round_trip("clang-o1", "clang", &["-O1"], false);
+    round_trip("clang-o2", "clang", &["-O2"], false);
 }
 
 #[test]
@@ -99,4 +105,5 @@ fn windows_programs_on_linux() {
         return;
     }
     round_trip("windows", cc, &["-O0"], true);
+    round_trip("windows-o2", cc, &["-O2"], true);
 }

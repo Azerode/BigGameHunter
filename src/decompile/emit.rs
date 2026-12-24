@@ -6,7 +6,7 @@ use super::types::{infer_all, split, Shared, Typed};
 use super::{Body, Context};
 use crate::ctype::CType;
 use crate::image::Image;
-use crate::model::{Function, IMPORTED};
+use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
@@ -22,6 +22,8 @@ pub struct Summary {
     pub name: String,
     pub level: &'static str,
     pub notes: Vec<String>,
+    /// Jumps that no loop or test could express.
+    pub gotos: usize,
 }
 
 pub struct Output {
@@ -1219,7 +1221,7 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
         let note = "This version could not decompile it; `bgh disasm` shows its machine code".to_string();
         let text = format!("// {name}, at 0x{addr:x}\n// Incomplete: {note}\n");
         files.missing.borrow_mut().insert(addr);
-        functions.push((addr, text, Summary { addr, name, level: "L0", notes: vec![note] }));
+        functions.push((addr, text, Summary { addr, name, level: "L0", notes: vec![note], gotos: 0 }));
     }
     functions.sort_by_key(|f| f.0);
 
@@ -1383,17 +1385,17 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         notes.push("some values could not be determined".to_string());
     }
     let gotos = code.lines().filter(|l| l.trim_start().starts_with("goto ")).count();
-    if gotos > 0 {
-        notes.push(format!("{gotos} jumps have no structured form"));
-    }
     let level = if notes.is_empty() { "L2" } else { "L1" };
     let mut text = format!("// 0x{:x}, found by {}\n", body.addr, source.found.describe());
     if !notes.is_empty() {
         let _ = writeln!(text, "// Incomplete: {}.", notes.join("; "));
     }
+    if gotos > 0 {
+        let _ = writeln!(text, "// Uses goto: no loop or test expresses {gotos} of its jumps.");
+    }
     let gap = if declarations.is_empty() || code.is_empty() { "" } else { "\n" };
     let _ = writeln!(text, "{prototype}\n{{\n{declarations}{gap}{code}}}");
-    let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes };
+    let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes, gotos };
     (prototype, text, summary)
 }
 
@@ -1522,7 +1524,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             let is_text = usage.sizes.is_empty() && !program.objects.contains_key(a) && string_at(image, **a).is_some();
             let external = program.objects.get(a).filter(|_| **a & IMPORTED != 0);
             let variable = external.is_some_and(|o| program.pack.library_object(&o.0).is_some());
-            variable || image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
+            variable || relative_table(**a).is_some() || image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
         })
         .map(|(a, u)| (*a, u.clone()))
         .collect();
@@ -1531,6 +1533,29 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
     // Data can hold the address of other data, which is then needed as well.
     while let Some((addr, usage)) = wanted.pop_first() {
         if out.contains_key(&addr) {
+            continue;
+        }
+        if let Some(table) = relative_table(addr) {
+            // The table ends where other data starts, or at the first entry
+            // that leads nowhere. Real addresses were all handled before.
+            let own = program.objects.get(&table);
+            let ends = [
+                own.map(|n| table + n.1).filter(|e| *e > table),
+                program.objects.range(table + 1..).next().map(|x| *x.0),
+                out.range(table + 1..).next().map(|x| *x.0),
+            ];
+            let end = ends.into_iter().flatten().min().unwrap_or(u64::MAX);
+            let entries: Vec<u64> =
+                (0..((end - table) / 4).min(4096)).map_while(|i| relative_entry(image, table, i)).collect();
+            let text = entries.iter().all(|v| string_at(image, *v).is_some());
+            let element = if text { CType::Char.pointer() } else { CType::Void.pointer() };
+            let mut name = own.map_or_else(|| format!("g_{table:x}"), |n| n.0.clone());
+            if !names.insert(name.clone()) {
+                name = format!("{name}_table");
+                names.insert(name.clone());
+            }
+            let count = entries.len().max(1) as u64;
+            out.insert(addr, Global { name, element, count, scalar: false, library: false });
             continue;
         }
         let named = program.objects.get(&addr);
@@ -1609,7 +1634,10 @@ fn write_globals(files: &Files) -> Vec<(String, String)> {
         let declaration =
             if g.scalar { g.element.declare(&g.name) } else { g.element.declare(&format!("{}[{}]", g.name, g.count)) };
         let size = u64::from(g.element.size());
-        let values: Vec<u64> = (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect();
+        let values: Vec<u64> = match relative_table(addr) {
+            Some(table) => (0..g.count).map_while(|i| relative_entry(image, table, i)).collect(),
+            None => (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect(),
+        };
         let last = values.iter().rposition(|v| *v != 0);
         let one = |v: u64| -> String {
             match &g.element {
@@ -1636,7 +1664,8 @@ fn write_globals(files: &Files) -> Vec<(String, String)> {
             }
             Some(last) => format!(" = {{{}}}", list(&values[..=last], &one)),
         };
-        out.push((declaration.clone(), format!("{declaration}{value}; // 0x{addr:x}")));
+        let place = relative_table(addr).unwrap_or(addr);
+        out.push((declaration.clone(), format!("{declaration}{value}; // 0x{place:x}")));
     }
     out
 }

@@ -15,6 +15,22 @@ const MAX_INSTRUCTIONS: usize = 4_000_000;
 /// The other bits are the address of the import table entry.
 pub const IMPORTED: u64 = 1 << 63;
 
+/// Marks the address of a table of distances from the table itself, shown as
+/// the table of addresses it stands for.
+pub const RELATIVE: u64 = 1 << 62;
+
+/// The position of a table marked with `RELATIVE`.
+pub fn relative_table(addr: u64) -> Option<u64> {
+    (addr >> 62 == 1).then_some(addr & !RELATIVE)
+}
+
+/// Address that one entry of a relative table stands for.
+pub fn relative_entry(image: &Image, table: u64, index: u64) -> Option<u64> {
+    let distance = image.read_uint(table + index * 4, 4)? as u32 as i32;
+    let target = table.wrapping_add_signed(i64::from(distance));
+    image.section_at(target).map(|_| target)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Found {
     Entry,
@@ -84,6 +100,8 @@ pub struct Program {
     extents: HashMap<u64, u64>,
     symbol_names: HashMap<u64, String>,
     unwind_ends: HashMap<u64, u64>,
+    /// Pieces of functions that the compiler moved away: start and end.
+    parts: BTreeMap<u64, u64>,
 }
 
 impl Program {
@@ -100,6 +118,7 @@ impl Program {
             extents: HashMap::new(),
             symbol_names,
             unwind_ends,
+            parts: BTreeMap::new(),
         };
         for (&slot, import) in &program.image.imports {
             program.objects.insert(slot | IMPORTED, (identifier(&import.name), 8));
@@ -174,6 +193,9 @@ impl Program {
                     let how = starts.entry(addr).or_insert(Found::Startup);
                     *how = (*how).min(Found::Startup);
                 }
+                self.find_parts(&starts);
+                // Starts that were only guessed may lie inside a function that is now whole.
+                starts.retain(|a, how| !self.parts.contains_key(a) && *how != Found::Called);
             }
             let found: HashSet<u64> = self.functions.values().filter(|f| !f.returns).map(|f| f.addr).collect();
             if found == no_return && round > 0 {
@@ -182,6 +204,41 @@ impl Program {
             no_return = found;
         }
         self.assign_names(&names);
+    }
+
+    /// Compilers move rarely used code out of its function. Such a piece has its
+    /// own unwind entry, but it is only reached by jumps from one function.
+    fn find_parts(&mut self, starts: &BTreeMap<u64, Found>) {
+        let mut called: HashSet<u64> = HashSet::new();
+        // Functions that jump to each start, and whether a condition decides it.
+        let mut jumps: HashMap<u64, (BTreeSet<u64>, bool)> = HashMap::new();
+        for f in self.functions.values() {
+            for i in f.instructions() {
+                let Some(t) = i.target() else { continue };
+                if i.name == "call" {
+                    called.insert(t);
+                } else if t != f.addr && starts.contains_key(&t) {
+                    let entry = jumps.entry(t).or_default();
+                    entry.0.insert(f.addr);
+                    entry.1 |= i.name == "j";
+                }
+            }
+        }
+        for (&start, &how) in starts {
+            let Some((from, conditional)) = jumps.get(&start) else { continue };
+            let Some(&end) = self.unwind_ends.get(&start) else { continue };
+            let Some(&parent) = from.iter().next().filter(|_| from.len() == 1) else { continue };
+            let cold = self.symbol_names.get(&start).is_some_and(|n| n.contains(".cold"));
+            // Code that jumps back into the middle of its function is a piece of it.
+            let returns = self.functions.get(&start).is_some_and(|f| {
+                let inside = |t: u64| self.functions[&parent].code.contains_key(&t) && t != parent;
+                f.instructions().filter_map(Insn::target).any(inside)
+            });
+            let unnamed = how == Found::Unwind && (*conditional || returns);
+            if (cold || unnamed) && !called.contains(&start) {
+                self.parts.insert(start, end);
+            }
+        }
     }
 
     fn explore_all(&mut self, starts: &mut BTreeMap<u64, Found>, no_return: &HashSet<u64>) {
@@ -247,14 +304,24 @@ impl Program {
         };
         let limit = self.unwind_ends.get(&addr).copied();
         // A jump that leaves the function is a call in tail position.
+        let in_part = |t: u64| self.parts.range(..=t).next_back().is_some_and(|(_, &end)| t < end);
         let leaves = |t: u64| {
+            if in_part(t) {
+                return false;
+            }
             (t != addr && starts.contains_key(&t)) || limit.is_some_and(|end| t < addr || t >= end)
         };
         let mut queue = vec![addr];
         while let Some(start) = queue.pop() {
             let mut at = start;
             while !f.code.contains_key(&at) {
-                if f.code.len() >= MAX_FUNCTION_INSTRUCTIONS || (at != addr && starts.contains_key(&at)) {
+                if at != addr && starts.contains_key(&at) {
+                    // A call as the last instruction never returns.
+                    let last = f.code.range(..at).rev().map(|c| c.1.name).find(|n| *n != "nop");
+                    f.damaged |= last != Some("call");
+                    break;
+                }
+                if f.code.len() >= MAX_FUNCTION_INSTRUCTIONS {
                     f.damaged = true;
                     break;
                 }
@@ -301,7 +368,8 @@ impl Program {
                     _ => {
                         if let Some(t) = insn.target() {
                             if leaves(t) {
-                                f.damaged = true;
+                                f.damaged |= !starts.contains_key(&t);
+                                f.returns |= !no_return.contains(&t);
                             } else {
                                 f.leaders.insert(t);
                                 queue.push(t);

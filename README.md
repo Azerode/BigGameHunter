@@ -18,14 +18,14 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done. See its [plan, limits and results](docs/plans/phase-1.md).
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). [Phase 2](docs/plans/phase-2.md) is in progress.
 
 | | Now | Later |
 | --- | --- | --- |
 | Processors | x64 | x86, ARM64 |
 | Languages | C | C++, C#, VB6, and others through language packs |
 | Interface | Command line | Desktop application |
-| Optimised programs | Accepted; many functions are incomplete and say so | Full support |
+| Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 
 ## Use
 
@@ -37,7 +37,7 @@ bgh decompile app.exe --out ./app-src    write the C source
 bgh packs list                           supported languages
 ```
 
-`decompile` writes `program.c`, `program.h` and `report.json`, which says what could not be recovered in each function. Every command accepts `--json`. `bgh --help` lists all options.
+`decompile` writes `program.c`, `program.h` and `report.json`, which says what could not be recovered in each function and how many `goto` it has. Every command accepts `--json`. `bgh --help` lists all options.
 
 ## Untrusted files
 

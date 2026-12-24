@@ -650,13 +650,20 @@ impl Decoder<'_> {
                 self.insn("xadd", byte_size, vec![self.rm(byte_size), self.gp(self.reg, byte_size)])
             }
             0xc2 => {
-                self.int(1)?;
-                self.sse(self.by_prefix(["cmpps", "cmppd", "cmpss", "cmpsd"]), self.by_prefix([16, 16, 4, 8]), false)
+                let imm = Operand::Imm(self.int(1)?);
+                let mut insn =
+                    self.sse(self.by_prefix(["cmpps", "cmppd", "cmpss", "cmpsd"]), self.by_prefix([16, 16, 4, 8]), false);
+                insn.operands.push(imm);
+                insn
             }
             0xc3 => self.insn("movnti", size, vec![self.rm(size), gp_reg]),
             0xc4..=0xc6 => {
                 let imm = Operand::Imm(self.int(1)?);
-                let mut insn = self.packed(["pinsrw", "pextrw", "shufp"][(op - 0xc4) as usize]);
+                let mut insn = match op {
+                    0xc6 => self.sse(self.by_prefix(["shufps", "shufpd", "?", "?"]), 16, false),
+                    0xc4 => Insn { operands: vec![Self::vector(self.reg), self.rm(4)], ..self.insn("pinsrw", 4, vec![]) },
+                    _ => Insn { operands: vec![self.gp(self.reg, 4), self.rm_vector(16)], ..self.insn("pextrw", 4, vec![]) },
+                };
                 insn.operands.push(imm);
                 insn
             }

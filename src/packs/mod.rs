@@ -47,6 +47,10 @@ pub trait LanguagePack: Sync {
     /// Argument that gives the size of the memory another argument points to.
     fn size_argument(&self, name: &str, pointer: usize) -> Option<usize>;
 
+    /// Number of arguments a call passes in place of `...`, when the library
+    /// decides it. `known` has the value of each declared argument that is constant.
+    fn extra_arguments(&self, name: &str, known: &[Option<u64>], image: &Image) -> Option<usize>;
+
     /// Header that declares a standard library function.
     fn header(&self, name: &str) -> Option<&'static str>;
 

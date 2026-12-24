@@ -31,7 +31,7 @@ impl<'a> Lifter<'a> {
         Lifter { func, stmts: Vec::new(), at: 0 }
     }
 
-    fn temp(&mut self, value: Expr) -> Expr {
+    pub(super) fn temp(&mut self, value: Expr) -> Expr {
         if matches!(value, Expr::Const(..) | Expr::Addr(_)) {
             return value;
         }
@@ -41,11 +41,11 @@ impl<'a> Lifter<'a> {
         Expr::Var(v)
     }
 
-    fn set(&mut self, location: usize, value: Expr) {
+    pub(super) fn set(&mut self, location: usize, value: Expr) {
         self.stmts.push(Stmt::Assign(location, value));
     }
 
-    fn address(&self, m: &Mem) -> Expr {
+    pub(super) fn address(&self, m: &Mem) -> Expr {
         if m.rip {
             return Expr::Addr(m.disp as u64);
         }
@@ -74,7 +74,7 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn read(&mut self, o: &Operand, size: u8) -> Expr {
+    pub(super) fn read(&mut self, o: &Operand, size: u8) -> Expr {
         match o {
             Operand::Reg(r) => self.read_reg(r),
             Operand::Mem(m) if m.segment.is_some() => {
@@ -106,7 +106,7 @@ impl<'a> Lifter<'a> {
         self.set(n, value);
     }
 
-    fn write(&mut self, o: &Operand, value: Expr) {
+    pub(super) fn write(&mut self, o: &Operand, value: Expr) {
         match o {
             Operand::Reg(r) => self.write_reg(r, value),
             Operand::Mem(m) => {
@@ -244,15 +244,17 @@ impl<'a> Lifter<'a> {
                 let high = if i.name == "mul" { Bin::UMulHigh } else { Bin::SMulHigh };
                 let gp = |num| Reg { class: RegClass::Gp, num, size };
                 self.write_reg(&gp(RAX), Expr::bin(Bin::Mul, size, a.clone(), b.clone()));
-                self.write_reg(&gp(RDX), Expr::bin(high, size, a, b));
-                self.set(FLAGS, Expr::Unknown(1, 0));
+                self.write_reg(&gp(RDX), Expr::bin(high, size, a.clone(), b.clone()));
+                let kind = if i.name == "mul" { FlagOp::UnsignedMul } else { FlagOp::SignedMul };
+                self.flags(kind, size, a, b, Expr::int(0, size));
             }
             "imul" => {
                 let (x, y) = if i.operands.len() == 3 { (op(1), op(2)) } else { (op(0), op(1)) };
                 let a = self.read(&x, size);
                 let b = self.read(&y, size);
-                self.write(&op(0), Expr::bin(Bin::Mul, size, a, b));
-                self.set(FLAGS, Expr::Unknown(1, 0));
+                let (a, b) = (self.temp(a), self.temp(b));
+                self.write(&op(0), Expr::bin(Bin::Mul, size, a.clone(), b.clone()));
+                self.flags(FlagOp::SignedMul, size, a, b, Expr::int(0, size));
             }
             "div" | "idiv" => {
                 if size == 1 {
@@ -318,6 +320,22 @@ impl<'a> Lifter<'a> {
                 let bit = self.temp(bit);
                 self.flags(FlagOp::Bit, size, bit.clone(), Expr::int(0, size), bit);
             }
+            "bts" | "btr" | "btc" if !matches!((op(0), op(1)), (Operand::Mem(_), Operand::Reg(_))) => {
+                let a = self.read(&op(0), size);
+                let a = self.temp(a);
+                let b = self.read(&op(1), size);
+                let b = self.temp(Expr::bin(Bin::And, size, b, Expr::int(u64::from(size) * 8 - 1, size)));
+                let bit = Expr::bin(Bin::And, size, Expr::bin(Bin::Shr, size, a.clone(), b.clone()), Expr::int(1, size));
+                let bit = self.temp(bit);
+                let one = Expr::bin(Bin::Shl, size, Expr::int(1, size), b);
+                let result = match i.name {
+                    "bts" => Expr::bin(Bin::Or, size, a, one),
+                    "btc" => Expr::bin(Bin::Xor, size, a, one),
+                    _ => Expr::bin(Bin::And, size, a, Expr::un(Un::Not, size, one)),
+                };
+                self.write(&op(0), result);
+                self.flags(FlagOp::Bit, size, bit.clone(), Expr::int(0, size), bit);
+            }
             "set" => {
                 let c = self.cond(i.cond.unwrap_or(0));
                 self.write(&op(0), c);
@@ -378,7 +396,7 @@ impl<'a> Lifter<'a> {
                 return Flow::Stop;
             }
             _ => {
-                if !self.vector(i) {
+                if !self.vector(i) && !self.packed(i) {
                     self.untranslated(i);
                 }
             }
@@ -411,7 +429,9 @@ impl<'a> Lifter<'a> {
             "adc" | "sbb" => {
                 let carry = Expr::cast(Cast::Zext, 1, size, self.cond(2));
                 let op = if i.name == "adc" { Bin::Add } else { Bin::Sub };
-                let r = Expr::bin(op, size, bin(op), carry);
+                // `sbb x, x` only depends on the carry.
+                let base = if i.name == "sbb" && x == y { Expr::int(0, size) } else { bin(op) };
+                let r = Expr::bin(op, size, base, carry);
                 let r = self.temp(r);
                 self.write(&x, r.clone());
                 self.flags(FlagOp::Result, size, r.clone(), Expr::int(0, size), r);
@@ -476,7 +496,7 @@ impl<'a> Lifter<'a> {
         self.stmts.push(Stmt::Eval(Expr::Call(Box::new(call))));
     }
 
-    fn vector_bits(&mut self, o: &Operand, size: u8) -> Expr {
+    pub(super) fn vector_bits(&mut self, o: &Operand, size: u8) -> Expr {
         match o {
             Operand::Reg(r) if r.class == RegClass::Vector => {
                 Expr::cast(Cast::Trunc, 8, size, Expr::Var(VECTOR + r.num as usize))
@@ -642,14 +662,6 @@ impl<'a> Lifter<'a> {
                 let b = self.float(&y, fsize);
                 let (a, b) = (self.temp(a), self.temp(b));
                 self.flags(FlagOp::Float, fsize, a, b, Expr::int(0, 1));
-            }
-            // At -O0 this pair widens the float in the low lane.
-            "unpcklps" if x == y => {}
-            "cvtps2pd" => {
-                let Some(n) = xmm(&x) else { return false };
-                let a = self.float(&y, 4);
-                self.write_float(&x, 8, Expr::cast(Cast::FloatToFloat, 4, 8, a));
-                self.set(VECTOR_HIGH + n, Expr::Unknown(8, 0));
             }
             _ => return false,
         }
