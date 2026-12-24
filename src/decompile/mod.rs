@@ -41,7 +41,7 @@ pub struct Context<'a> {
     pub program: &'a Program,
     signatures: BTreeMap<u64, Signature>,
     /// Registers each function changes, itself or through its calls, as bits.
-    changes: BTreeMap<u64, u64>,
+    changes: BTreeMap<u64, u128>,
     /// Functions that leave their result on the x87 stack, or not, once known.
     x87_results: BTreeMap<u64, bool>,
     /// Imports called through a copy of their pointer, by address of the call.

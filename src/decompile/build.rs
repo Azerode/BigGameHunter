@@ -33,7 +33,7 @@ pub fn build(source: &Function, cx: &Context) -> Built {
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
-            VECTOR..=47 | FP_STACK..=56 => 8,
+            VECTOR..FLAGS | FP_STACK..FP_STATUS => 8,
             FP_STATUS => 2,
             _ => func.word,
         };
@@ -89,9 +89,9 @@ pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
 /// Registers each function changes, itself or through the functions it calls.
 /// Compilers use this to keep values in registers that a call may normally
 /// destroy.
-pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, u64> {
-    let volatile: u64 = clobbered(program.image.abi).into_iter().map(|r| 1 << r).sum();
-    let mut out: BTreeMap<u64, u64> = BTreeMap::new();
+pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, u128> {
+    let volatile: u128 = clobbered(program.image.abi).into_iter().map(|r| 1 << r).sum();
+    let mut out: BTreeMap<u64, u128> = BTreeMap::new();
     let mut callees: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
@@ -275,7 +275,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 } else {
                     Stmt::Assign(result, call)
                 });
-                let changes = target.and_then(|t| cx.changes.get(&t)).copied().unwrap_or(u64::MAX);
+                let changes = target.and_then(|t| cx.changes.get(&t)).copied().unwrap_or(u128::MAX);
                 for r in clobbered(abi) {
                     // The result is assigned even when it only passes through.
                     let holds_result = match returns {

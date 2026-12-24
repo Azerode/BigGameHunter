@@ -3,6 +3,7 @@
 pub mod ctype;
 pub mod decompile;
 pub mod image;
+pub mod machine;
 pub mod model;
 pub mod packs;
 pub mod x64;

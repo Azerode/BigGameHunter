@@ -418,15 +418,15 @@ pub struct Var {
     pub param: Option<usize>,
 }
 
-/// Locations 0-15 are general registers, 16-31 the low halves of vector
-/// registers, 32-47 their high halves, 48 the flags, 49-56 the x87 stack from
-/// its bottom, and 57 the x87 status word.
-pub const VECTOR: usize = 16;
-pub const VECTOR_HIGH: usize = 32;
-pub const FLAGS: usize = 48;
-pub const FP_STACK: usize = 49;
-pub const FP_STATUS: usize = 57;
-pub const LOCATIONS: usize = 58;
+/// Locations 0-31 are general registers, then come the low halves of vector
+/// registers, their high halves, the flags, the x87 stack from its bottom, and
+/// the x87 status word.
+pub const VECTOR: usize = 32;
+pub const VECTOR_HIGH: usize = 64;
+pub const FLAGS: usize = 96;
+pub const FP_STACK: usize = 97;
+pub const FP_STATUS: usize = 105;
+pub const LOCATIONS: usize = 106;
 
 #[derive(Debug, Clone)]
 pub struct Func {

@@ -5,6 +5,7 @@
 //! the stack when registers run out. This follows those copies.
 
 use super::Context;
+use super::ir::VECTOR;
 use super::signature::clobbered;
 use super::stackargs;
 use crate::model::Function;
@@ -18,8 +19,8 @@ const REALIGNED: i64 = 1 << 32;
 /// stack pointer at entry.
 #[derive(Clone, PartialEq)]
 struct State<'a> {
-    imports: [Option<&'a str>; 16],
-    stack: [Option<i64>; 16],
+    imports: [Option<&'a str>; 32],
+    stack: [Option<i64>; 32],
     slots: BTreeMap<i64, &'a str>,
     /// Size of an address.
     word: i64,
@@ -28,21 +29,21 @@ struct State<'a> {
 impl<'a> State<'a> {
     fn position(&self, m: &Mem) -> Option<i64> {
         let base = m.base.filter(|_| m.index.is_none() && m.segment.is_none())?;
-        Some(self.stack[usize::from(base) & 15]? + m.disp)
+        Some(self.stack[usize::from(base) & 31]? + m.disp)
     }
 
     fn import(&self, cx: &'a Context, o: &Operand, word: u8) -> Option<&'a str> {
         match o {
             Operand::Mem(m) if m.rip => cx.program.import_at(m.disp as u64),
             Operand::Mem(m) => self.slots.get(&self.position(m)?).copied(),
-            Operand::Reg(r) if r.class == RegClass::Gp && r.size == word => self.imports[usize::from(r.num) & 15],
+            Operand::Reg(r) if r.class == RegClass::Gp && r.size == word => self.imports[usize::from(r.num) & 31],
             _ => None,
         }
     }
 
     fn set(&mut self, r: u8, import: Option<&'a str>, stack: Option<i64>) {
-        self.imports[usize::from(r) & 15] = import;
-        self.stack[usize::from(r) & 15] = stack;
+        self.imports[usize::from(r) & 31] = import;
+        self.stack[usize::from(r) & 31] = stack;
     }
 
     fn store(&mut self, at: i64, size: u8, import: Option<&'a str>) {
@@ -62,7 +63,7 @@ impl<'a> State<'a> {
     /// Keeps what both states agree on. Returns whether something was lost.
     fn meet(&mut self, other: &State<'a>) -> bool {
         let before = self.clone();
-        for r in 0..16 {
+        for r in 0..32 {
             self.imports[r] = self.imports[r].filter(|_| self.imports[r] == other.imports[r]);
             self.stack[r] = self.stack[r].filter(|_| self.stack[r] == other.stack[r]);
         }
@@ -78,7 +79,7 @@ impl<'a> State<'a> {
                 let import = operands.first().and_then(|o| self.import(cx, o, word));
                 let import = import.or_else(|| cx.program.functions.get(&i.target()?)?.forwards.as_deref());
                 self.move_stack(stackargs::cleanup(cx, source, i, i.target(), import).removed);
-                for r in clobbered(cx.program.image.abi).into_iter().filter(|&r| r < 16) {
+                for r in clobbered(cx.program.image.abi).into_iter().filter(|&r| r < VECTOR) {
                     self.set(r as u8, None, None);
                 }
             }
@@ -104,7 +105,7 @@ impl<'a> State<'a> {
             ("mov", [Operand::Reg(to), from]) if to.class == RegClass::Gp && to.size == word => {
                 let import = self.import(cx, from, word);
                 let stack = match from {
-                    Operand::Reg(r) if r.class == RegClass::Gp => self.stack[usize::from(r.num) & 15],
+                    Operand::Reg(r) if r.class == RegClass::Gp => self.stack[usize::from(r.num) & 31],
                     _ => None,
                 };
                 self.set(to.num, import, stack);
@@ -113,10 +114,10 @@ impl<'a> State<'a> {
             ("lea", [Operand::Reg(to), Operand::Mem(m)]) if m.base == Some(to.num) && m.index.is_none() && m.disp == 0 => {}
             ("lea", [Operand::Reg(to), Operand::Mem(m)]) if to.size == word => self.set(to.num, None, self.position(m)),
             ("add", [Operand::Reg(to), Operand::Imm(n)]) if to.class == RegClass::Gp && to.size == word => {
-                self.set(to.num, None, self.stack[usize::from(to.num) & 15].map(|p| p + n));
+                self.set(to.num, None, self.stack[usize::from(to.num) & 31].map(|p| p + n));
             }
             ("sub", [Operand::Reg(to), Operand::Imm(n)]) if to.class == RegClass::Gp && to.size == word => {
-                self.set(to.num, None, self.stack[usize::from(to.num) & 15].map(|p| p - n));
+                self.set(to.num, None, self.stack[usize::from(to.num) & 31].map(|p| p - n));
             }
             ("and", [Operand::Reg(to), Operand::Imm(_)]) if to.num == RSP && to.class == RegClass::Gp => {
                 self.set(RSP, None, Some(-REALIGNED));
@@ -163,7 +164,7 @@ pub fn through_pointers(cx: &Context, source: &Function) -> BTreeMap<u64, String
     if !source.instructions().any(indirect) || !source.instructions().any(loads) {
         return out;
     }
-    let mut entry = State { imports: [None; 16], stack: [None; 16], slots: BTreeMap::new(), word: i64::from(word) };
+    let mut entry = State { imports: [None; 32], stack: [None; 32], slots: BTreeMap::new(), word: i64::from(word) };
     entry.stack[usize::from(RSP)] = Some(0);
     let mut before: BTreeMap<u64, State> = BTreeMap::new();
     let mut queue = vec![(source.addr, entry)];
