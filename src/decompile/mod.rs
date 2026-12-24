@@ -27,7 +27,7 @@ use crate::model::{Function, Program};
 use build::StackObject;
 use ir::*;
 use signature::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub struct Context<'a> {
     pub program: &'a Program,
@@ -96,8 +96,12 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
     let mut cx = Context { program, signatures: HashMap::new() };
     let order = callees_first(program, only);
     let mut facts: HashMap<u64, Facts> = HashMap::new();
+    let mut failed: BTreeSet<u64> = BTreeSet::new();
     for &addr in &order {
-        let (_, f) = analyse(&program.functions[&addr], &cx, None, None);
+        let Some((_, f)) = guarded(|| analyse(&program.functions[&addr], &cx, None, None)) else {
+            failed.insert(addr);
+            continue;
+        };
         let signature = Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None };
         cx.signatures.insert(addr, signature);
         facts.insert(addr, f);
@@ -112,6 +116,10 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
         if round == 0 {
             let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied()).1);
             for (addr, f) in order.iter().zip(again) {
+                let Some(f) = f else {
+                    failed.insert(*addr);
+                    continue;
+                };
                 if let Some(s) = cx.signatures.get_mut(addr) {
                     s.params = f.params.clone();
                 }
@@ -132,10 +140,22 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
         optimize::merge_blocks(&mut body.func);
         body
     });
-    emit::write(&cx, bodies)
+    for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
+        failed.insert(*addr);
+    }
+    cx.signatures.retain(|addr, _| !failed.contains(addr));
+    let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
+    emit::write(&cx, bodies, failed)
 }
 
-fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<T> {
+/// Runs the work on one function. An error in this program while it handles an
+/// unusual function must not lose the others.
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
+
+/// Results in the same order as `order`; `None` where the work failed.
+fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Option<T>> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::with_capacity(order.len()));
@@ -144,7 +164,7 @@ fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<T>
             let run = || loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(&addr) = order.get(i) else { break };
-                let value = work(addr);
+                let value = guarded(|| work(addr));
                 results.lock().unwrap_or_else(|e| e.into_inner()).push((i, value));
             };
             // Deeply nested code needs a large stack.

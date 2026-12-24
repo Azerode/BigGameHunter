@@ -596,6 +596,9 @@ struct Slot {
     outside: bool,
 }
 
+/// Damaged code can reach any distance above the stack.
+const MAX_STACK_PARAMS: i64 = 127;
+
 fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
     let slots = collect_slots(func);
     let escapes = collect_escapes(cx, func);
@@ -696,7 +699,7 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
     }
     let params = variables
         .iter()
-        .filter(|(&k, _)| k >= 8 && k % 8 == 0)
+        .filter(|(&k, _)| (8..=8 * MAX_STACK_PARAMS).contains(&k) && k % 8 == 0)
         .map(|(&k, &v)| ((k / 8 - 1) as usize, v))
         .collect();
     (merged, params)

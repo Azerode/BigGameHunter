@@ -1,0 +1,96 @@
+//! Compiles each test program, decompiles it, compiles the result, and checks
+//! that both print the same. The output does not have to compile for readers;
+//! this is the strictest check that its logic is right.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+
+const BGH: &str = env!("CARGO_BIN_EXE_bgh");
+
+fn output(command: &mut Command) -> Result<String, String> {
+    let done = command.output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&done.stdout).replace('\r', "");
+    match done.status.code() {
+        Some(_) => Ok(text),
+        None => Err(format!("stopped by the system after printing {text:?}")),
+    }
+}
+
+fn wine() -> Option<&'static str> {
+    ["wine64", "/usr/lib/wine/wine64", "wine"].into_iter().find(|w| common::installed(w))
+}
+
+/// Runs a Windows program with Wine when this system is not Windows.
+fn run(program: &Path, windows: bool) -> Result<String, String> {
+    if !windows || cfg!(windows) {
+        return output(&mut Command::new(program));
+    }
+    let home = common::scratch("wine");
+    let mut wine = Command::new(wine().unwrap());
+    wine.arg(program).env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    output(wine.env("HOME", &home).env("WINEPREFIX", home.join("prefix")).env("WINEDEBUG", "-all"))
+}
+
+fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
+    let native = common::compiler().unwrap();
+    let dir = common::scratch(test);
+    let mut failures = Vec::new();
+    for source in common::programs() {
+        let name = source.file_stem().unwrap().to_string_lossy().into_owned();
+        let result = (|| {
+            let original = dir.join(format!("{name}.exe"));
+            common::compile(compiler, flags, &source, &original)?;
+            let expected = run(&original, windows)?;
+            if expected.is_empty() {
+                return Err("the original program printed nothing".to_string());
+            }
+            let out = dir.join(&name);
+            let done = Command::new(BGH).arg("decompile").arg(&original).arg("--out").arg(&out).output().unwrap();
+            if !done.status.success() {
+                return Err(String::from_utf8_lossy(&done.stderr).into_owned());
+            }
+            let text = std::fs::read_to_string(out.join("program.c")).unwrap();
+            for sign in ["goto ", "unknown value", "// Incomplete"] {
+                if text.contains(sign) {
+                    return Err(format!("the C contains `{sign}`"));
+                }
+            }
+            let again = dir.join(format!("{name}-again.exe"));
+            common::compile(native, &["-fwrapv", "-fno-strict-aliasing"], &out.join("program.c"), &again)?;
+            let got = run(&again, false)?;
+            if got == expected { Ok(()) } else { Err(format!("expected:\n{expected}\ngot:\n{got}")) }
+        })();
+        if let Err(e) = result {
+            failures.push(format!("{name}: {e}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn programs_of_this_system() {
+    if let Some(cc) = common::compiler() {
+        round_trip("native", cc, &["-O0"], cfg!(windows));
+    }
+}
+
+#[test]
+fn clang_programs() {
+    if cfg!(windows) || !common::installed("clang") || common::compiler().is_none() {
+        eprintln!("skipped: no Clang");
+        return;
+    }
+    round_trip("clang", "clang", &["-O0"], false);
+}
+
+#[test]
+fn windows_programs_on_linux() {
+    let cc = "x86_64-w64-mingw32-gcc";
+    if cfg!(windows) || !common::installed(cc) || wine().is_none() || common::compiler().is_none() {
+        eprintln!("skipped: no Windows compiler, or no Wine");
+        return;
+    }
+    round_trip("windows", cc, &["-O0"], true);
+}

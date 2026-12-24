@@ -1192,7 +1192,7 @@ fn is_logical(e: &Expr) -> bool {
     super::simplify::is_boolean(e)
 }
 
-pub fn write(cx: &Context, bodies: Vec<Body>) -> Output {
+pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Output {
     let (typed, shared) = infer_all(&bodies, cx);
     let globals = plan_globals(cx, &shared);
     let files = Files {
@@ -1207,9 +1207,19 @@ pub fn write(cx: &Context, bodies: Vec<Body>) -> Output {
     let mut functions: Vec<(u64, String, Summary)> = Vec::new();
     let mut prototypes: BTreeMap<u64, String> = BTreeMap::new();
     for (body, t) in bodies.iter().zip(&typed) {
-        let (prototype, text, summary) = write_function(&files, body, t);
+        let Some((prototype, text, summary)) = super::guarded(|| write_function(&files, body, t)) else {
+            failed.insert(body.addr);
+            continue;
+        };
         prototypes.insert(body.addr, prototype);
         functions.push((body.addr, text, summary));
+    }
+    for addr in failed {
+        let name = cx.program.functions[&addr].name.clone();
+        let note = "This version could not decompile it; `bgh disasm` shows its machine code".to_string();
+        let text = format!("// {name}, at 0x{addr:x}\n// Incomplete: {note}\n");
+        files.missing.borrow_mut().insert(addr);
+        functions.push((addr, text, Summary { addr, name, level: "L0", notes: vec![note] }));
     }
     functions.sort_by_key(|f| f.0);
 

@@ -336,6 +336,11 @@ impl Decoder<'_> {
             0xc4 | 0xc5 => return self.vector_extension(op),
             0xc6 | 0xc7 => {
                 self.modrm()?;
+                if self.reg & 7 == 7 && matches!(self.rm, Rm::Reg(0 | 8)) {
+                    let imm = self.int(imm_size)?;
+                    let name = if op == 0xc6 { "xabort" } else { "xbegin" };
+                    return Some(self.insn(name, 8, vec![Operand::Imm(imm)]));
+                }
                 if self.reg & 7 != 0 {
                     return None;
                 }

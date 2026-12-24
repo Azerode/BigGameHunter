@@ -191,7 +191,11 @@ mod system {
         limit(RLIMIT_CPU, limits.seconds.saturating_mul(64))?;
         limit(RLIMIT_FSIZE, 0)?;
         limit(RLIMIT_CORE, 0)?;
+        filter_system_calls()
+    }
 
+    /// Applies to this thread and to those it starts.
+    fn filter_system_calls() -> Result<()> {
         let step = |code, value, yes, no| Filter { code, yes, no, value };
         let mut filters = vec![
             step(LOAD, 4, 0, 0),
@@ -215,6 +219,24 @@ mod system {
 
     pub fn confine_child(_: &Child, _: &Limits) -> Result<()> {
         Ok(())
+    }
+
+    #[test]
+    fn a_confined_thread_can_only_compute() {
+        use std::io::ErrorKind::PermissionDenied;
+        let kinds = std::thread::spawn(|| {
+            filter_system_calls().unwrap();
+            let sum: u64 = std::thread::spawn(|| (0..1000u64).collect::<Vec<_>>().iter().sum()).join().unwrap();
+            assert_eq!(sum, 499_500);
+            [
+                std::fs::File::open("/etc/passwd").err(),
+                std::fs::write("/tmp/bgh-escape", "x").err(),
+                std::net::TcpStream::connect("127.0.0.1:9").err(),
+                std::process::Command::new("/bin/true").spawn().err(),
+            ]
+            .map(|e| e.map(|e| e.kind()))
+        });
+        assert_eq!(kinds.join().unwrap(), [Some(PermissionDenied); 4]);
     }
 }
 
