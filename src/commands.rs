@@ -317,7 +317,9 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
     let text = if options.json {
         format!("{report}\n")
     } else {
-        format!("{total} functions written, {complete} complete. {REPORT} lists the others.\n")
+        let rest = total - complete;
+        let others = if rest > 0 { format!(" {rest} are incomplete; {REPORT} says why.") } else { String::new() };
+        format!("{total} functions written.{others}\n")
     };
     files.push((REPORT.to_string(), report + "\n"));
     Answer { text, files, error: None }

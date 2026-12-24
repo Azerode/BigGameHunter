@@ -42,4 +42,17 @@ Only the tests do this. The application itself never runs or compiles anything.
 - Only x64 is decompiled. x86 and ARM64 files are identified, and decompiled in phase 2.
 - Optimised code is accepted, but its quality is a phase 2 subject.
 - Vector and x87 instructions are shown as disassembly comments.
+- Compiled C++ and other languages are shown as C, because C is the only language pack so far.
+- On Linux the analysis process cannot open files, use the network or start programs. On Windows it only has memory, time and process limits: it is not yet cut off from files and the network.
 - PDB and DWARF symbols come in phase 2. Phase 1 uses the names stored in the file itself.
+
+## Results
+
+Measured on the finished phase, on a 4-core Linux machine.
+
+| Check | Result |
+| --- | --- |
+| Six C programs, without optimisation, built with GCC, Clang and MinGW (Windows) | All 18 decompiled programs print exactly what the originals print, without `goto` and without unknown values |
+| Instruction lengths against `objdump` | No difference on the 150,000 instructions of a statically linked program |
+| Damaged files | 2,600 randomly altered programs: no crash and no endless analysis |
+| Large real programs (optimised, so outside the goal of this phase) | `ls` (184 functions) in 0.5 s, `bash` (2,353 functions) in 5 s. 53 to 65% of the functions are complete; the others mark what is missing |

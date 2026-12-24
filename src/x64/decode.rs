@@ -514,7 +514,7 @@ impl Decoder<'_> {
             0x28 | 0x29 => self.sse(self.by_prefix(["movaps", "movapd", "?", "?"]), 16, op == 0x29),
             0x2a => {
                 let name = self.by_prefix(["cvtpi2ps", "cvtpi2pd", "cvtsi2ss", "cvtsi2sd"]);
-                let size = if self.repeat == Repeat::None { 8 } else if self.wide() { 8 } else { 4 };
+                let size = if self.repeat == Repeat::None || self.wide() { 8 } else { 4 };
                 self.insn(name, size, vec![Self::vector(self.reg), self.rm(size)])
             }
             0x2b => self.sse(self.by_prefix(["movntps", "movntpd", "?", "?"]), 16, true),
