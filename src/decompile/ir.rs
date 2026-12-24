@@ -1,0 +1,492 @@
+//! Intermediate representation shared by every decompilation step.
+
+use crate::ctype::CType;
+
+/// Index into `Func::vars`.
+pub type VarId = usize;
+pub type BlockId = usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Un {
+    Neg,
+    Not,
+    FNeg,
+    FSqrt,
+    FAbs,
+    /// True when the operand is zero.
+    LogNot,
+    Bswap,
+    Popcount,
+    TrailingZeros,
+    HighestBit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bin {
+    Add,
+    Sub,
+    Mul,
+    UDiv,
+    SDiv,
+    URem,
+    SRem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Sar,
+    Rol,
+    Ror,
+    /// High half of a full multiplication.
+    UMulHigh,
+    SMulHigh,
+    Eq,
+    Ne,
+    ULt,
+    ULe,
+    SLt,
+    SLe,
+    FAdd,
+    FSub,
+    FMul,
+    FDiv,
+    FMin,
+    FMax,
+    FEq,
+    FNe,
+    FLt,
+    FLe,
+    /// True when either operand is not a number.
+    FUnordered,
+    LogAnd,
+    LogOr,
+}
+
+impl Bin {
+    pub fn is_compare(self) -> bool {
+        use Bin::*;
+        matches!(
+            self,
+            Eq | Ne | ULt | ULe | SLt | SLe | FEq | FNe | FLt | FLe | FUnordered | LogAnd | LogOr
+        )
+    }
+
+    pub fn is_float(self) -> bool {
+        use Bin::*;
+        matches!(
+            self,
+            FAdd | FSub | FMul | FDiv | FMin | FMax | FEq | FNe | FLt | FLe | FUnordered
+        )
+    }
+
+    pub fn commutes(self) -> bool {
+        matches!(self, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor | Bin::Eq | Bin::Ne)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cast {
+    Zext,
+    Sext,
+    Trunc,
+    SIntToFloat,
+    UIntToFloat,
+    /// Rounds towards zero.
+    FloatToInt,
+    /// Rounds to nearest.
+    FloatRound,
+    FloatToFloat,
+    /// Same bits, other kind of register.
+    BitsToFloat,
+    FloatToBits,
+}
+
+/// What produced the processor flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlagOp {
+    Sub,
+    Add,
+    Logic,
+    /// Only the result is meaningful.
+    Result,
+    Bit,
+    Float,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Callee {
+    Address(u64),
+    Import(String),
+    Pointer(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    /// Address of the call instruction.
+    pub site: u64,
+    pub callee: Callee,
+    pub args: Vec<Expr>,
+    /// Declared types of the first arguments, when the function is known.
+    pub types: Vec<CType>,
+    /// Arguments that were guessed: they are dropped when their value is unknown.
+    pub guessed_from: usize,
+    pub size: u8,
+    pub float: bool,
+}
+
+impl Call {
+    /// Declared type of an argument. `Void` marks one without a declaration.
+    pub fn declared(&self, index: usize) -> Option<&CType> {
+        self.types.get(index).filter(|t| **t != CType::Void)
+    }
+}
+
+/// Sizes are in bytes. Comparisons produce a one-byte 0 or 1.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Const(u64, u8),
+    Float(f64, u8),
+    /// An address inside the program: function, string or global data.
+    Addr(u64),
+    Var(VarId),
+    /// Address inside the stack frame, relative to the stack pointer at entry.
+    Stack(i64),
+    Load { addr: Box<Expr>, size: u8, float: bool },
+    Un(Un, u8, Box<Expr>),
+    Bin(Bin, u8, Box<Expr>, Box<Expr>),
+    Cast(Cast, u8, u8, Box<Expr>),
+    Select(Box<Expr>, Box<Expr>, Box<Expr>, u8),
+    Call(Box<Call>),
+    Flags { op: FlagOp, size: u8, a: Box<Expr>, b: Box<Expr>, result: Box<Expr> },
+    /// Condition code applied to flags.
+    Cond(u8, Box<Expr>),
+    /// A value the decompiler could not determine. The tag is the address of
+    /// the call that destroyed a register, `STACK_GUARD`, or 0.
+    Unknown(u8, u64),
+}
+
+/// Tag of the random value that guards the stack frame.
+pub const STACK_GUARD: u64 = 1;
+
+impl Expr {
+    /// True when both expressions always have the same value.
+    pub fn same_value(&self, other: &Expr) -> bool {
+        self == other && !self.any(&mut |e| matches!(e, Expr::Unknown(_, 0) | Expr::Call(_)))
+    }
+
+    pub fn int(value: u64, size: u8) -> Expr {
+        Expr::Const(value & mask(size), size)
+    }
+
+    pub fn bin(op: Bin, size: u8, a: Expr, b: Expr) -> Expr {
+        Expr::Bin(op, size, Box::new(a), Box::new(b))
+    }
+
+    pub fn un(op: Un, size: u8, a: Expr) -> Expr {
+        Expr::Un(op, size, Box::new(a))
+    }
+
+    pub fn cast(op: Cast, from: u8, to: u8, a: Expr) -> Expr {
+        if from == to && matches!(op, Cast::Zext | Cast::Sext | Cast::Trunc | Cast::FloatToFloat) {
+            return a;
+        }
+        Expr::Cast(op, from, to, Box::new(a))
+    }
+
+    pub fn load(addr: Expr, size: u8) -> Expr {
+        Expr::Load { addr: Box::new(addr), size, float: false }
+    }
+
+    pub fn as_const(&self) -> Option<u64> {
+        match self {
+            Expr::Const(v, _) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn is_const(&self, value: u64) -> bool {
+        self.as_const() == Some(value)
+    }
+
+    pub fn children(&self) -> Vec<&Expr> {
+        match self {
+            Expr::Load { addr, .. } => vec![addr],
+            Expr::Un(_, _, a) | Expr::Cast(_, _, _, a) | Expr::Cond(_, a) => vec![a],
+            Expr::Bin(_, _, a, b) => vec![a, b],
+            Expr::Select(a, b, c, _) => vec![a, b, c],
+            Expr::Flags { a, b, result, .. } => vec![a, b, result],
+            Expr::Call(c) => {
+                let mut out: Vec<&Expr> = c.args.iter().collect();
+                if let Callee::Pointer(p) = &c.callee {
+                    out.push(p);
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Expr::Load { addr, .. } => vec![addr],
+            Expr::Un(_, _, a) | Expr::Cast(_, _, _, a) | Expr::Cond(_, a) => vec![a],
+            Expr::Bin(_, _, a, b) => vec![a, b],
+            Expr::Select(a, b, c, _) => vec![a, b, c],
+            Expr::Flags { a, b, result, .. } => vec![a, b, result],
+            Expr::Call(c) => {
+                let mut out: Vec<&mut Expr> = c.args.iter_mut().collect();
+                if let Callee::Pointer(p) = &mut c.callee {
+                    out.push(p);
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn visit(&self, f: &mut dyn FnMut(&Expr)) {
+        f(self);
+        for c in self.children() {
+            c.visit(f);
+        }
+    }
+
+    /// Visits children before their parent.
+    pub fn visit_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        for c in self.children_mut() {
+            c.visit_mut(f);
+        }
+        f(self);
+    }
+
+    pub fn any(&self, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
+        f(self) || self.children().into_iter().any(|c| c.any(f))
+    }
+
+    pub fn reads_memory(&self) -> bool {
+        self.any(&mut |e| matches!(e, Expr::Load { .. }))
+    }
+
+    pub fn has_call(&self) -> bool {
+        self.any(&mut |e| matches!(e, Expr::Call(_)))
+    }
+
+    pub fn nodes(&self) -> usize {
+        1 + self.children().iter().map(|c| c.nodes()).sum::<usize>()
+    }
+}
+
+pub fn mask(size: u8) -> u64 {
+    if size >= 8 { u64::MAX } else { (1 << (8 * u32::from(size))) - 1 }
+}
+
+pub fn sign_extend(value: u64, size: u8) -> i64 {
+    let shift = 64 - 8 * u32::from(size.clamp(1, 8));
+    ((value << shift) as i64) >> shift
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Assign(VarId, Expr),
+    Store { addr: Expr, size: u8, float: bool, value: Expr },
+    /// An expression evaluated for its side effects.
+    Eval(Expr),
+    /// An instruction that was not translated, shown as a comment.
+    Asm(u64, String),
+}
+
+impl Stmt {
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match self {
+            Stmt::Assign(_, e) | Stmt::Eval(e) => vec![e],
+            Stmt::Store { addr, value, .. } => vec![addr, value],
+            Stmt::Asm(..) => Vec::new(),
+        }
+    }
+
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Stmt::Assign(_, e) | Stmt::Eval(e) => vec![e],
+            Stmt::Store { addr, value, .. } => vec![addr, value],
+            Stmt::Asm(..) => Vec::new(),
+        }
+    }
+
+    pub fn has_effect(&self) -> bool {
+        match self {
+            Stmt::Assign(_, e) => e.has_call(),
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Term {
+    Jump(BlockId),
+    Branch(Expr, BlockId, BlockId),
+    Switch(Expr, Vec<(i64, BlockId)>, BlockId),
+    Return(Vec<Expr>),
+    /// Execution does not continue: after `exit`, or an invalid instruction.
+    Stop,
+}
+
+impl Term {
+    pub fn targets(&self) -> Vec<BlockId> {
+        match self {
+            Term::Jump(t) => vec![*t],
+            Term::Branch(_, a, b) => vec![*a, *b],
+            Term::Switch(_, cases, default) => {
+                let mut out: Vec<BlockId> = Vec::new();
+                for t in cases.iter().map(|c| c.1).chain([*default]) {
+                    if !out.contains(&t) {
+                        out.push(t);
+                    }
+                }
+                out
+            }
+            Term::Return(_) | Term::Stop => Vec::new(),
+        }
+    }
+
+    pub fn targets_mut(&mut self) -> Vec<&mut BlockId> {
+        match self {
+            Term::Jump(t) => vec![t],
+            Term::Branch(_, a, b) => vec![a, b],
+            Term::Switch(_, cases, default) => cases.iter_mut().map(|c| &mut c.1).chain([default]).collect(),
+            Term::Return(_) | Term::Stop => Vec::new(),
+        }
+    }
+
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match self {
+            Term::Branch(e, ..) | Term::Switch(e, ..) => vec![e],
+            Term::Return(values) => values.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Term::Branch(e, ..) | Term::Switch(e, ..) => vec![e],
+            Term::Return(values) => values.iter_mut().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Phi {
+    pub var: VarId,
+    /// One value per predecessor.
+    pub args: Vec<(BlockId, Expr)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub addr: u64,
+    pub phis: Vec<Phi>,
+    pub stmts: Vec<Stmt>,
+    pub term: Term,
+}
+
+/// Where a variable came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Origin {
+    Register(u8),
+    StackSlot(i64),
+    Temp,
+}
+
+#[derive(Debug, Clone)]
+pub struct Var {
+    pub size: u8,
+    pub float: bool,
+    pub origin: Origin,
+    /// Set when the variable holds a value received by the function.
+    pub param: Option<usize>,
+}
+
+/// Locations 0-15 are general registers, 16-31 the low halves of vector
+/// registers, 32-47 their high halves, and 48 the flags.
+pub const VECTOR: usize = 16;
+pub const VECTOR_HIGH: usize = 32;
+pub const FLAGS: usize = 48;
+pub const LOCATIONS: usize = 49;
+
+#[derive(Debug, Clone)]
+pub struct Func {
+    pub addr: u64,
+    pub blocks: Vec<Block>,
+    pub vars: Vec<Var>,
+}
+
+impl Func {
+    pub fn new_var(&mut self, size: u8, origin: Origin) -> VarId {
+        self.vars.push(Var { size, float: false, origin, param: None });
+        self.vars.len() - 1
+    }
+
+    pub fn predecessors(&self) -> Vec<Vec<BlockId>> {
+        let mut out = vec![Vec::new(); self.blocks.len()];
+        for (i, b) in self.blocks.iter().enumerate() {
+            for t in b.term.targets() {
+                out[t].push(i);
+            }
+        }
+        out
+    }
+
+    pub fn size_of(&self, e: &Expr) -> u8 {
+        match e {
+            Expr::Const(_, s) | Expr::Float(_, s) | Expr::Unknown(s, _) => *s,
+            Expr::Addr(_) | Expr::Stack(_) => 8,
+            Expr::Var(v) => self.vars[*v].size,
+            Expr::Load { size, .. } => *size,
+            Expr::Un(Un::LogNot, ..) | Expr::Cond(..) => 1,
+            Expr::Un(_, s, _) | Expr::Select(_, _, _, s) => *s,
+            Expr::Bin(op, s, ..) => if op.is_compare() { 1 } else { *s },
+            Expr::Cast(_, _, to, _) => *to,
+            Expr::Call(c) => c.size,
+            Expr::Flags { .. } => 1,
+        }
+    }
+
+    /// Calls `f` on every expression, outermost first.
+    pub fn for_each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        for b in &self.blocks {
+            for p in &b.phis {
+                p.args.iter().for_each(|(_, e)| f(e));
+            }
+            for s in &b.stmts {
+                s.exprs().into_iter().for_each(&mut *f);
+            }
+            b.term.exprs().into_iter().for_each(&mut *f);
+        }
+    }
+
+    pub fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        for b in &mut self.blocks {
+            for p in &mut b.phis {
+                p.args.iter_mut().for_each(|(_, e)| f(e));
+            }
+            for s in &mut b.stmts {
+                s.exprs_mut().into_iter().for_each(&mut *f);
+            }
+            b.term.exprs_mut().into_iter().for_each(&mut *f);
+        }
+    }
+
+    /// Number of times each variable is read.
+    pub fn use_counts(&self) -> Vec<usize> {
+        let mut counts = vec![0; self.vars.len()];
+        self.for_each_expr(&mut |e| {
+            e.visit(&mut |e| {
+                if let Expr::Var(v) = e {
+                    counts[*v] += 1;
+                }
+            })
+        });
+        counts
+    }
+}

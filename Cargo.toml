@@ -1,0 +1,18 @@
+[package]
+name = "bgh"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Turns compiled programs into readable C"
+license = "MIT"
+repository = "https://github.com/Azerode/BigGameHunter"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1

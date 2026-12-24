@@ -1,0 +1,1686 @@
+//! Writes C source files.
+
+use super::ir::*;
+use super::structure::{structure, Node};
+use super::types::{infer_all, split, Shared, Typed};
+use super::{Body, Context};
+use crate::ctype::CType;
+use crate::image::Image;
+use crate::model::{Function, IMPORTED};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write;
+
+pub struct SourceFile {
+    pub name: String,
+    pub text: String,
+}
+
+/// What the report says about one function.
+pub struct Summary {
+    pub addr: u64,
+    pub name: String,
+    pub level: &'static str,
+    pub notes: Vec<String>,
+}
+
+pub struct Output {
+    pub files: Vec<SourceFile>,
+    pub functions: Vec<Summary>,
+}
+
+/// The text stored at an address, when it looks like a string.
+pub fn string_at(image: &Image, addr: u64) -> Option<String> {
+    let section = image.section_at(addr)?;
+    if section.write || section.exec {
+        return None;
+    }
+    let text = image.c_string(addr)?;
+    let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\t' | '\r' | '\x1b' | '\x07' | '\x08');
+    text.chars().all(|c| printable(c) && c != '\u{fffd}').then_some(text)
+}
+
+pub fn quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\{:03o}", c as u32);
+            }
+            // Avoids trigraphs.
+            '?' if out.ends_with('?') => out.push_str("\\?"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn character(c: u64) -> Option<String> {
+    let c = u8::try_from(c).ok()?;
+    Some(match c {
+        b'\n' => "'\\n'".to_string(),
+        b'\t' => "'\\t'".to_string(),
+        b'\r' => "'\\r'".to_string(),
+        b'\\' => "'\\\\'".to_string(),
+        b'\'' => "'\\''".to_string(),
+        0x20..=0x7e => format!("'{}'", c as char),
+        _ => return None,
+    })
+}
+
+/// Everything shared by the files being written.
+struct Files<'a> {
+    cx: &'a Context<'a>,
+    shared: &'a Shared,
+    headers: RefCell<BTreeSet<&'static str>>,
+    helpers: RefCell<BTreeSet<&'static str>>,
+    /// Library functions without a known declaration.
+    unknown: RefCell<BTreeSet<String>>,
+    /// Functions called but not decompiled.
+    missing: RefCell<BTreeSet<u64>>,
+    /// Type and element count of each global.
+    globals: BTreeMap<u64, Global>,
+}
+
+struct Global {
+    name: String,
+    element: CType,
+    count: u64,
+    /// Written without brackets.
+    scalar: bool,
+    /// Declared by a library header.
+    library: bool,
+}
+
+/// Helper functions that the output may need.
+const HELPERS: &[(&str, &str)] = &[
+    ("bgh_rol8", "static inline uint8_t bgh_rol8(uint8_t x, int n) { n &= 7; return x << n | x >> (-n & 7); }"),
+    ("bgh_rol16", "static inline uint16_t bgh_rol16(uint16_t x, int n) { n &= 15; return x << n | x >> (-n & 15); }"),
+    ("bgh_rol32", "static inline uint32_t bgh_rol32(uint32_t x, int n) { return x << (n & 31) | x >> (-n & 31); }"),
+    ("bgh_rol64", "static inline uint64_t bgh_rol64(uint64_t x, int n) { return x << (n & 63) | x >> (-n & 63); }"),
+    ("bgh_ror8", "static inline uint8_t bgh_ror8(uint8_t x, int n) { n &= 7; return x >> n | x << (-n & 7); }"),
+    ("bgh_ror16", "static inline uint16_t bgh_ror16(uint16_t x, int n) { n &= 15; return x >> n | x << (-n & 15); }"),
+    ("bgh_ror32", "static inline uint32_t bgh_ror32(uint32_t x, int n) { return x >> (n & 31) | x << (-n & 31); }"),
+    ("bgh_ror64", "static inline uint64_t bgh_ror64(uint64_t x, int n) { return x >> (n & 63) | x << (-n & 63); }"),
+    ("bgh_float_bits", "static inline uint32_t bgh_float_bits(float x) { uint32_t n; memcpy(&n, &x, 4); return n; }"),
+    ("bgh_double_bits", "static inline uint64_t bgh_double_bits(double x) { uint64_t n; memcpy(&n, &x, 8); return n; }"),
+    ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
+    ("bgh_bits_double", "static inline double bgh_bits_double(uint64_t n) { double x; memcpy(&x, &n, 8); return x; }"),
+    ("bgh_fill16", "static inline void bgh_fill16(void *p, uint16_t x, size_t bytes) { for (size_t i = 0; i < bytes / 2; i++) ((uint16_t *)p)[i] = x; }"),
+    ("bgh_fill32", "static inline void bgh_fill32(void *p, uint32_t x, size_t bytes) { for (size_t i = 0; i < bytes / 4; i++) ((uint32_t *)p)[i] = x; }"),
+    ("bgh_fill64", "static inline void bgh_fill64(void *p, uint64_t x, size_t bytes) { for (size_t i = 0; i < bytes / 8; i++) ((uint64_t *)p)[i] = x; }"),
+];
+
+impl Files<'_> {
+    fn helper(&self, name: &'static str) -> &'static str {
+        self.helpers.borrow_mut().insert(name);
+        if name.contains("bits") {
+            self.header("string.h");
+        }
+        name
+    }
+
+    fn float(&self, v: f64, size: u8) -> String {
+        if !v.is_finite() {
+            self.header("math.h");
+            let name = if v.is_nan() { "NAN" } else { "INFINITY" };
+            return if v < 0.0 { format!("-{name}") } else { name.to_string() };
+        }
+        if size == 4 { format!("{:?}f", v as f32) } else { format!("{v:?}") }
+    }
+
+    fn header(&self, name: &'static str) {
+        self.headers.borrow_mut().insert(name);
+    }
+
+    fn global_at(&self, addr: u64) -> Option<(u64, &Global)> {
+        let (&start, g) = self.globals.range(..=addr).next_back()?;
+        (addr < start + (g.count * u64::from(g.element.size())).max(1)).then_some((start, g))
+    }
+}
+
+// Operator precedence, from loosest to tightest.
+const TERNARY: u8 = 2;
+const UNARY: u8 = 13;
+const POSTFIX: u8 = 14;
+const ATOM: u8 = 15;
+
+/// A piece of C text with what is needed to combine it safely.
+#[derive(Clone)]
+struct Text {
+    s: String,
+    precedence: u8,
+    t: CType,
+    /// False when bits above the size of `t` may be wrong, as in `a + b` on bytes.
+    exact: bool,
+    constant: Option<u64>,
+}
+
+impl Text {
+    fn new(s: impl Into<String>, precedence: u8, t: CType) -> Text {
+        Text { s: s.into(), precedence, t, exact: true, constant: None }
+    }
+
+    /// The text, in parentheses when the context binds tighter.
+    fn at(&self, precedence: u8) -> String {
+        if self.precedence < precedence { format!("({})", self.s) } else { self.s.clone() }
+    }
+
+    fn cast(self, t: CType) -> Text {
+        Text::new(format!("({}){}", t.name(), self.at(UNARY)), UNARY, t)
+    }
+}
+
+fn int(size: u8, signed: bool) -> CType {
+    CType::Int(size, signed)
+}
+
+fn literal(v: u64, size: u8, signed: bool) -> Text {
+    let value = sign_extend(v, size);
+    let s = if signed || size < 4 {
+        let value = if signed { value } else { (v & mask(size)) as i64 };
+        if value == i64::MIN {
+            "INT64_MIN".to_string()
+        } else if value == i64::from(i32::MIN) {
+            "INT32_MIN".to_string()
+        } else if i32::try_from(value).is_ok() {
+            if value > 0xffff && value & 0xff == 0 || value > 0xfff_ffff { format!("0x{value:x}") } else { value.to_string() }
+        } else {
+            format!("{value}LL")
+        }
+    } else {
+        let v = v & mask(size);
+        if v <= 9999 {
+            v.to_string()
+        } else if size == 8 && v > u64::from(u32::MAX) {
+            format!("0x{v:x}ULL")
+        } else {
+            format!("0x{v:x}u")
+        }
+    };
+    let precedence = if s.starts_with('-') { UNARY } else { ATOM };
+    Text { s, precedence, t: int(size, signed), exact: true, constant: Some(v & mask(size)) }
+}
+
+struct Printer<'a> {
+    files: &'a Files<'a>,
+    body: &'a Body,
+    typed: &'a Typed,
+    names: Vec<String>,
+    object_names: Vec<String>,
+    unknown: RefCell<bool>,
+    asm: RefCell<bool>,
+}
+
+impl Printer<'_> {
+    fn is_pointer(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(v) => matches!(self.typed.vars[*v], CType::Pointer(_)),
+            Expr::Load { size: 8, float: false, addr } => {
+                !matches!(**addr, Expr::Stack(_)) && matches!(self.expr(e).t, CType::Pointer(_))
+            }
+            Expr::Call(_) => matches!(self.expr(e).t, CType::Pointer(_)),
+            _ => false,
+        }
+    }
+
+    /// The base of an address: text, element type, and distance from its start.
+    fn base(&self, e: &Expr) -> Option<Base> {
+        match e {
+            Expr::Stack(k) => {
+                let i = self.body.object_index(*k)?;
+                Some(self.object_base(i, *k))
+            }
+            Expr::Addr(a) => {
+                let (start, g) = self.files.global_at(*a)?;
+                Some(Base {
+                    text: Text::new(g.name.clone(), ATOM, g.element.clone().pointer()),
+                    element: g.element.clone(),
+                    delta: (*a - start) as i64,
+                    kind: if g.scalar { Kind::Scalar } else { Kind::Array },
+                })
+            }
+            _ => {
+                let text = self.expr(e);
+                let CType::Pointer(element) = text.t.clone() else { return None };
+                Some(Base { text, element: *element, delta: 0, kind: Kind::Pointer })
+            }
+        }
+    }
+
+    fn object_base(&self, i: usize, k: i64) -> Base {
+        let element = self.typed.objects[i].clone();
+        let o = &self.body.objects[i];
+        let scalar = o.end - o.start == i64::from(element.size());
+        Base {
+            text: Text::new(self.object_names[i].clone(), ATOM, element.clone().pointer()),
+            element,
+            delta: k - o.start,
+            kind: if scalar { Kind::Scalar } else { Kind::Array },
+        }
+    }
+
+    /// An index expression. Extensions are implicit in C.
+    fn index(&self, e: &Expr) -> Text {
+        match e {
+            Expr::Cast(Cast::Sext, from, 8, x) => self.typed_int(x, *from, true),
+            Expr::Cast(Cast::Zext, from, 8, x) => self.typed_int(x, *from, false),
+            _ => self.typed_int(e, 8, true),
+        }
+    }
+
+    /// Sum of scaled terms and a constant, in units of `unit` bytes.
+    fn offset(&self, terms: &[(&Expr, u64)], offset: i64, unit: u64) -> Option<Text> {
+        let unit_signed = unit as i64;
+        if unit == 0 || offset % unit_signed != 0 || terms.iter().any(|t| t.1 as i64 % unit_signed != 0) {
+            return None;
+        }
+        let mut out: Option<Text> = None;
+        for (e, scale) in terms {
+            let factor = *scale as i64 / unit_signed;
+            let mut t = self.index(e);
+            if factor == -1 {
+                t = Text::new(format!("-{}", t.at(UNARY)), UNARY, int(8, true));
+            } else if factor != 1 {
+                // Multiply in 64 bits, as the processor does.
+                let wide = if t.t.size() < 8 { t.cast(int(8, true)) } else { t };
+                t = Text::new(format!("{} * {factor}", wide.at(11)), 11, int(8, true));
+            }
+            out = Some(match out {
+                None => t,
+                Some(o) => {
+                    let o = if o.t.size() < 8 && t.t.size() < 8 { o.cast(int(8, true)) } else { o };
+                    Text::new(format!("{} + {}", o.at(10), t.at(11)), 10, int(8, true))
+                }
+            });
+        }
+        let constant = offset / unit_signed;
+        Some(match out {
+            None => literal(constant as u64, 8, true),
+            Some(o) if constant == 0 => o,
+            Some(o) => {
+                let sign = if constant < 0 { '-' } else { '+' };
+                // `i + 1` cannot wrap in the original, where the index was extended first.
+                let t = o.t.clone();
+                Text::new(format!("{} {sign} {}", o.at(10), constant.unsigned_abs()), 10, t)
+            }
+        })
+    }
+
+    /// Text for the memory at an address.
+    fn place(&self, addr: &Expr, size: u8, float: bool) -> Text {
+        let wanted = if float { CType::Float(size) } else { int(size, true) };
+        let parts = split(addr, &|e| self.is_pointer(e));
+        if let Some(base) = parts.base.and_then(|b| self.base(b)) {
+            let offset = parts.offset.wrapping_add(base.delta);
+            let same = base.element.size() == size && base.element.is_float() == float;
+            if same {
+                if let Some(index) = self.offset(&parts.terms, offset, u64::from(size)) {
+                    let first = index.constant == Some(0);
+                    let s = match base.kind {
+                        Kind::Scalar if first => base.text.s,
+                        Kind::Scalar => format!("(&{})[{}]", base.text.s, index.s),
+                        Kind::Pointer if first => {
+                            return Text::new(format!("*{}", base.text.at(UNARY)), UNARY, base.element);
+                        }
+                        _ => format!("{}[{}]", base.text.at(POSTFIX), index.s),
+                    };
+                    return Text::new(s, POSTFIX, base.element);
+                }
+            }
+            // Reinterpret the memory with another type.
+            let address = self.byte_address(&base, &parts.terms, offset);
+            return Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted);
+        }
+        let address = self.typed_int(addr, 8, true);
+        Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted)
+    }
+
+    fn byte_address(&self, base: &Base, terms: &[(&Expr, u64)], offset: i64) -> Text {
+        let start = match base.kind {
+            Kind::Scalar => Text::new(format!("&{}", base.text.s), UNARY, base.text.t.clone()),
+            _ => base.text.clone(),
+        };
+        if terms.is_empty() && offset == 0 {
+            return start;
+        }
+        let start = if base.element.size() == 1 { start } else { start.cast(CType::Char.pointer()) };
+        let t = start.t.clone();
+        match self.offset(terms, offset, 1) {
+            Some(o) if o.s.starts_with('-') && o.constant.is_some() => {
+                Text::new(format!("{} - {}", start.at(10), &o.s[1..]), 10, t)
+            }
+            Some(o) => Text::new(format!("{} + {}", start.at(10), o.at(11)), 10, t),
+            None => start,
+        }
+    }
+
+    /// An address used as a value.
+    fn address(&self, e: &Expr) -> Option<Text> {
+        let parts = split(e, &|e| self.is_pointer(e));
+        let base = self.base(parts.base?)?;
+        let offset = parts.offset.wrapping_add(base.delta);
+        let unit = u64::from(base.element.size().max(1));
+        let t = base.element.clone().pointer();
+        if base.element.size() == 0 && (offset != 0 || !parts.terms.is_empty()) {
+            return Some(self.byte_address(&base, &parts.terms, offset));
+        }
+        let Some(index) = self.offset(&parts.terms, offset, unit) else {
+            return Some(self.byte_address(&base, &parts.terms, offset));
+        };
+        let zero = index.constant == Some(0);
+        Some(match base.kind {
+            Kind::Scalar if zero => Text::new(format!("&{}", base.text.s), UNARY, t),
+            Kind::Scalar => Text::new(format!("&{} + {}", base.text.s, index.at(11)), 10, t),
+            _ if zero => Text { t, ..base.text },
+            Kind::Array => Text::new(format!("&{}[{}]", base.text.s, index.s), UNARY, t),
+            Kind::Pointer => match index.s.strip_prefix('-').filter(|_| index.constant.is_some()) {
+                Some(n) => Text::new(format!("{} - {n}", base.text.at(10)), 10, t),
+                None => Text::new(format!("{} + {}", base.text.at(10), index.at(11)), 10, t),
+            },
+        })
+    }
+
+    /// An integer of exactly this size and sign.
+    fn typed_int(&self, e: &Expr, size: u8, signed: bool) -> Text {
+        if let Expr::Const(v, _) = e {
+            return literal(*v, size, signed);
+        }
+        let t = self.exact(e);
+        self.to_int(t, size, signed)
+    }
+
+    fn to_int(&self, t: Text, size: u8, signed: bool) -> Text {
+        if let Some(v) = t.constant {
+            return literal(v, size, signed);
+        }
+        match &t.t {
+            CType::Int(s, g) if *s == size && *g == signed => t,
+            CType::Char if size == 1 && signed => t,
+            // Small values become `int` without changing.
+            _ => t.cast(int(size, signed)),
+        }
+    }
+
+    /// An integer of this size, whatever its sign.
+    fn sized_int(&self, e: &Expr, size: u8) -> Text {
+        if let Expr::Const(v, _) = e {
+            return literal(*v, size, true);
+        }
+        let t = self.exact(e);
+        match &t.t {
+            CType::Int(s, _) if *s == size => t,
+            CType::Int(s, _) if *s < size && size <= 4 => t,
+            CType::Char if size <= 4 => t,
+            _ => t.cast(int(size, true)),
+        }
+    }
+
+    /// The expression with the exact value for its size.
+    fn exact(&self, e: &Expr) -> Text {
+        let t = self.expr(e);
+        if t.exact {
+            return t;
+        }
+        let kind = t.t.clone();
+        t.cast(kind)
+    }
+
+    /// The expression converted to a type, as in an assignment.
+    fn assigned(&self, e: &Expr, target: &CType) -> Text {
+        let inner = match e {
+            // Assignments extend and truncate by themselves.
+            Expr::Cast(Cast::Sext, from, _, x) if !target.is_pointer() => self.typed_int(x, *from, true),
+            Expr::Cast(Cast::Zext, from, _, x) if !target.is_pointer() => {
+                if is_logical(x) { self.expr(x) } else { self.typed_int(x, *from, false) }
+            }
+            _ => self.expr(e),
+        };
+        self.convert(inner, target)
+    }
+
+    fn convert(&self, t: Text, target: &CType) -> Text {
+        if t.t == *target {
+            return t;
+        }
+        if let Some(v) = t.constant {
+            match target {
+                CType::Int(s, signed) => return literal(v, *s, *signed),
+                CType::Char => {
+                    return character(v).map_or_else(|| literal(v, 1, true), |c| Text::new(c, ATOM, CType::Char));
+                }
+                CType::Pointer(_) | CType::Function if v == 0 => {
+                    self.files.header("stddef.h");
+                    return Text::new("NULL", ATOM, target.clone());
+                }
+                _ => {}
+            }
+        }
+        let void = CType::Void.pointer();
+        match (&t.t, target) {
+            (CType::Int(..) | CType::Char | CType::Float(_), CType::Int(..) | CType::Char) if t.t.is_float() => {
+                t.cast(target.clone())
+            }
+            (CType::Int(..) | CType::Char, CType::Int(..) | CType::Char) => t,
+            (CType::Float(_), CType::Float(_)) => t,
+            (CType::Pointer(_), CType::Pointer(_)) if t.t == void || *target == void => t,
+            (_, CType::Void) => t,
+            _ if t.t.is_pointer() && matches!(target, CType::Int(s, _) if *s < 8) => {
+                t.cast(int(8, true)).cast(target.clone())
+            }
+            _ => {
+                if *target == CType::Function {
+                    return Text::new(format!("(void *){}", t.at(UNARY)), UNARY, target.clone());
+                }
+                t.cast(target.clone())
+            }
+        }
+    }
+
+    fn float(&self, e: &Expr, size: u8) -> Text {
+        let t = self.expr(e);
+        if t.t == CType::Float(size) { t } else { t.cast(CType::Float(size)) }
+    }
+
+    fn condition(&self, e: &Expr) -> Text {
+        match e {
+            // `x != 0` on a value that is already a truth value.
+            Expr::Bin(Bin::Ne, _, x, z) if z.is_const(0) && (self.is_pointer(x) || matches!(**x, Expr::Call(_))) => {
+                self.exact(x)
+            }
+            _ => self.exact(e),
+        }
+    }
+
+    fn binary(&self, op: &str, precedence: u8, a: Text, b: Text, t: CType) -> Text {
+        // `&`, `|`, `^` and shifts mix badly with other operators without parentheses.
+        let bitwise = (5..=7).contains(&precedence) || precedence == 9;
+        let side = |x: &Text, min: u8| {
+            let unclear = bitwise && x.precedence < UNARY && x.precedence != precedence;
+            if unclear { format!("({})", x.s) } else { x.at(min) }
+        };
+        Text::new(format!("{} {op} {}", side(&a, precedence), side(&b, precedence + 1)), precedence, t)
+    }
+
+    fn expr(&self, e: &Expr) -> Text {
+        match e {
+            Expr::Const(v, s) => literal(*v, *s, true),
+            Expr::Float(v, s) => {
+                let text = self.files.float(*v, *s);
+                let precedence = if text.starts_with('-') { UNARY } else { ATOM };
+                Text::new(text, precedence, CType::Float(*s))
+            }
+            Expr::Var(v) => Text::new(self.names[*v].clone(), ATOM, self.typed.vars[*v].clone()),
+            Expr::Addr(a) => self.program_address(*a),
+            Expr::Stack(_) => self.address(e).unwrap_or_else(|| self.doubt(8)),
+            Expr::Load { addr, size, float } => self.place(addr, *size, *float),
+            Expr::Un(op, size, a) => self.unary(*op, *size, a),
+            Expr::Bin(op, size, a, b) => self.operation(e, *op, *size, a, b),
+            Expr::Cast(kind, from, to, x) => self.conversion(*kind, *from, *to, x),
+            Expr::Select(c, a, b, size) => {
+                let c = self.condition(c);
+                let (a, b) = if self.body.func_is_float(e) {
+                    (self.float(a, *size), self.float(b, *size))
+                } else {
+                    let (x, y) = (self.exact(a), self.exact(b));
+                    if x.t.is_pointer() && y.t == x.t { (x, y) } else { (self.typed_int(a, *size, true), self.typed_int(b, *size, true)) }
+                };
+                let t = a.t.clone();
+                Text::new(format!("{} ? {} : {}", c.at(TERNARY + 1), a.at(TERNARY + 1), b.at(TERNARY)), TERNARY, t)
+            }
+            Expr::Call(c) => self.call(c),
+            Expr::Unknown(size, _) => self.doubt(*size),
+            Expr::Cond(..) | Expr::Flags { .. } => self.doubt(1),
+        }
+    }
+
+    /// A value the analysis could not determine.
+    fn doubt(&self, size: u8) -> Text {
+        *self.unknown.borrow_mut() = true;
+        Text::new("0 /* unknown value */", ATOM, int(size, true))
+    }
+
+    fn program_address(&self, a: u64) -> Text {
+        let program = self.files.cx.program;
+        if let Some(f) = program.functions.get(&a) {
+            self.mention(f);
+            return Text::new(f.name.clone(), ATOM, CType::Function);
+        }
+        if let Some(import) = program.image.imports.get(&(a & !IMPORTED)).filter(|_| a & IMPORTED != 0) {
+            if program.pack.library_object(&import.name).is_none() {
+                self.mention_library(&import.name);
+                return Text::new(crate::model::identifier(&import.name), ATOM, CType::Function);
+            }
+        }
+        let named = program.object_containing(a).is_some();
+        if !named {
+            if let Some(text) = string_at(&program.image, a) {
+                return Text::new(quote(&text), ATOM, CType::Char.pointer());
+            }
+        }
+        self.address(&Expr::Addr(a)).unwrap_or_else(|| literal(a, 8, true))
+    }
+
+    /// Makes sure a function that is used also has a declaration.
+    fn mention(&self, f: &Function) {
+        match &f.forwards {
+            Some(name) => self.mention_library(name),
+            None => {
+                self.files.missing.borrow_mut().insert(f.addr);
+            }
+        }
+    }
+
+    fn mention_library(&self, name: &str) {
+        match self.files.cx.program.pack.header(name) {
+            Some(h) => self.files.header(h),
+            None => {
+                self.files.unknown.borrow_mut().insert(name.to_string());
+            }
+        }
+    }
+
+    fn unary(&self, op: Un, size: u8, a: &Expr) -> Text {
+        let call = |name: &str, t: Text, result: CType| Text::new(format!("{name}({})", t.s), POSTFIX, result);
+        match op {
+            Un::Neg | Un::Not => {
+                let x = self.sized_int(a, size);
+                let sign = if op == Un::Neg { '-' } else { '~' };
+                let t = if x.t.size() < size { int(size, true) } else { x.t.clone() };
+                let inner = if x.s.starts_with('-') { format!("({})", x.s) } else { x.at(UNARY) };
+                Text { exact: size >= 4, ..Text::new(format!("{sign}{inner}"), UNARY, t) }
+            }
+            Un::LogNot => {
+                let x = self.condition(a);
+                Text::new(format!("!{}", x.at(UNARY)), UNARY, int(4, true))
+            }
+            Un::FNeg => {
+                let x = self.float(a, size);
+                Text::new(format!("-{}", x.at(POSTFIX)), UNARY, x.t)
+            }
+            Un::FSqrt | Un::FAbs => {
+                self.files.header("math.h");
+                let name = match (op, size) {
+                    (Un::FSqrt, 4) => "sqrtf",
+                    (Un::FSqrt, _) => "sqrt",
+                    (_, 4) => "fabsf",
+                    _ => "fabs",
+                };
+                call(name, self.float(a, size), CType::Float(size))
+            }
+            Un::Bswap => call(&format!("__builtin_bswap{}", size * 8), self.typed_int(a, size, false), int(size, false)),
+            Un::Popcount => call("__builtin_popcountll", self.typed_int(a, size, false), int(4, true)),
+            Un::TrailingZeros => call("__builtin_ctzll", self.typed_int(a, size, false), int(4, true)),
+            Un::HighestBit => {
+                let x = call("__builtin_clzll", self.typed_int(a, size, false), int(4, true));
+                Text::new(format!("63 - {}", x.s), 10, int(4, true))
+            }
+        }
+    }
+
+    fn operation(&self, e: &Expr, op: Bin, size: u8, a: &Expr, b: &Expr) -> Text {
+        let truth = int(4, true);
+        if matches!(op, Bin::Add | Bin::Sub) && size == 8 {
+            if let Some(t) = self.address(e) {
+                return t;
+            }
+        }
+        // C compares and computes small integers as `int`.
+        let arithmetic = |s: &str, p: u8, x: Text, y: Text| {
+            let signed = match (&x.t, &y.t) {
+                (CType::Int(m, false), _) if *m == size && size >= 4 => false,
+                (_, CType::Int(n, false)) if *n == size && size >= 4 && y.constant.is_none() => false,
+                _ => true,
+            };
+            let mut t = self.binary(s, p, x, y, int(size, signed));
+            t.exact = size >= 4;
+            t
+        };
+        // Bit operations on two values of the same type stay within that type.
+        let bitwise = |s: &str, p: u8, x: Text, y: Text| {
+            let y = match y.constant {
+                Some(c) if size < 4 && !x.t.is_signed() => literal(c, size, false),
+                _ => y,
+            };
+            let (kind, stays) = (x.t.clone(), x.t.is_signed() == y.t.is_signed());
+            let t = arithmetic(s, p, x, y);
+            if size < 4 && stays { Text { exact: true, t: kind, ..t } } else { t }
+        };
+        match op {
+            Bin::Add => arithmetic("+", 10, self.sized_int(a, size), self.sized_int(b, size)),
+            Bin::Sub => arithmetic("-", 10, self.sized_int(a, size), self.sized_int(b, size)),
+            Bin::Mul => arithmetic("*", 11, self.sized_int(a, size), self.sized_int(b, size)),
+            Bin::And | Bin::Or | Bin::Xor => {
+                let (s, p) = match op {
+                    Bin::And => ("&", 7),
+                    Bin::Or => ("|", 5),
+                    _ => ("^", 6),
+                };
+                if size == 1 && is_logical(a) && is_logical(b) {
+                    return self.binary(s, p, self.expr(a), self.expr(b), truth);
+                }
+                let y = match b {
+                    // Masks read better in hexadecimal.
+                    Expr::Const(c, _) if *c > 9 => {
+                        let suffix = if size == 8 && *c > 0x7fff_ffff { "LL" } else { "" };
+                        Text { constant: Some(*c), ..Text::new(format!("0x{c:x}{suffix}"), ATOM, int(size, *c <= mask(size) >> 1)) }
+                    }
+                    _ => self.sized_int(b, size),
+                };
+                bitwise(s, p, self.sized_int(a, size), y)
+            }
+            Bin::UDiv | Bin::URem | Bin::SDiv | Bin::SRem => {
+                let signed = matches!(op, Bin::SDiv | Bin::SRem);
+                let s = if matches!(op, Bin::UDiv | Bin::SDiv) { "/" } else { "%" };
+                let (x, y) = (self.typed_int(a, size, signed), self.typed_int(b, size, signed));
+                self.binary(s, 11, x, y, int(size, signed))
+            }
+            Bin::Shl | Bin::Shr | Bin::Sar => {
+                let count = match b {
+                    // The processor masks the count; C code never relies on it.
+                    Expr::Bin(Bin::And, _, n, m) if m.is_const(u64::from(size.max(4)) * 8 - 1) => &**n,
+                    _ => b,
+                };
+                let count = match count {
+                    Expr::Cast(Cast::Zext | Cast::Trunc, _, _, n) => self.expr(n),
+                    n => self.expr(n),
+                };
+                let count = if count.t.is_pointer() { count.cast(int(8, true)) } else { count };
+                let x = match (op, a) {
+                    (Bin::Shl, Expr::Const(..)) if size == 8 => self.typed_int(a, 8, true).cast(int(8, true)),
+                    (Bin::Shl, _) => self.sized_int(a, size),
+                    _ => self.typed_int(a, size, op == Bin::Sar),
+                };
+                let t = if x.t.size() == size { x.t.clone() } else { int(size, true) };
+                let s = if op == Bin::Shl { "<<" } else { ">>" };
+                let mut out = self.binary(s, 9, x, count, t);
+                out.exact = size >= 4 || op != Bin::Shl;
+                out
+            }
+            Bin::Rol | Bin::Ror => {
+                let i = size.trailing_zeros() as usize & 3;
+                let names = if op == Bin::Rol {
+                    ["bgh_rol8", "bgh_rol16", "bgh_rol32", "bgh_rol64"]
+                } else {
+                    ["bgh_ror8", "bgh_ror16", "bgh_ror32", "bgh_ror64"]
+                };
+                let (x, n) = (self.typed_int(a, size, false), self.sized_int(b, size));
+                Text::new(format!("{}({}, {})", self.files.helper(names[i]), x.s, n.s), POSTFIX, int(size, false))
+            }
+            Bin::UMulHigh | Bin::SMulHigh => {
+                let signed = op == Bin::SMulHigh;
+                let (x, y) = (self.typed_int(a, size, signed), self.typed_int(b, size, signed));
+                let wide = match (size, signed) {
+                    (8, true) => "__int128".to_string(),
+                    (8, false) => "unsigned __int128".to_string(),
+                    _ => int(size * 2, signed).name(),
+                };
+                let t = int(size, signed);
+                let s = format!("({})((({wide}){} * {}) >> {})", t.name(), x.at(UNARY), y.at(UNARY), size * 8);
+                Text::new(s, UNARY, t)
+            }
+            Bin::Eq | Bin::Ne => {
+                let (s, p) = if op == Bin::Eq { ("==", 7) } else { ("!=", 7) };
+                let (mut x, mut y) = (self.exact(a), self.exact(b));
+                if x.t.is_pointer() && (b.is_const(0) || y.t == x.t) {
+                    if b.is_const(0) {
+                        y = self.convert(y, &x.t);
+                    }
+                } else if let (CType::Char, Some(c)) = (&x.t, y.constant) {
+                    y = character(c).map_or_else(|| literal(c, 1, true), |c| Text::new(c, ATOM, CType::Char));
+                } else if let Some(c) = y.constant {
+                    let signed = x.t.is_signed();
+                    if x.t.size() != size || x.t.is_pointer() {
+                        x = self.to_int(x, size, signed);
+                    }
+                    y = literal(c, size, signed);
+                } else {
+                    // Values smaller than `int` compare after sign extension.
+                    let signed = x.t.is_signed() || size >= 4;
+                    x = if size >= 4 { self.sized_int(a, size) } else { self.typed_int(a, size, signed) };
+                    y = if size >= 4 { self.sized_int(b, size) } else { self.typed_int(b, size, signed) };
+                }
+                self.binary(s, p + 1, x, y, truth).with_precedence(7)
+            }
+            Bin::ULt | Bin::ULe | Bin::SLt | Bin::SLe => {
+                let signed = matches!(op, Bin::SLt | Bin::SLe);
+                let strict = matches!(op, Bin::ULt | Bin::SLt);
+                let (x, y) = (self.typed_int(a, size, signed), self.typed_int(b, size, signed));
+                if let Some(c) = x.constant.filter(|_| y.constant.is_none()) {
+                    // Write the variable first: `5 < x` is `x > 5`.
+                    let x = if y.t == CType::Char { character(c).map_or(x, |c| Text::new(c, ATOM, CType::Char)) } else { x };
+                    return self.binary(if strict { ">" } else { ">=" }, 8, y, x, truth);
+                }
+                let y = match (&x.t, y.constant) {
+                    (CType::Char, Some(c)) => character(c).map_or(y, |c| Text::new(c, ATOM, CType::Char)),
+                    _ => y,
+                };
+                self.binary(if strict { "<" } else { "<=" }, 8, x, y, truth)
+            }
+            Bin::FAdd | Bin::FSub | Bin::FMul | Bin::FDiv => {
+                let (s, p) = match op {
+                    Bin::FAdd => ("+", 10),
+                    Bin::FSub => ("-", 10),
+                    Bin::FMul => ("*", 11),
+                    _ => ("/", 11),
+                };
+                self.binary(s, p, self.float(a, size), self.float(b, size), CType::Float(size))
+            }
+            Bin::FMin | Bin::FMax => {
+                let (x, y) = (self.float(a, size), self.float(b, size));
+                let s = if op == Bin::FMin { "<" } else { ">" };
+                let (x, y) = (x.at(UNARY), y.at(UNARY));
+                Text::new(format!("{x} {s} {y} ? {x} : {y}"), TERNARY, CType::Float(size))
+            }
+            Bin::FEq | Bin::FNe | Bin::FLt | Bin::FLe => {
+                let (s, p) = match op {
+                    Bin::FEq => ("==", 7),
+                    Bin::FNe => ("!=", 7),
+                    Bin::FLt => ("<", 8),
+                    _ => ("<=", 8),
+                };
+                let (x, y) = (self.float(a, size), self.float(b, size));
+                if p == 8 && matches!(a, Expr::Float(..)) && !matches!(b, Expr::Float(..)) {
+                    return self.binary(if op == Bin::FLt { ">" } else { ">=" }, 8, y, x, truth);
+                }
+                self.binary(s, p, x, y, truth)
+            }
+            Bin::FUnordered => {
+                self.files.header("math.h");
+                let (x, y) = (self.float(a, size), self.float(b, size));
+                if x.s == y.s {
+                    return Text::new(format!("isnan({})", x.s), POSTFIX, truth);
+                }
+                Text::new(format!("isunordered({}, {})", x.s, y.s), POSTFIX, truth)
+            }
+            Bin::LogAnd | Bin::LogOr => {
+                let (s, p) = if op == Bin::LogAnd { ("&&", 4) } else { ("||", 3) };
+                let (x, y) = (self.condition(a), self.condition(b));
+                // Compilers warn about `a || b && c`.
+                let side = |t: &Text| if p == 3 && t.precedence == 4 { format!("({})", t.s) } else { t.at(p) };
+                Text::new(format!("{} {s} {}", side(&x), side(&y)), p, truth)
+            }
+        }
+    }
+
+    fn conversion(&self, kind: Cast, from: u8, to: u8, x: &Expr) -> Text {
+        match kind {
+            Cast::Zext if is_logical(x) => {
+                let t = self.expr(x);
+                if to == 8 { t.cast(int(8, true)) } else { Text { t: int(4, true), ..t } }
+            }
+            Cast::Zext | Cast::Sext => {
+                let t = self.typed_int(x, from, kind == Cast::Sext);
+                if to == 8 { t.cast(int(8, kind == Cast::Sext)) } else { Text { t: int(to, true), ..t } }
+            }
+            Cast::Trunc => {
+                let t = self.expr(x);
+                let t = if t.t.is_pointer() { t.cast(int(8, true)) } else { t };
+                let signed = t.t.is_signed();
+                Text { t: int(to, signed), exact: false, ..t }
+            }
+            Cast::SIntToFloat => self.typed_int(x, from, true).cast(CType::Float(to)),
+            Cast::UIntToFloat => self.typed_int(x, from, false).cast(CType::Float(to)),
+            Cast::FloatToInt => self.float(x, from).cast(int(to, true)),
+            Cast::FloatRound => {
+                self.files.header("math.h");
+                let t = Text::new(format!("llrint({})", self.float(x, from).s), POSTFIX, int(8, true));
+                if to == 8 { t } else { t.cast(int(to, true)) }
+            }
+            Cast::FloatToFloat => self.float(x, from).cast(CType::Float(to)),
+            Cast::BitsToFloat => {
+                let name = self.files.helper(if to == 4 { "bgh_bits_float" } else { "bgh_bits_double" });
+                Text::new(format!("{name}({})", self.typed_int(x, from, false).s), POSTFIX, CType::Float(to))
+            }
+            Cast::FloatToBits => {
+                let name = self.files.helper(if from == 4 { "bgh_float_bits" } else { "bgh_double_bits" });
+                Text::new(format!("{name}({})", self.float(x, from).s), POSTFIX, int(to, false))
+            }
+        }
+    }
+
+    fn call(&self, c: &Call) -> Text {
+        let program = self.files.cx.program;
+        let library = |name: &str| self.files.cx.library(name).and_then(|s| s.prototype);
+        let (callee, result, fixed) = match &c.callee {
+            Callee::Import(name) => {
+                let constants: Option<Vec<u64>> = c.args.iter().map(Expr::as_const).collect();
+                if let Some(short) = constants.and_then(|a| program.pack.rename_call(name, &a)) {
+                    self.files.header("stdio.h");
+                    return Text::new(short, ATOM, CType::Named("FILE".into()).pointer());
+                }
+                if let Some(&(helper, _)) = HELPERS.iter().find(|h| h.0 == name) {
+                    self.files.helper(helper);
+                    (name.clone(), CType::Void, c.args.len())
+                } else {
+                    match library(name) {
+                        Some(p) => {
+                            self.mention_library(&p.name);
+                            (p.name, p.result, p.params.len())
+                        }
+                        None => {
+                            self.mention_library(name);
+                            (crate::model::identifier(name), int(8, true), 0)
+                        }
+                    }
+                }
+            }
+            Callee::Address(a) => match program.functions.get(a) {
+                Some(f) => {
+                    let runtime = if program.pack.is_runtime(&f.name) { library(&f.name) } else { None };
+                    match runtime {
+                        Some(p) => {
+                            self.mention_library(&p.name);
+                            (p.name, p.result, p.params.len())
+                        }
+                        None => {
+                            self.mention(f);
+                            let result = self.files.shared.results.get(a).cloned().unwrap_or(int(8, true));
+                            (f.name.clone(), result, usize::MAX)
+                        }
+                    }
+                }
+                None => (format!("((int64_t (*)())0x{a:x})"), int(8, true), 0),
+            },
+            Callee::Pointer(p) => {
+                let target = self.exact(p);
+                (format!("((int64_t (*)()){})", target.at(UNARY)), int(8, true), 0)
+            }
+        };
+        let args: Vec<String> = c
+            .args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let known = match (&c.callee, c.declared(i)) {
+                    (_, Some(t)) => Some(t.clone()),
+                    (Callee::Address(f), _) => self.files.shared.params.get(&(*f, i)).cloned(),
+                    _ => None,
+                };
+                let text = match known {
+                    Some(t) if i < fixed => self.assigned(a, &t),
+                    // Arguments after `...` keep the size of their own type.
+                    Some(CType::Float(_)) => match a {
+                        Expr::Cast(Cast::FloatToFloat, 4, 8, x) => self.float(x, 4),
+                        _ => self.float(a, 8),
+                    },
+                    Some(t @ (CType::Int(..) | CType::Char)) => {
+                        let size = t.size().max(4);
+                        let text = self.sized_int(a, self.body.func.size_of(a).max(size));
+                        match text.constant {
+                            Some(v) if size == 8 => literal(v, 8, true).cast(int(8, true)),
+                            _ => text,
+                        }
+                    }
+                    Some(t) => self.assigned(a, &t),
+                    None => {
+                        let t = self.exact(a);
+                        // Without a declaration, constants need their full size.
+                        if t.constant.is_some() && fixed == 0 { t.cast(int(8, true)) } else { t }
+                    }
+                };
+                text.at(TERNARY)
+            })
+            .collect();
+        let text = Text::new(format!("{callee}({})", args.join(", ")), POSTFIX, result.clone());
+        // A result read with another size than declared.
+        let natural = result.size();
+        if c.size < natural && natural <= 8 && !result.is_float() && !result.is_pointer() {
+            return Text { t: int(c.size, result.is_signed()), exact: false, ..text };
+        }
+        if c.size < natural && result.is_pointer() {
+            return Text { t: int(c.size, true), exact: false, ..text.cast(int(8, true)) };
+        }
+        text
+    }
+
+    fn statement(&self, s: &Stmt) -> String {
+        match s {
+            Stmt::Assign(v, e) => self.assignment(*v, e),
+            Stmt::Store { addr, size, float, value } => {
+                let float = *float || self.body.func_is_float(value);
+                let place = self.place(addr, *size, float);
+                let old = Expr::Load { addr: Box::new(addr.clone()), size: *size, float };
+                self.update(&place, &old, value).unwrap_or_else(|| {
+                    format!("{} = {};", place.s, self.assigned(value, &place.t).s)
+                })
+            }
+            Stmt::Eval(e) => format!("{};", self.expr(e).s),
+            Stmt::Asm(addr, text) => {
+                *self.asm.borrow_mut() = true;
+                format!("/* 0x{addr:x}: {} */", text.replace("*/", "* /"))
+            }
+        }
+    }
+
+    fn assignment(&self, v: VarId, e: &Expr) -> String {
+        let place = self.expr(&Expr::Var(v));
+        self.update(&place, &Expr::Var(v), e)
+            .unwrap_or_else(|| format!("{} = {};", place.s, self.assigned(e, &place.t).s))
+    }
+
+    /// `x = x + 1` as `x++`, and similar.
+    fn update(&self, place: &Text, old: &Expr, value: &Expr) -> Option<String> {
+        let Expr::Bin(op, size, a, b) = value else { return None };
+        if **a != *old || place.t.size() != *size {
+            return None;
+        }
+        let float = place.t.is_float();
+        if let CType::Pointer(element) = &place.t {
+            let unit = u64::from(element.size().max(1));
+            let count = b.as_const().filter(|c| c % unit == 0)? / unit;
+            return match (op, count) {
+                (Bin::Add, 1) => Some(format!("{}++;", place.at(POSTFIX))),
+                (Bin::Sub, 1) => Some(format!("{}--;", place.at(POSTFIX))),
+                (Bin::Add, n) => Some(format!("{} += {n};", place.s)),
+                (Bin::Sub, n) => Some(format!("{} -= {n};", place.s)),
+                _ => None,
+            };
+        }
+        let signed = place.t.is_signed();
+        let s = match op {
+            Bin::Add | Bin::Sub if b.is_const(1) => {
+                let twice = if *op == Bin::Add { "++" } else { "--" };
+                return Some(format!("{}{twice};", place.at(POSTFIX)));
+            }
+            Bin::Add | Bin::FAdd => "+=",
+            Bin::Sub | Bin::FSub => "-=",
+            Bin::Mul | Bin::FMul => "*=",
+            Bin::FDiv => "/=",
+            Bin::And => "&=",
+            Bin::Or => "|=",
+            Bin::Xor => "^=",
+            Bin::SDiv if signed => "/=",
+            Bin::SRem if signed => "%=",
+            Bin::UDiv if !signed => "/=",
+            Bin::URem if !signed => "%=",
+            Bin::Shl => "<<=",
+            Bin::Sar if signed => ">>=",
+            Bin::Shr if !signed => ">>=",
+            _ => return None,
+        };
+        let right = match op {
+            _ if float => self.float(b, *size),
+            Bin::And | Bin::Or | Bin::Xor => match self.operation(value, *op, *size, a, b) {
+                // Reuse the hexadecimal form of masks.
+                _ if b.as_const().is_some_and(|c| c > 9) => {
+                    let c = b.as_const().unwrap_or(0);
+                    Text::new(format!("0x{c:x}{}", if c > 0x7fff_ffff { "LL" } else { "" }), ATOM, int(*size, true))
+                }
+                _ => self.sized_int(b, *size),
+            },
+            Bin::Shl | Bin::Shr | Bin::Sar => {
+                let whole = self.operation(value, *op, *size, a, b).s;
+                let count = whole.split_once(if *op == Bin::Shl { " << " } else { " >> " })?.1.to_string();
+                Text::new(count, ATOM, int(4, true))
+            }
+            Bin::SDiv | Bin::SRem | Bin::UDiv | Bin::URem => self.typed_int(b, *size, signed),
+            _ => self.assigned(b, &place.t),
+        };
+        Some(format!("{} {s} {};", place.s, right.s))
+    }
+
+    fn nodes(&self, nodes: &[Node], depth: usize, out: &mut String) {
+        let pad = "    ".repeat(depth);
+        // Braces are left out around a single simple statement.
+        let block = |body: &[Node], out: &mut String| {
+            let mut inner = String::new();
+            self.nodes(body, depth + 1, &mut inner);
+            let simple = matches!(body, [Node::Stmt(s)] if !matches!(s, Stmt::Asm(..)))
+                || matches!(body, [Node::Return(_) | Node::Break | Node::Continue | Node::Goto(_)]);
+            if simple && inner.lines().count() == 1 {
+                let _ = write!(out, "\n{inner}");
+                false
+            } else {
+                let _ = write!(out, " {{\n{inner}{pad}}}");
+                true
+            }
+        };
+        for n in nodes {
+            match n {
+                Node::Stmt(s) => {
+                    let _ = writeln!(out, "{pad}{}", self.statement(s));
+                }
+                Node::If(..) => {
+                    let _ = write!(out, "{pad}");
+                    self.branch(n, depth, out);
+                }
+                Node::While(c, body) => {
+                    if body.is_empty() {
+                        let _ = writeln!(out, "{pad}while ({})\n{pad}    ;", self.condition(c).s);
+                        continue;
+                    }
+                    let _ = write!(out, "{pad}while ({})", self.condition(c).s);
+                    if block(body, out) {
+                        out.push('\n');
+                    }
+                }
+                Node::DoWhile(body, c) => {
+                    let mut inner = String::new();
+                    self.nodes(body, depth + 1, &mut inner);
+                    let _ = writeln!(out, "{pad}do {{\n{inner}{pad}}} while ({});", self.condition(c).s);
+                }
+                Node::For(init, c, step, body) => {
+                    let init = init.as_ref().map(|s| self.statement(s)).unwrap_or(";".to_string());
+                    let step = self.statement(step);
+                    let head = format!("for ({init} {}; {})", self.condition(c).s, step.trim_end_matches(';'));
+                    if body.is_empty() {
+                        let _ = writeln!(out, "{pad}{head}\n{pad}    ;");
+                        continue;
+                    }
+                    let _ = write!(out, "{pad}{head}");
+                    if block(body, out) {
+                        out.push('\n');
+                    }
+                }
+                Node::Loop(body) => {
+                    let mut inner = String::new();
+                    self.nodes(body, depth + 1, &mut inner);
+                    let _ = writeln!(out, "{pad}while (1) {{\n{inner}{pad}}}");
+                }
+                Node::Switch(e, cases) => {
+                    let subject = self.exact(e);
+                    let size = self.body.func.size_of(e);
+                    let letters = subject.t == CType::Char
+                        || cases.iter().flat_map(|c| &c.values).all(|v| (0x20..0x7f).contains(v))
+                            && cases.iter().flat_map(|c| &c.values).any(|v| (0x41..0x7b).contains(v));
+                    let subject = if subject.t.is_pointer() { subject.cast(int(8, true)) } else { subject };
+                    let _ = writeln!(out, "{pad}switch ({}) {{", subject.s);
+                    for c in cases {
+                        for v in &c.values {
+                            let text = character(*v as u64).filter(|_| letters);
+                            let text = text.unwrap_or_else(|| literal(*v as u64, size.max(4), true).s);
+                            let _ = writeln!(out, "{pad}case {text}:");
+                        }
+                        if c.default {
+                            let _ = writeln!(out, "{pad}default:");
+                        }
+                        self.nodes(&c.body, depth + 1, out);
+                    }
+                    let _ = writeln!(out, "{pad}}}");
+                }
+                Node::Break => {
+                    let _ = writeln!(out, "{pad}break;");
+                }
+                Node::Continue => {
+                    let _ = writeln!(out, "{pad}continue;");
+                }
+                Node::Return(None) => {
+                    let _ = writeln!(out, "{pad}return;");
+                }
+                Node::Return(Some(e)) => {
+                    let _ = writeln!(out, "{pad}return {};", self.assigned(e, &self.typed.result).s);
+                }
+                Node::Goto(b) => {
+                    let _ = writeln!(out, "{pad}goto {};", self.label(*b));
+                }
+                Node::Label(b) => {
+                    let _ = writeln!(out, "{}{}:;", "    ".repeat(depth.saturating_sub(1)), self.label(*b));
+                }
+            }
+        }
+    }
+
+    fn label(&self, b: BlockId) -> String {
+        format!("block_{:x}_{b}", self.body.func.blocks[b].addr)
+    }
+
+    fn branch(&self, n: &Node, depth: usize, out: &mut String) {
+        let Node::If(c, yes, no) = n else { return };
+        let pad = "    ".repeat(depth);
+        let _ = write!(out, "if ({})", self.condition(c).s);
+        let single = |b: &[Node]| {
+            matches!(b, [Node::Stmt(s)] if !matches!(s, Stmt::Asm(..)))
+                || matches!(b, [Node::Return(_) | Node::Break | Node::Continue | Node::Goto(_)])
+        };
+        let braces = !single(yes) || !(no.is_empty() || single(no) || matches!(no[..], [Node::If(..)]));
+        let mut inner = String::new();
+        self.nodes(yes, depth + 1, &mut inner);
+        if braces {
+            let _ = write!(out, " {{\n{inner}{pad}}}");
+        } else {
+            let _ = write!(out, "\n{}", inner);
+        }
+        if no.is_empty() {
+            if braces {
+                out.push('\n');
+            }
+            return;
+        }
+        let _ = write!(out, "{}else", if braces { " ".to_string() } else { pad.clone() });
+        if let [next @ Node::If(..)] = &no[..] {
+            out.push(' ');
+            self.branch(next, depth, out);
+            return;
+        }
+        let mut inner = String::new();
+        self.nodes(no, depth + 1, &mut inner);
+        if braces || !single(no) {
+            let _ = writeln!(out, " {{\n{inner}{pad}}}");
+        } else {
+            let _ = write!(out, "\n{inner}");
+        }
+    }
+}
+
+impl Text {
+    fn with_precedence(self, precedence: u8) -> Text {
+        Text { precedence, ..self }
+    }
+}
+
+enum Kind {
+    Pointer,
+    Array,
+    Scalar,
+}
+
+struct Base {
+    text: Text,
+    element: CType,
+    delta: i64,
+    kind: Kind,
+}
+
+fn is_logical(e: &Expr) -> bool {
+    super::simplify::is_boolean(e)
+}
+
+pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Output {
+    let (typed, shared) = infer_all(&bodies, cx);
+    let globals = plan_globals(cx, &shared);
+    let files = Files {
+        cx,
+        shared: &shared,
+        headers: RefCell::new(BTreeSet::from(["stdint.h"])),
+        helpers: RefCell::default(),
+        unknown: RefCell::default(),
+        missing: RefCell::default(),
+        globals,
+    };
+    let mut functions: Vec<(u64, String, Summary)> = Vec::new();
+    let mut prototypes: BTreeMap<u64, String> = BTreeMap::new();
+    for (body, t) in bodies.iter().zip(&typed) {
+        let Some((prototype, text, summary)) = super::guarded(|| write_function(&files, body, t)) else {
+            failed.insert(body.addr);
+            continue;
+        };
+        prototypes.insert(body.addr, prototype);
+        functions.push((body.addr, text, summary));
+    }
+    for addr in failed {
+        let name = cx.program.functions[&addr].name.clone();
+        let note = "This version could not decompile it; `bgh disasm` shows its machine code".to_string();
+        let text = format!("// {name}, at 0x{addr:x}\n// Incomplete: {note}\n");
+        files.missing.borrow_mut().insert(addr);
+        functions.push((addr, text, Summary { addr, name, level: "L0", notes: vec![note] }));
+    }
+    functions.sort_by_key(|f| f.0);
+
+    let base = "program";
+    let mut header = String::from("// Generated by BigGameHunter. Names without symbols are suggestions.\n#pragma once\n\n");
+    let data = write_globals(&files);
+    if cx.program.image.abi == crate::image::Abi::SysV {
+        header.push_str("#define _GNU_SOURCE\n");
+    }
+    for h in files.headers.borrow().iter() {
+        let _ = writeln!(header, "#include <{h}>");
+    }
+    let helpers = files.helpers.borrow();
+    if !helpers.is_empty() {
+        if helpers.iter().any(|h| h.contains("fill")) && !files.headers.borrow().contains("stddef.h") {
+            header.push_str("#include <stddef.h>\n");
+        }
+        header.push_str("\n// Operations without a C operator.\n");
+        for (name, text) in HELPERS {
+            if helpers.contains(name) {
+                let _ = writeln!(header, "{text}");
+            }
+        }
+    }
+    let unknown = files.unknown.borrow();
+    if !unknown.is_empty() {
+        header.push_str("\n// Library functions whose declaration is not known.\n");
+        for name in unknown.iter() {
+            let _ = writeln!(header, "int64_t {}();", crate::model::identifier(name));
+        }
+    }
+    let missing = files.missing.borrow();
+    let hidden: Vec<u64> = missing.iter().copied().filter(|a| !prototypes.contains_key(a)).collect();
+    if !hidden.is_empty() {
+        header.push_str("\n// Functions that were not decompiled.\n");
+        for a in hidden {
+            let _ = writeln!(header, "int64_t {}(); // 0x{a:x}", cx.program.functions[&a].name);
+        }
+    }
+    if !data.is_empty() {
+        header.push_str("\n// Global data\n");
+        for (declaration, _) in &data {
+            let _ = writeln!(header, "extern {declaration};");
+        }
+    }
+    header.push_str("\n// Functions\n");
+    for p in prototypes.values() {
+        let _ = writeln!(header, "{p};");
+    }
+
+    let mut source = format!("// Generated by BigGameHunter.\n#include \"{base}.h\"\n");
+    if !data.is_empty() {
+        source.push('\n');
+        for (_, definition) in &data {
+            let _ = writeln!(source, "{definition}");
+        }
+    }
+    for (_, text, _) in &functions {
+        let _ = write!(source, "\n{text}");
+    }
+    Output {
+        files: vec![
+            SourceFile { name: format!("{base}.h"), text: header },
+            SourceFile { name: format!("{base}.c"), text: source },
+        ],
+        functions: functions.into_iter().map(|f| f.2).collect(),
+    }
+}
+
+fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String, Summary) {
+    let source = &files.cx.program.functions[&body.addr];
+    let nodes = structure(&body.func);
+    let (names, object_names) = choose_names(files, body, typed, &nodes);
+    let printer = Printer {
+        files,
+        body,
+        typed,
+        names,
+        object_names,
+        unknown: RefCell::new(false),
+        asm: RefCell::new(false),
+    };
+    let params: Vec<String> = body
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            let t = files.shared.params.get(&(body.addr, i)).cloned().unwrap_or(int(8, true));
+            let name = body.param_vars[i].map_or_else(|| parameter_name(files, source, i), |v| printer.names[v].clone());
+            t.declare(&name)
+        })
+        .collect();
+    let list = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+    let list = if body.variadic { format!("{list}, ...") } else { list };
+    let prototype = typed.result.declare(&format!("{}({list})", source.name));
+
+    let mut code = String::new();
+    printer.nodes(&nodes, 1, &mut code);
+    // A final `return;` adds nothing.
+    if let Some(rest) = code.strip_suffix("    return;\n").filter(|r| r.is_empty() || r.ends_with(";\n") || r.ends_with("}\n")) {
+        code = rest.to_string();
+    }
+    let mut used: BTreeSet<VarId> = BTreeSet::new();
+    let mut objects: BTreeSet<usize> = BTreeSet::new();
+    body.func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| match e {
+            Expr::Var(v) => {
+                used.insert(*v);
+            }
+            Expr::Stack(k) => {
+                objects.extend(body.object_index(*k));
+            }
+            _ => {}
+        })
+    });
+    for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, _) = s {
+            used.insert(*v);
+        }
+    }
+    let mut declarations = String::new();
+    let mut by_type: Vec<(String, Vec<String>)> = Vec::new();
+    for v in used {
+        if body.func.vars[v].param.is_some() && body.param_vars.contains(&Some(v)) {
+            continue;
+        }
+        let t = &typed.vars[v];
+        let name = printer.names[v].clone();
+        if t.is_pointer() {
+            by_type.push((t.declare(&name), Vec::new()));
+            continue;
+        }
+        match by_type.iter_mut().find(|x| x.0 == t.name() && !x.1.is_empty()) {
+            Some(x) => x.1.push(name),
+            None => by_type.push((t.name(), vec![name])),
+        }
+    }
+    for (t, names) in by_type {
+        let _ = match names.is_empty() {
+            true => writeln!(declarations, "    {t};"),
+            false => writeln!(declarations, "    {t} {};", names.join(", ")),
+        };
+    }
+    for i in objects {
+        let o = &body.objects[i];
+        let t = &typed.objects[i];
+        let count = (o.end - o.start) / i64::from(t.size().max(1));
+        let name = &printer.object_names[i];
+        let text = if count == 1 { t.declare(name) } else { t.declare(&format!("{name}[{count}]")) };
+        let _ = writeln!(declarations, "    {text};");
+    }
+
+    let mut notes = Vec::new();
+    if source.damaged {
+        notes.push("some instructions could not be followed".to_string());
+    }
+    if *printer.asm.borrow() {
+        notes.push("some instructions are shown as comments".to_string());
+    }
+    if *printer.unknown.borrow() {
+        notes.push("some values could not be determined".to_string());
+    }
+    let gotos = code.lines().filter(|l| l.trim_start().starts_with("goto ")).count();
+    if gotos > 0 {
+        notes.push(format!("{gotos} jumps have no structured form"));
+    }
+    let level = if notes.is_empty() { "L2" } else { "L1" };
+    let mut text = format!("// 0x{:x}, found by {}\n", body.addr, source.found.describe());
+    if !notes.is_empty() {
+        let _ = writeln!(text, "// Incomplete: {}.", notes.join("; "));
+    }
+    let gap = if declarations.is_empty() || code.is_empty() { "" } else { "\n" };
+    let _ = writeln!(text, "{prototype}\n{{\n{declarations}{gap}{code}}}");
+    let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes };
+    (prototype, text, summary)
+}
+
+fn parameter_name(files: &Files, source: &Function, i: usize) -> String {
+    let role = files.cx.program.pack.role(&source.name, &files.cx.program.image);
+    match (role, i) {
+        (Some(_), 0) if source.name == "main" => "argc".to_string(),
+        (Some(_), 1) if source.name == "main" => "argv".to_string(),
+        (Some(_), 2) if source.name == "main" => "envp".to_string(),
+        _ => format!("a{}", i + 1),
+    }
+}
+
+fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (Vec<String>, Vec<String>) {
+    let source = &files.cx.program.functions[&body.addr];
+    let mut names = vec![String::new(); body.func.vars.len()];
+    let mut taken: HashSet<String> = files.globals.values().map(|g| g.name.clone()).collect();
+    for (i, v) in body.param_vars.iter().enumerate() {
+        let name = parameter_name(files, source, i);
+        taken.insert(name.clone());
+        if let Some(v) = v {
+            names[*v] = name;
+        }
+    }
+    // Loop counters get the traditional names.
+    fn counters(nodes: &[Node], out: &mut Vec<VarId>) {
+        for n in nodes {
+            match n {
+                Node::For(_, _, Stmt::Assign(v, _), body) => {
+                    if !out.contains(v) {
+                        out.push(*v);
+                    }
+                    counters(body, out);
+                }
+                Node::For(_, _, _, b) | Node::While(_, b) | Node::DoWhile(b, _) | Node::Loop(b) => counters(b, out),
+                Node::If(_, a, b) => {
+                    counters(a, out);
+                    counters(b, out);
+                }
+                Node::Switch(_, cases) => cases.iter().for_each(|c| counters(&c.body, out)),
+                _ => {}
+            }
+        }
+    }
+    let mut loops = Vec::new();
+    counters(nodes, &mut loops);
+    let mut letters = ["i", "j", "k", "l", "m", "n"].iter();
+    for v in loops {
+        if names[v].is_empty() && matches!(typed.vars[v], CType::Int(..)) {
+            if let Some(name) = letters.find(|l| !taken.contains(**l)) {
+                taken.insert(name.to_string());
+                names[v] = name.to_string();
+            }
+        }
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut fresh = |prefix: &'static str, taken: &mut HashSet<String>| loop {
+        let n = counts.entry(prefix).or_default();
+        *n += 1;
+        let name = format!("{prefix}{n}");
+        if taken.insert(name.clone()) {
+            return name;
+        }
+    };
+    // Number variables in the order they appear.
+    let mut order: Vec<VarId> = Vec::new();
+    let mut seen = vec![false; names.len()];
+    let mut see = |v: VarId| {
+        if !std::mem::replace(&mut seen[v], true) {
+            order.push(v);
+        }
+    };
+    for b in &body.func.blocks {
+        for s in &b.stmts {
+            if let Stmt::Assign(v, _) = s {
+                see(*v);
+            }
+            for e in s.exprs() {
+                e.visit(&mut |e| {
+                    if let Expr::Var(v) = e {
+                        see(*v);
+                    }
+                });
+            }
+        }
+        for e in b.term.exprs() {
+            e.visit(&mut |e| {
+                if let Expr::Var(v) = e {
+                    see(*v);
+                }
+            });
+        }
+    }
+    for v in order {
+        if names[v].is_empty() {
+            let prefix = match &typed.vars[v] {
+                CType::Pointer(t) if **t == CType::Char => "str",
+                CType::Pointer(_) => "ptr",
+                CType::Function => "func",
+                CType::Float(_) => "x",
+                CType::Char => "c",
+                _ => "v",
+            };
+            names[v] = fresh(prefix, &mut taken);
+        }
+    }
+    let object_names = body
+        .objects
+        .iter()
+        .zip(&typed.objects)
+        .map(|(o, t)| {
+            let single = o.end - o.start == i64::from(t.size());
+            fresh(if single { "local" } else if *t == CType::Char { "buffer" } else { "array" }, &mut taken)
+        })
+        .collect();
+    (names, object_names)
+}
+
+fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
+    let program = cx.program;
+    let image = &program.image;
+    let mut wanted: BTreeMap<u64, super::types::Usage> = shared
+        .globals
+        .iter()
+        .filter(|(a, usage)| {
+            let is_text = usage.sizes.is_empty() && !program.objects.contains_key(a) && string_at(image, **a).is_some();
+            let external = program.objects.get(a).filter(|_| **a & IMPORTED != 0);
+            let variable = external.is_some_and(|o| program.pack.library_object(&o.0).is_some());
+            variable || image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
+        })
+        .map(|(a, u)| (*a, u.clone()))
+        .collect();
+    let mut out: BTreeMap<u64, Global> = BTreeMap::new();
+    let mut names: HashSet<String> = program.functions.values().map(|f| f.name.clone()).collect();
+    // Data can hold the address of other data, which is then needed as well.
+    while let Some((addr, usage)) = wanted.pop_first() {
+        if out.contains_key(&addr) {
+            continue;
+        }
+        let named = program.objects.get(&addr);
+        let section_end = image.section_at(addr).map_or(addr + 8, |s| s.addr + s.size);
+        let mut size = named.map(|n| n.1).unwrap_or(0);
+        if size == 0 {
+            let next = [
+                wanted.keys().next().copied(),
+                out.range(addr + 1..).next().map(|x| *x.0),
+                program.objects.range(addr + 1..).next().map(|x| *x.0),
+                Some(section_end),
+            ];
+            let end = next.into_iter().flatten().filter(|&n| n > addr).min().unwrap_or(addr + 8);
+            let single = u64::from(usage.sizes.iter().map(|s| s.0).max().unwrap_or(8));
+            size = if usage.indexed { end - addr } else { single.min(end - addr) };
+        }
+        let mut element = match (&usage.sizes[..], &usage.element) {
+            (_, Some(t)) if t.size() > 0 && usage.sizes.iter().all(|s| s.0 == t.size() && s.1 == t.is_float()) => t.clone(),
+            ([(s, float)], _) => super::types::element(*s, *float),
+            // The same memory moved as raw bits and used as a number.
+            ([(s, _), (z, _)], _) if s == z => super::types::element(*s, true),
+            ([], _) if size == 8 || size == 4 => int(size as u8, true),
+            ([], _) => CType::Char,
+            _ => int(1, false),
+        };
+        if element == int(1, true) {
+            element = CType::Char;
+        }
+        // A table of addresses.
+        if element.size() == 8 && !element.is_float() && size % 8 == 0 {
+            let values: Vec<u64> = (0..(size / 8).min(4096)).filter_map(|i| image.read_uint(addr + i * 8, 8)).collect();
+            let points = |v: &u64| *v != 0 && image.section_at(*v).is_some() && *v >= 0x1000;
+            if values.iter().any(points) && values.iter().all(|v| *v == 0 || points(v)) {
+                let text = values.iter().filter(|v| **v != 0).all(|v| string_at(image, *v).is_some());
+                element = if text { CType::Char.pointer() } else { CType::Void.pointer() };
+                for v in values.iter().filter(|v| **v != 0 && !text) {
+                    let known = program.functions.contains_key(v) || out.contains_key(v) || string_at(image, *v).is_some();
+                    let inside = program.object_containing(*v).unwrap_or(*v);
+                    if !known && image.section_at(*v).is_some_and(|s| !s.exec) && !out.contains_key(&inside) {
+                        wanted.entry(inside).or_default().indexed = true;
+                    }
+                }
+            }
+        }
+        if size % u64::from(element.size().max(1)) != 0 {
+            element = int(1, false);
+        }
+        let library = named.and_then(|n| program.pack.library_object(&n.0)).map(|l| l.1);
+        let mut name = named.map_or_else(|| format!("g_{addr:x}"), |n| n.0.clone());
+        if !names.insert(name.clone()) {
+            name = format!("{name}_{addr:x}");
+            names.insert(name.clone());
+        }
+        let mut count = (size / u64::from(element.size().max(1))).max(1);
+        let is_library = library.is_some();
+        if let Some(t) = library {
+            (element, count) = (t, 1);
+        }
+        out.insert(addr, Global { name, element, count, scalar: count == 1, library: is_library });
+    }
+    out
+}
+
+/// Declaration and definition of each global.
+fn write_globals(files: &Files) -> Vec<(String, String)> {
+    let program = files.cx.program;
+    let image = &program.image;
+    let mut out = Vec::new();
+    for (&addr, g) in &files.globals {
+        if g.library {
+            if let Some((h, _)) = program.pack.library_object(&g.name) {
+                files.header(h);
+            }
+            continue;
+        }
+        let declaration =
+            if g.scalar { g.element.declare(&g.name) } else { g.element.declare(&format!("{}[{}]", g.name, g.count)) };
+        let size = u64::from(g.element.size());
+        let values: Vec<u64> = (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect();
+        let last = values.iter().rposition(|v| *v != 0);
+        let one = |v: u64| -> String {
+            match &g.element {
+                CType::Float(4) => files.float(f64::from(f32::from_bits(v as u32)), 4),
+                CType::Float(_) => files.float(f64::from_bits(v), 8),
+                CType::Int(s, signed) => literal(v, *s, *signed).s,
+                CType::Char => character(v).unwrap_or_else(|| literal(v, 1, true).s),
+                _ if v == 0 => "0".to_string(),
+                _ => pointer_value(files, v, &g.element),
+            }
+        };
+        let value = match last {
+            None => String::new(),
+            Some(_) if g.scalar => format!(" = {}", one(values[0])),
+            Some(last) if g.element == CType::Char => {
+                let text: Vec<u8> = values[..=last].iter().map(|v| *v as u8).collect();
+                let fits = (last as u64) + 1 < g.count;
+                match String::from_utf8(text) {
+                    Ok(t) if fits && t.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r')) => {
+                        format!(" = {}", quote(&t))
+                    }
+                    _ => format!(" = {{{}}}", list(&values[..=last], &one)),
+                }
+            }
+            Some(last) => format!(" = {{{}}}", list(&values[..=last], &one)),
+        };
+        out.push((declaration.clone(), format!("{declaration}{value}; // 0x{addr:x}")));
+    }
+    out
+}
+
+fn list(values: &[u64], one: &dyn Fn(u64) -> String) -> String {
+    let items: Vec<String> = values.iter().map(|v| one(*v)).collect();
+    if items.len() <= 16 {
+        return items.join(", ");
+    }
+    let lines: Vec<String> = items.chunks(16).map(|c| format!("    {},", c.join(", "))).collect();
+    format!("\n{}\n", lines.join("\n"))
+}
+
+fn pointer_value(files: &Files, v: u64, element: &CType) -> String {
+    let program = files.cx.program;
+    if let Some(f) = program.functions.get(&v) {
+        match &f.forwards {
+            None => {
+                files.missing.borrow_mut().insert(v);
+            }
+            Some(name) => match program.pack.header(name) {
+                Some(h) => files.header(h),
+                None => {
+                    files.unknown.borrow_mut().insert(name.clone());
+                }
+            },
+        }
+        return format!("(void *){}", f.name);
+    }
+    let own = files.global_at(v);
+    if own.is_none() || *element == CType::Char.pointer() {
+        if let Some(text) = string_at(&program.image, v) {
+            return quote(&text);
+        }
+    }
+    match own {
+        Some((start, g)) => {
+            let amp = if g.scalar { "&" } else { "" };
+            if start == v {
+                format!("(void *){amp}{}", g.name)
+            } else {
+                format!("(char *){amp}{} + {}", g.name, v - start)
+            }
+        }
+        None => format!("(void *)0x{v:x}"),
+    }
+}

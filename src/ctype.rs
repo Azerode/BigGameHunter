@@ -1,0 +1,148 @@
+//! C types as they appear in the output.
+
+use crate::image::Abi;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CType {
+    Void,
+    /// Size in bytes and whether it is signed.
+    Int(u8, bool),
+    Char,
+    Float(u8),
+    Pointer(Box<CType>),
+    /// A type known only by name, such as `FILE`.
+    Named(String),
+    /// Pointer to a function.
+    Function,
+}
+
+impl CType {
+    pub fn pointer(self) -> CType {
+        CType::Pointer(Box::new(self))
+    }
+
+    pub fn size(&self) -> u8 {
+        match self {
+            CType::Void => 0,
+            CType::Int(s, _) | CType::Float(s) => *s,
+            CType::Char => 1,
+            CType::Pointer(_) | CType::Function => 8,
+            // The content of a type known only by name is not known.
+            CType::Named(_) => 0,
+        }
+    }
+
+    pub fn is_pointer(&self) -> bool {
+        matches!(self, CType::Pointer(_) | CType::Function)
+    }
+
+    pub fn is_float(&self) -> bool {
+        matches!(self, CType::Float(_))
+    }
+
+    pub fn is_signed(&self) -> bool {
+        matches!(self, CType::Int(_, true) | CType::Char)
+    }
+
+    /// Writes a declaration of `name`, or the bare type when `name` is empty.
+    pub fn declare(&self, name: &str) -> String {
+        let (base, mut stars) = self.split();
+        if matches!(self, CType::Function) {
+            return format!("void (*{name})()");
+        }
+        if !name.is_empty() || !stars.is_empty() {
+            stars.insert(0, ' ');
+        }
+        format!("{base}{stars}{name}")
+    }
+
+    fn split(&self) -> (String, String) {
+        let simple = |s: &str| (s.to_string(), String::new());
+        match self {
+            CType::Void => simple("void"),
+            CType::Char => simple("char"),
+            CType::Int(4, true) => simple("int"),
+            CType::Int(4, false) => simple("unsigned int"),
+            CType::Int(s, true) => (format!("int{}_t", u32::from(*s) * 8), String::new()),
+            CType::Int(s, false) => (format!("uint{}_t", u32::from(*s) * 8), String::new()),
+            CType::Float(4) => simple("float"),
+            CType::Float(_) => simple("double"),
+            CType::Named(n) => simple(n),
+            CType::Function => simple("void *"),
+            CType::Pointer(inner) => {
+                let (base, stars) = inner.split();
+                (base, stars + "*")
+            }
+        }
+    }
+
+    pub fn name(&self) -> String {
+        self.declare("")
+    }
+}
+
+/// A function declaration known in advance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prototype {
+    pub name: String,
+    pub result: CType,
+    pub params: Vec<CType>,
+    pub variadic: bool,
+}
+
+/// Parses a simple C declaration such as `int puts(const char *)`.
+pub fn parse_prototype(text: &str, abi: Abi) -> Option<Prototype> {
+    let open = text.find('(')?;
+    let close = text.rfind(')')?;
+    let head = text[..open].trim();
+    let split = head.rfind(|c: char| !(c.is_alphanumeric() || c == '_')).map(|i| i + 1)?;
+    let mut params = Vec::new();
+    let mut variadic = false;
+    let list = text[open + 1..close].trim();
+    if list != "void" && !list.is_empty() {
+        for part in list.split(',') {
+            match part.trim() {
+                "..." => variadic = true,
+                p => params.push(parse_type(p, abi)?),
+            }
+        }
+    }
+    Some(Prototype { name: head[split..].to_string(), result: parse_type(&head[..split], abi)?, params, variadic })
+}
+
+fn parse_type(text: &str, abi: Abi) -> Option<CType> {
+    let stars = text.matches('*').count();
+    let long = if abi == Abi::Win64 { 4 } else { 8 };
+    let base = text.replace('*', " ").replace("const ", " ");
+    let words: Vec<&str> = base.split_whitespace().collect();
+    let mut t = match words.join(" ").as_str() {
+        "void" => CType::Void,
+        "char" => CType::Char,
+        "unsigned char" => CType::Int(1, false),
+        "short" => CType::Int(2, true),
+        "unsigned short" => CType::Int(2, false),
+        "int" => CType::Int(4, true),
+        "unsigned" | "unsigned int" => CType::Int(4, false),
+        "long" => CType::Int(long, true),
+        "unsigned long" => CType::Int(long, false),
+        "long long" | "ssize_t" | "ptrdiff_t" | "time_t" | "clock_t" if words[0] != "clock_t" || long == 8 => {
+            CType::Int(8, true)
+        }
+        "clock_t" => CType::Int(4, true),
+        "size_t" | "unsigned long long" => CType::Int(8, false),
+        "float" => CType::Float(4),
+        "double" => CType::Float(8),
+        "off_t" => CType::Int(8, true),
+        "pid_t" | "BOOL" => CType::Int(4, true),
+        "mode_t" | "uid_t" | "gid_t" | "socklen_t" | "DWORD" => CType::Int(4, false),
+        "wchar_t" if abi == Abi::Win64 => CType::Int(2, false),
+        "wchar_t" => CType::Int(4, true),
+        "HANDLE" => CType::Void.pointer(),
+        "callback" => CType::Function,
+        other => CType::Named(other.to_string()),
+    };
+    for _ in 0..stars {
+        t = t.pointer();
+    }
+    Some(t)
+}

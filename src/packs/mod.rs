@@ -1,0 +1,84 @@
+//! Language packs: everything that depends on the language a program was
+//! written in. The core only uses the `LanguagePack` trait.
+
+mod c;
+
+use crate::ctype::{CType, Prototype};
+use crate::image::Image;
+use crate::model::Program;
+
+/// Version of the `LanguagePack` contract.
+pub const CONTRACT: &str = "1.0";
+
+pub struct Manifest {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub contract: &'static str,
+    pub architectures: &'static [&'static str],
+    pub systems: &'static [&'static str],
+}
+
+pub struct Detection {
+    /// Confidence from 0 to 100.
+    pub score: u8,
+    pub evidence: Vec<String>,
+}
+
+pub trait LanguagePack: Sync {
+    fn manifest(&self) -> Manifest;
+
+    /// Estimates whether the program uses this language.
+    fn detect(&self, image: &Image) -> Detection;
+
+    /// Declaration of a standard library function.
+    fn prototype(&self, name: &str, image: &Image) -> Option<Prototype>;
+
+    /// Fixed declaration of a function the program itself must define, such as
+    /// the one that starts it.
+    fn role(&self, name: &str, image: &Image) -> Option<Prototype>;
+
+    /// Shorter way to write a library call with constant arguments.
+    fn rename_call(&self, name: &str, args: &[u64]) -> Option<&'static str>;
+
+    /// Plain version of a library function with extra checks: its name, and the
+    /// positions of the arguments to leave out.
+    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])>;
+
+    /// Argument that gives the size of the memory another argument points to.
+    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize>;
+
+    /// Header that declares a standard library function.
+    fn header(&self, name: &str) -> Option<&'static str>;
+
+    /// Header and type of a variable defined by the standard library.
+    fn library_object(&self, name: &str) -> Option<(&'static str, CType)>;
+
+    /// Functions added by the compiler or the runtime, hidden by default.
+    fn is_runtime(&self, name: &str) -> bool;
+
+    /// Calls added by the compiler that change nothing the source can see.
+    fn is_invisible(&self, name: &str) -> bool;
+
+    fn never_returns(&self, name: &str) -> bool;
+
+    /// Finds functions by following the language's start-up code.
+    fn find_functions(&self, program: &Program) -> Vec<(u64, String)>;
+}
+
+static PACKS: &[&dyn LanguagePack] = &[&c::CPack];
+
+pub fn all() -> &'static [&'static dyn LanguagePack] {
+    PACKS
+}
+
+/// The pack with the best detection score.
+pub fn select(image: &Image) -> (&'static dyn LanguagePack, Detection) {
+    let mut best: Option<(&'static dyn LanguagePack, Detection)> = None;
+    for &pack in PACKS {
+        let found = pack.detect(image);
+        if best.as_ref().is_none_or(|(_, d)| found.score > d.score) {
+            best = Some((pack, found));
+        }
+    }
+    best.expect("at least one pack is compiled in")
+}

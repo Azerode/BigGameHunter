@@ -1,0 +1,480 @@
+//! Rebuilds `if`, loops and `switch` from jumps.
+//!
+//! Every block is written exactly once, at the place its dominator gives it.
+//! A jump that no structured statement can express becomes a `goto`, so the
+//! result always has the behaviour of the original.
+
+use super::graph::Dominators;
+use super::ir::*;
+use super::simplify::not;
+use std::collections::HashSet;
+
+#[derive(Debug, Clone)]
+pub enum Node {
+    Stmt(Stmt),
+    If(Expr, Vec<Node>, Vec<Node>),
+    While(Expr, Vec<Node>),
+    DoWhile(Vec<Node>, Expr),
+    For(Option<Stmt>, Expr, Stmt, Vec<Node>),
+    Loop(Vec<Node>),
+    Switch(Expr, Vec<Case>),
+    Break,
+    Continue,
+    Return(Option<Expr>),
+    Goto(BlockId),
+    Label(BlockId),
+}
+
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub values: Vec<i64>,
+    pub default: bool,
+    pub body: Vec<Node>,
+}
+
+/// Where `break` and `continue` lead at the current place.
+#[derive(Clone, Copy)]
+struct Place {
+    on_break: Option<BlockId>,
+    on_continue: Option<BlockId>,
+}
+
+struct Builder<'a> {
+    func: &'a Func,
+    dom: Dominators,
+    /// Number of predecessors, without the jumps back to a loop start.
+    forward: Vec<usize>,
+    /// Blocks of the loop that starts at each block.
+    loops: Vec<Option<HashSet<BlockId>>>,
+    latches: Vec<Vec<BlockId>>,
+    emitted: Vec<bool>,
+    /// Blocks written after a loop, or as part of its header.
+    deferred: HashSet<BlockId>,
+    labels: HashSet<BlockId>,
+}
+
+pub fn structure(func: &Func) -> Vec<Node> {
+    let dom = Dominators::new(func);
+    let count = func.blocks.len();
+    let preds = func.predecessors();
+    let mut forward = vec![0; count];
+    let mut latches = vec![Vec::new(); count];
+    for b in 0..count {
+        for &p in &preds[b] {
+            if dom.dominates(b, p) {
+                latches[b].push(p);
+            } else {
+                forward[b] += 1;
+            }
+        }
+    }
+    let loops = (0..count)
+        .map(|h| {
+            if latches[h].is_empty() {
+                return None;
+            }
+            let mut body = HashSet::from([h]);
+            let mut queue = latches[h].clone();
+            while let Some(b) = queue.pop() {
+                if body.insert(b) {
+                    queue.extend(&preds[b]);
+                }
+            }
+            Some(body)
+        })
+        .collect();
+    let mut builder = Builder {
+        func,
+        dom,
+        forward,
+        loops,
+        latches,
+        emitted: vec![false; count],
+        deferred: HashSet::new(),
+        labels: HashSet::new(),
+    };
+    let place = Place { on_break: None, on_continue: None };
+    let mut nodes = builder.tree(0, None, place);
+    // Every block has a place, but a jump target must never be lost.
+    while let Some(b) = (0..count).find(|&b| !builder.emitted[b] && builder.labels.contains(&b)) {
+        nodes.push(Node::Label(b));
+        nodes.extend(builder.tree(b, None, place));
+    }
+    let labels = builder.labels;
+    tidy(&mut nodes, &labels);
+    nodes
+}
+
+impl Builder<'_> {
+    fn is_plain_return(&self, b: BlockId) -> Option<Node> {
+        let block = &self.func.blocks[b];
+        match &block.term {
+            Term::Return(values) if block.stmts.is_empty() && values.iter().all(|v| v.nodes() <= 2) => {
+                Some(Node::Return(values.first().cloned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn jump(&mut self, t: BlockId, next: Option<BlockId>, place: Place) -> Vec<Node> {
+        if next == Some(t) {
+            return Vec::new();
+        }
+        if place.on_break == Some(t) {
+            return vec![Node::Break];
+        }
+        if place.on_continue == Some(t) {
+            return vec![Node::Continue];
+        }
+        if self.forward[t] == 1 && !self.emitted[t] && !self.deferred.contains(&t) {
+            return self.tree(t, next, place);
+        }
+        if let Some(node) = self.is_plain_return(t) {
+            return vec![node];
+        }
+        self.labels.insert(t);
+        vec![Node::Goto(t)]
+    }
+
+    fn tree(&mut self, b: BlockId, next: Option<BlockId>, place: Place) -> Vec<Node> {
+        self.emitted[b] = true;
+        if self.loops[b].is_some() {
+            self.loop_from(b, next, place)
+        } else {
+            self.with_merges(b, next, place)
+        }
+    }
+
+    /// Writes a block, then the blocks where its branches meet again.
+    fn with_merges(&mut self, b: BlockId, next: Option<BlockId>, place: Place) -> Vec<Node> {
+        let mut merges: Vec<BlockId> = self.dom.children[b]
+            .iter()
+            .copied()
+            .filter(|&c| self.forward[c] != 1 && !self.deferred.contains(&c))
+            .collect();
+        merges.sort_by_key(|&c| self.dom.position[c]);
+        let mut out = Vec::new();
+        for s in &self.func.blocks[b].stmts {
+            out.push(Node::Stmt(s.clone()));
+        }
+        if let Term::Switch(e, cases, default) = &self.func.blocks[b].term {
+            let targets: HashSet<BlockId> = cases.iter().map(|c| c.1).collect();
+            let mut after: Vec<BlockId> =
+                merges.iter().copied().filter(|m| !targets.contains(m) && m != default).collect();
+            if merges.contains(default) && !targets.contains(default) {
+                // The default case is what follows the switch, unless other
+                // code follows it.
+                let reaches = after.first().is_some_and(|&a| self.dom.position[a] > self.dom.position[*default]);
+                if !reaches {
+                    after.insert(0, *default);
+                }
+            }
+            let follow = after.first().copied().or(next);
+            out.push(self.switch(b, e, cases, *default, follow, place));
+            self.append_merges(&mut out, &after, next, place);
+            return out;
+        }
+        let first = merges.first().copied().or(next);
+        match &self.func.blocks[b].term {
+            Term::Jump(t) => out.extend(self.jump(*t, first, place)),
+            Term::Branch(c, yes, no) => {
+                let a = self.jump(*yes, first, place);
+                let b = self.jump(*no, first, place);
+                out.extend(make_if(c.clone(), a, b));
+            }
+            Term::Return(values) => out.push(Node::Return(values.first().cloned())),
+            Term::Switch(..) | Term::Stop => {}
+        }
+        self.append_merges(&mut out, &merges, next, place);
+        out
+    }
+
+    fn append_merges(&mut self, out: &mut Vec<Node>, merges: &[BlockId], next: Option<BlockId>, place: Place) {
+        for (i, &m) in merges.iter().enumerate() {
+            let following = merges.get(i + 1).copied().or(next);
+            out.push(Node::Label(m));
+            out.extend(self.tree(m, following, place));
+        }
+    }
+
+    fn switch(
+        &mut self,
+        b: BlockId,
+        e: &Expr,
+        cases: &[(i64, BlockId)],
+        default: BlockId,
+        follow: Option<BlockId>,
+        place: Place,
+    ) -> Node {
+        let place = Place { on_break: follow, ..place };
+        let mut targets: Vec<BlockId> = Vec::new();
+        for t in cases.iter().map(|c| c.1).chain([default]) {
+            if !targets.contains(&t) && follow != Some(t) {
+                targets.push(t);
+            }
+        }
+        targets.sort_by_key(|&t| self.dom.position[t]);
+        // Keep the numeric order when no case runs into the next one.
+        let falls = targets.iter().any(|&t| self.forward[t] > 1);
+        if !falls {
+            let first = |t: &BlockId| cases.iter().find(|c| c.1 == *t).map_or(i64::MAX, |c| c.0);
+            targets.sort_by_key(first);
+        }
+        let mut out = Vec::new();
+        for (i, &t) in targets.iter().enumerate() {
+            let next = targets.get(i + 1).copied().or(follow);
+            let own = self.dom.idom[t] == b && !self.emitted[t] && !self.deferred.contains(&t);
+            let mut body = Vec::new();
+            if own {
+                if self.forward[t] > 1 {
+                    body.push(Node::Label(t));
+                }
+                body.extend(self.tree(t, next, place));
+            } else {
+                body.extend(self.jump(t, None, place));
+            }
+            let values = cases.iter().filter(|c| c.1 == t).map(|c| c.0).collect();
+            out.push(Case { values, default: t == default, body });
+        }
+        if let Some(last) = out.last_mut() {
+            if !ends(&last.body) {
+                last.body.push(Node::Break);
+            }
+        }
+        Node::Switch(e.clone(), out)
+    }
+
+    /// The block where execution continues after the loop.
+    fn loop_exit(&self, h: BlockId, body: &HashSet<BlockId>) -> Option<BlockId> {
+        let outside = |b: BlockId| self.func.blocks[b].term.targets().into_iter().find(|t| !body.contains(t));
+        if matches!(self.func.blocks[h].term, Term::Branch(..)) {
+            if let Some(t) = outside(h) {
+                return Some(t);
+            }
+        }
+        if let [latch] = self.latches[h][..] {
+            if let Some(t) = outside(latch) {
+                return Some(t);
+            }
+        }
+        let mut exits: Vec<BlockId> = body.iter().filter_map(|&b| outside(b)).collect();
+        exits.sort_by_key(|&t| self.dom.position[t]);
+        exits.retain(|&t| self.is_plain_return(t).is_none());
+        let count = |t: BlockId| exits.iter().filter(|&&x| x == t).count();
+        exits.iter().copied().max_by_key(|&t| (count(t), self.dom.position[t]))
+    }
+
+    fn loop_from(&mut self, h: BlockId, next: Option<BlockId>, place: Place) -> Vec<Node> {
+        let body = self.loops[h].clone().unwrap_or_default();
+        let exit = self.loop_exit(h, &body);
+        // The loop writes its exit block only if nothing outside leads to it.
+        let own_exit = exit.filter(|&e| !self.emitted[e] && body.contains(&self.dom.idom[e]) && !self.deferred.contains(&e));
+        self.deferred.extend(own_exit);
+
+        let func = self.func;
+        let header_exits = matches!(func.blocks[h].term, Term::Branch(..))
+            && exit.is_some_and(|e| func.blocks[h].term.targets().contains(&e));
+        let mut tail = None;
+        if let [latch] = self.latches[h][..] {
+            if latch != h && !self.deferred.contains(&latch) {
+                let block = &func.blocks[latch];
+                match &block.term {
+                    // `for`: the last block only advances the loop variable.
+                    Term::Jump(_) if header_exits && func.blocks[h].stmts.is_empty() => {
+                        if let (Term::Branch(c, ..), [step @ Stmt::Assign(v, e)]) =
+                            (&func.blocks[h].term, &block.stmts[..])
+                        {
+                            if c.any(&mut |e| *e == Expr::Var(*v)) && !e.has_call() {
+                                tail = Some((latch, Some(step.clone()), None));
+                            }
+                        }
+                    }
+                    // `do ... while`: the last block only holds the condition.
+                    Term::Branch(c, yes, _) if !header_exits && block.stmts.is_empty() => {
+                        let targets = block.term.targets();
+                        if targets.contains(&h) && exit.is_some_and(|e| targets.contains(&e)) {
+                            let c = if *yes == h { c.clone() } else { not(c) };
+                            tail = Some((latch, None, Some(c)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some((latch, ..)) = tail {
+            self.deferred.insert(latch);
+            self.emitted[latch] = true;
+        }
+        let end = tail.as_ref().map_or(h, |t| t.0);
+        let inside = Place { on_break: exit, on_continue: Some(end) };
+        let mut nodes = self.with_merges(h, Some(end), inside);
+        if tail.is_some() {
+            // An inner loop can also lead to the end of this one.
+            nodes.push(Node::Label(end));
+        }
+        // A jump to the start of the loop from an unusual place needs a label.
+        let mut out = vec![Node::Label(h)];
+        let leaves_at = |n: Option<&Node>| match n {
+            Some(Node::If(c, a, b)) if b.is_empty() && matches!(a[..], [Node::Break]) => Some(not(c)),
+            _ => None,
+        };
+        let node = match tail {
+            Some((_, _, Some(c))) => Node::DoWhile(nodes, c),
+            Some((_, Some(step), _)) => match leaves_at(nodes.first()) {
+                Some(c) => {
+                    nodes.remove(0);
+                    Node::For(None, c, step, nodes)
+                }
+                None => {
+                    // Should not happen; keep the meaning anyway.
+                    Node::For(None, Expr::int(1, 1), step, nodes)
+                }
+            },
+            _ => {
+                if let Some(c) = leaves_at(nodes.first()) {
+                    nodes.remove(0);
+                    Node::While(c, nodes)
+                } else if let Some(c) = leaves_at(nodes.last()).filter(|_| !has_continue(&nodes)) {
+                    nodes.pop();
+                    Node::DoWhile(nodes, c)
+                } else {
+                    Node::Loop(nodes)
+                }
+            }
+        };
+        out.push(node);
+        match (own_exit, exit) {
+            (Some(e), _) => {
+                self.deferred.remove(&e);
+                if !self.emitted[e] {
+                    out.push(Node::Label(e));
+                    out.extend(self.tree(e, next, place));
+                }
+            }
+            (None, Some(e)) => out.extend(self.jump(e, next, place)),
+            _ => {}
+        }
+        out
+    }
+}
+
+/// True when execution never reaches the end of these statements.
+fn ends(nodes: &[Node]) -> bool {
+    match nodes.last() {
+        Some(Node::Break | Node::Continue | Node::Return(_) | Node::Goto(_)) => true,
+        Some(Node::If(_, a, b)) => ends(a) && ends(b),
+        _ => false,
+    }
+}
+
+fn make_if(c: Expr, mut a: Vec<Node>, mut b: Vec<Node>) -> Vec<Node> {
+    if a.is_empty() && b.is_empty() {
+        return if c.has_call() { vec![Node::Stmt(Stmt::Eval(c))] } else { Vec::new() };
+    }
+    if a.is_empty() {
+        return vec![Node::If(not(&c), b, a)];
+    }
+    if b.is_empty() {
+        return vec![Node::If(c, a, b)];
+    }
+    // Leave early instead of nesting the rest in an `else`.
+    let (first, second) = (ends(&a), ends(&b));
+    if first && (!second || size(&a) <= size(&b)) {
+        let mut out = vec![Node::If(c, a, Vec::new())];
+        out.append(&mut b);
+        return out;
+    }
+    if second {
+        let mut out = vec![Node::If(not(&c), b, Vec::new())];
+        out.append(&mut a);
+        return out;
+    }
+    vec![Node::If(c, a, b)]
+}
+
+fn size(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Node::If(_, a, b) => 1 + size(a) + size(b),
+            Node::While(_, a) | Node::DoWhile(a, _) | Node::For(_, _, _, a) | Node::Loop(a) => 1 + size(a),
+            Node::Switch(_, cases) => 1 + cases.iter().map(|c| size(&c.body)).sum::<usize>(),
+            _ => 1,
+        })
+        .sum()
+}
+
+/// Looks for a `continue` that belongs to the loop around these statements.
+fn has_continue(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Continue => true,
+        Node::If(_, a, b) => has_continue(a) || has_continue(b),
+        Node::Switch(_, cases) => cases.iter().any(|c| has_continue(&c.body)),
+        _ => false,
+    })
+}
+
+/// Finds the assignment that starts a loop variable, when it can move to the
+/// loop without changing anything.
+fn initializer(before: &[Node], v: VarId) -> Option<usize> {
+    let mut later: Vec<&Stmt> = Vec::new();
+    for (i, n) in before.iter().enumerate().rev().take(6) {
+        let Node::Stmt(s @ Stmt::Assign(x, e)) = n else { return None };
+        if *x == v {
+            let safe = !e.has_call() && e.nodes() < 12 && (later.is_empty() || !e.reads_memory());
+            let kept = later.iter().all(|s| {
+                let changes = matches!(s, Stmt::Assign(y, _) if e.any(&mut |e| *e == Expr::Var(*y)));
+                !changes && !s.exprs().into_iter().any(|e| e.any(&mut |e| *e == Expr::Var(v)))
+            });
+            return (safe && kept).then_some(i);
+        }
+        later.push(s);
+    }
+    None
+}
+
+fn tidy(nodes: &mut Vec<Node>, labels: &HashSet<BlockId>) {
+    nodes.retain(|n| !matches!(n, Node::Label(b) if !labels.contains(b)));
+    // A block that starts a loop and joins two paths is announced twice.
+    nodes.dedup_by(|b, a| matches!((a, b), (Node::Label(x), Node::Label(y)) if x == y));
+    for n in nodes.iter_mut() {
+        match n {
+            Node::If(_, a, b) => {
+                tidy(a, labels);
+                tidy(b, labels);
+            }
+            Node::While(_, a) | Node::DoWhile(a, _) | Node::For(_, _, _, a) | Node::Loop(a) => tidy(a, labels),
+            Node::Switch(_, cases) => cases.iter_mut().for_each(|c| tidy(&mut c.body, labels)),
+            _ => {}
+        }
+    }
+    let mut i = 0;
+    while i < nodes.len() {
+        // `while` with a loop variable is a `for`.
+        if let Node::While(c, body) = &mut nodes[i] {
+            let step = match body.last() {
+                Some(Node::Stmt(s @ Stmt::Assign(v, e))) => {
+                    let uses = |e: &Expr| e.any(&mut |e| *e == Expr::Var(*v));
+                    (uses(c) && uses(e) && !e.has_call() && body.len() > 1 && !has_continue(body)).then(|| s.clone())
+                }
+                _ => None,
+            };
+            if let Some(step) = step {
+                body.pop();
+                let (c, body) = (c.clone(), std::mem::take(body));
+                nodes[i] = Node::For(None, c, step, body);
+            }
+        }
+        if let Node::For(None, _, Stmt::Assign(v, _), _) = &nodes[i] {
+            if let Some(at) = initializer(&nodes[..i], *v) {
+                if let Node::Stmt(first) = nodes.remove(at) {
+                    i -= 1;
+                    if let Node::For(init, ..) = &mut nodes[i] {
+                        *init = Some(first);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+}

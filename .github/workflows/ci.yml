@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # This repository uses SHA-256 object names; the checkout creates SHA-1 ones by default.
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the compilers used by the tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang gcc-mingw-w64-x86-64 wine64 musl-tools
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo test --no-fail-fast
+      - run: cargo build --release --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bgh-linux-x64
+          path: target/x86_64-unknown-linux-musl/release/bgh
+
+  windows:
+    runs-on: windows-2022
+    env:
+      # The executable needs no Visual C++ runtime.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --no-fail-fast
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bgh-windows-x64
+          path: target/release/bgh.exe

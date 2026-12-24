@@ -1,0 +1,219 @@
+//! Loading of executable files into one common representation.
+//!
+//! Input files are untrusted: every read is bounds-checked and every count
+//! taken from a file is limited by the size of the file itself.
+
+mod elf;
+mod pe;
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadError(pub String);
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+pub(crate) fn err<T>(message: impl Into<String>) -> Result<T, LoadError> {
+    Err(LoadError(message.into()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Pe,
+    Elf,
+}
+
+impl Format {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Format::Pe => "Windows PE",
+            Format::Elf => "Linux ELF",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arch {
+    X86,
+    X64,
+    Arm64,
+    Other(u16),
+}
+
+impl Arch {
+    pub fn describe(self) -> String {
+        match self {
+            Arch::X86 => "x86".into(),
+            Arch::X64 => "x64".into(),
+            Arch::Arm64 => "ARM64".into(),
+            Arch::Other(id) => format!("unknown (machine 0x{id:x})"),
+        }
+    }
+}
+
+/// How functions receive their parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Abi {
+    SysV,
+    Win64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Section {
+    pub name: String,
+    pub addr: u64,
+    /// Size in memory. Bytes past `data` are zero.
+    pub size: u64,
+    pub data: Vec<u8>,
+    pub write: bool,
+    pub exec: bool,
+}
+
+impl Section {
+    pub fn contains(&self, addr: u64) -> bool {
+        addr >= self.addr && addr - self.addr < self.size
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolKind {
+    Function,
+    Object,
+}
+
+#[derive(Debug, Clone)]
+pub struct Symbol {
+    pub name: String,
+    pub addr: u64,
+    pub size: u64,
+    pub kind: SymbolKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct Import {
+    pub name: String,
+    pub library: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Image {
+    pub format: Format,
+    pub arch: Arch,
+    pub abi: Abi,
+    pub library: bool,
+    pub entry: Option<u64>,
+    pub base: u64,
+    pub sections: Vec<Section>,
+    pub symbols: Vec<Symbol>,
+    /// Address of the pointer the loader fills in, and what it points to.
+    pub imports: BTreeMap<u64, Import>,
+    pub exports: Vec<Symbol>,
+    pub libraries: Vec<String>,
+    /// Function ranges (start, end) listed in the unwind tables.
+    pub unwind: Vec<(u64, u64)>,
+    /// The file contains .NET metadata.
+    pub dotnet: bool,
+}
+
+impl Image {
+    pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
+        if bytes.starts_with(b"\x7fELF") {
+            elf::load(bytes)
+        } else if bytes.starts_with(b"MZ") {
+            pe::load(bytes)
+        } else {
+            err("not a Windows PE or Linux ELF file")
+        }
+    }
+
+    pub fn section_at(&self, addr: u64) -> Option<&Section> {
+        self.sections.iter().find(|s| s.contains(addr))
+    }
+
+    pub fn is_code(&self, addr: u64) -> bool {
+        self.section_at(addr).is_some_and(|s| s.exec)
+    }
+
+    /// Bytes stored in the file from `addr` to the end of its section.
+    pub fn bytes_at(&self, addr: u64) -> &[u8] {
+        match self.section_at(addr) {
+            Some(s) => s.data.get((addr - s.addr) as usize..).unwrap_or(&[]),
+            None => &[],
+        }
+    }
+
+    /// Reads a little-endian integer of up to 8 bytes, zero past the file data.
+    pub fn read_uint(&self, addr: u64, size: u64) -> Option<u64> {
+        let section = self.section_at(addr)?;
+        let offset = addr - section.addr;
+        if size > 8 || offset.checked_add(size)? > section.size {
+            return None;
+        }
+        let mut value = 0u64;
+        for i in 0..size {
+            let byte = section.data.get((offset + i) as usize).copied().unwrap_or(0);
+            value |= u64::from(byte) << (8 * i);
+        }
+        Some(value)
+    }
+
+    /// Returns the text at `addr` when it looks like a C string in constant data.
+    pub fn c_string(&self, addr: u64) -> Option<String> {
+        let section = self.section_at(addr)?;
+        if section.write || section.exec {
+            return None;
+        }
+        let bytes = self.bytes_at(addr);
+        let end = bytes.iter().take(4096).position(|&b| b == 0)?;
+        let text = std::str::from_utf8(&bytes[..end]).ok()?;
+        let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\r' | '\t' | '\x1b' | '\x07' | '\x08');
+        text.chars().all(printable).then(|| text.to_string())
+    }
+}
+
+/// Bounds-checked little-endian access to file bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct Reader<'a>(pub &'a [u8]);
+
+impl<'a> Reader<'a> {
+    pub fn bytes(&self, offset: u64, len: u64) -> Result<&'a [u8], LoadError> {
+        let start = usize::try_from(offset).ok();
+        let end = offset.checked_add(len).and_then(|e| usize::try_from(e).ok());
+        match (start, end) {
+            (Some(s), Some(e)) if e <= self.0.len() => Ok(&self.0[s..e]),
+            _ => err(format!("the file is truncated or damaged near offset 0x{offset:x}")),
+        }
+    }
+
+    pub fn uint(&self, offset: u64, size: u64) -> Result<u64, LoadError> {
+        let bytes = self.bytes(offset, size)?;
+        Ok(bytes.iter().rev().fold(0, |v, &b| (v << 8) | u64::from(b)))
+    }
+
+    pub fn u16(&self, offset: u64) -> Result<u16, LoadError> {
+        Ok(self.uint(offset, 2)? as u16)
+    }
+
+    pub fn u32(&self, offset: u64) -> Result<u32, LoadError> {
+        Ok(self.uint(offset, 4)? as u32)
+    }
+
+    pub fn u64(&self, offset: u64) -> Result<u64, LoadError> {
+        self.uint(offset, 8)
+    }
+
+    /// Reads a zero-terminated name, limited to 1024 bytes.
+    pub fn name(&self, offset: u64) -> String {
+        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(self.0.len());
+        let bytes = &self.0[start..];
+        let end = bytes.iter().take(1024).position(|&b| b == 0).unwrap_or(0);
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
+    }
+}

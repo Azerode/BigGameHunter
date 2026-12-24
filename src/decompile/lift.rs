@@ -1,0 +1,658 @@
+//! Translates instructions into the intermediate representation.
+//!
+//! At this stage variables 0 to `LOCATIONS` are the registers themselves.
+//! Later steps give each assignment its own variable.
+
+use super::ir::*;
+use crate::x64::*;
+
+pub struct Lifter<'a> {
+    pub func: &'a mut Func,
+    pub stmts: Vec<Stmt>,
+    at: u64,
+}
+
+fn reg(num: u8) -> Expr {
+    Expr::Var(num as usize)
+}
+
+/// How a block ends, before block numbers are known.
+pub enum Flow {
+    Next,
+    Jump(Option<u64>, Option<Expr>),
+    Branch(Expr, u64),
+    Call(Option<u64>, Option<Expr>),
+    Return,
+    Stop,
+}
+
+impl<'a> Lifter<'a> {
+    pub fn new(func: &'a mut Func) -> Self {
+        Lifter { func, stmts: Vec::new(), at: 0 }
+    }
+
+    fn temp(&mut self, value: Expr) -> Expr {
+        if matches!(value, Expr::Const(..) | Expr::Addr(_)) {
+            return value;
+        }
+        let size = self.func.size_of(&value);
+        let v = self.func.new_var(size, Origin::Temp);
+        self.stmts.push(Stmt::Assign(v, value));
+        Expr::Var(v)
+    }
+
+    fn set(&mut self, location: usize, value: Expr) {
+        self.stmts.push(Stmt::Assign(location, value));
+    }
+
+    fn address(&self, m: &Mem) -> Expr {
+        if m.rip {
+            return Expr::Addr(m.disp as u64);
+        }
+        let mut parts = Vec::new();
+        if let Some(b) = m.base {
+            parts.push(reg(b));
+        }
+        if let Some(i) = m.index {
+            let scaled = Expr::bin(Bin::Mul, 8, reg(i), Expr::int(u64::from(m.scale), 8));
+            parts.push(if m.scale == 1 { reg(i) } else { scaled });
+        }
+        if m.disp != 0 || parts.is_empty() {
+            parts.push(Expr::Const(m.disp as u64, 8));
+        }
+        parts.into_iter().reduce(|a, b| Expr::bin(Bin::Add, 8, a, b)).unwrap_or(Expr::Const(0, 8))
+    }
+
+    fn read_reg(&self, r: &Reg) -> Expr {
+        match r.class {
+            RegClass::Gp => Expr::cast(Cast::Trunc, 8, r.size, reg(r.num)),
+            RegClass::GpHigh => {
+                let shifted = Expr::bin(Bin::Shr, 8, reg(r.num), Expr::int(8, 8));
+                Expr::cast(Cast::Trunc, 8, 1, shifted)
+            }
+            _ => Expr::Unknown(r.size, 0),
+        }
+    }
+
+    fn read(&mut self, o: &Operand, size: u8) -> Expr {
+        match o {
+            Operand::Reg(r) => self.read_reg(r),
+            Operand::Mem(m) if m.segment.is_some() => {
+                let guard = m.disp == 0x28 && m.base.is_none() && m.index.is_none();
+                Expr::Unknown(m.size, if guard { STACK_GUARD } else { 0 })
+            }
+            Operand::Mem(m) => Expr::load(self.address(m), m.size),
+            Operand::Imm(v) => Expr::int(*v as u64, size),
+            Operand::Target(t) => Expr::Addr(*t),
+        }
+    }
+
+    fn write_reg(&mut self, r: &Reg, value: Expr) {
+        let n = r.num as usize;
+        let merged = |keep: u64, value: Expr| {
+            Expr::bin(Bin::Or, 8, Expr::bin(Bin::And, 8, reg(r.num), Expr::Const(keep, 8)), value)
+        };
+        let value = match (r.class, r.size) {
+            (RegClass::Gp, 8) => value,
+            // Writing 32 bits clears the upper half.
+            (RegClass::Gp, 4) => Expr::cast(Cast::Zext, 4, 8, value),
+            (RegClass::Gp, s) => merged(!mask(s), Expr::cast(Cast::Zext, s, 8, value)),
+            (RegClass::GpHigh, _) => {
+                let wide = Expr::cast(Cast::Zext, 1, 8, value);
+                merged(!0xff00, Expr::bin(Bin::Shl, 8, wide, Expr::int(8, 8)))
+            }
+            _ => return,
+        };
+        self.set(n, value);
+    }
+
+    fn write(&mut self, o: &Operand, value: Expr) {
+        match o {
+            Operand::Reg(r) => self.write_reg(r, value),
+            Operand::Mem(m) => {
+                let addr = self.address(m);
+                self.stmts.push(Stmt::Store { addr, size: m.size, float: false, value });
+            }
+            _ => {}
+        }
+    }
+
+    fn flags(&mut self, op: FlagOp, size: u8, a: Expr, b: Expr, result: Expr) {
+        let e = Expr::Flags { op, size, a: Box::new(a), b: Box::new(b), result: Box::new(result) };
+        self.set(FLAGS, e);
+    }
+
+    fn cond(&self, code: u8) -> Expr {
+        Expr::Cond(code, Box::new(Expr::Var(FLAGS)))
+    }
+
+    fn untranslated(&mut self, i: &Insn) {
+        self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
+        // Assume the destination register changed.
+        if let Some(Operand::Reg(r)) = i.operands.first() {
+            let n = r.num as usize;
+            match r.class {
+                RegClass::Gp => self.set(n, Expr::Unknown(8, 0)),
+                RegClass::GpHigh => self.set(n, Expr::Unknown(8, 0)),
+                RegClass::Vector => {
+                    self.set(VECTOR + n, Expr::Unknown(8, 0));
+                    self.set(VECTOR_HIGH + n, Expr::Unknown(8, 0));
+                }
+                _ => {}
+            }
+        }
+        if matches!(i.name, "cpuid" | "rdtsc" | "syscall" | "xlat" | "cmpxchg" | "cmpxchg8b" | "lods") {
+            for r in [RAX, RCX, RDX, RBX] {
+                if i.name == "cpuid" || r == RAX || (r == RDX && i.name == "rdtsc") {
+                    self.set(r as usize, Expr::Unknown(8, 0));
+                }
+            }
+        }
+        self.set(FLAGS, Expr::Unknown(1, 0));
+    }
+
+    pub fn insn(&mut self, i: &Insn) -> Flow {
+        self.at = i.addr;
+        let size = i.size;
+        let op = |n: usize| i.operands.get(n).copied().unwrap_or(Operand::Imm(0));
+        match i.name {
+            "nop" | "endbr64" | "pause" | "prefetch" | "fwait" | "cld" | "lfence" | "mfence" | "sfence" => {}
+            "mov" | "movabs" => {
+                if [op(0), op(1)].iter().any(|o| matches!(o, Operand::Reg(r) if !matches!(r.class, RegClass::Gp | RegClass::GpHigh)))
+                {
+                    self.untranslated(i);
+                    return Flow::Next;
+                }
+                let v = self.read(&op(1), size);
+                self.write(&op(0), v);
+            }
+            "lea" => {
+                if let Operand::Mem(m) = op(1) {
+                    let a = Expr::cast(Cast::Trunc, 8, size, self.address(&m));
+                    self.write(&op(0), a);
+                }
+            }
+            "movzx" | "movsx" | "movsxd" => {
+                let from = match op(1) {
+                    Operand::Reg(r) => r.size,
+                    Operand::Mem(m) => m.size,
+                    _ => size,
+                };
+                let v = self.read(&op(1), from);
+                let kind = if i.name == "movzx" { Cast::Zext } else { Cast::Sext };
+                self.write(&op(0), Expr::cast(kind, from, size, v));
+            }
+            "cdqe" | "cwde" | "cbw" => {
+                let v = Expr::cast(Cast::Trunc, 8, size / 2, reg(RAX));
+                self.write_reg(&Reg { class: RegClass::Gp, num: RAX, size }, Expr::cast(Cast::Sext, size / 2, size, v));
+            }
+            "cqo" | "cdq" | "cwd" => {
+                let v = Expr::cast(Cast::Trunc, 8, size, reg(RAX));
+                let sign = Expr::bin(Bin::Sar, size, v, Expr::int(u64::from(size) * 8 - 1, size));
+                self.write_reg(&Reg { class: RegClass::Gp, num: RDX, size }, sign);
+            }
+            "xchg" => {
+                let a = self.read(&op(0), size);
+                let b = self.read(&op(1), size);
+                let (a, b) = (self.temp(a), self.temp(b));
+                self.write(&op(0), b);
+                self.write(&op(1), a);
+            }
+            "push" => {
+                let v = self.read(&op(0), 8);
+                let v = self.temp(v);
+                self.set(RSP as usize, Expr::bin(Bin::Sub, 8, reg(RSP), Expr::int(8, 8)));
+                self.stmts.push(Stmt::Store { addr: reg(RSP), size: 8, float: false, value: v });
+            }
+            "pop" => {
+                let v = self.temp(Expr::load(reg(RSP), 8));
+                self.set(RSP as usize, Expr::bin(Bin::Add, 8, reg(RSP), Expr::int(8, 8)));
+                self.write(&op(0), v);
+            }
+            "leave" => {
+                self.set(RSP as usize, reg(RBP));
+                self.set(RBP as usize, Expr::load(reg(RSP), 8));
+                self.set(RSP as usize, Expr::bin(Bin::Add, 8, reg(RSP), Expr::int(8, 8)));
+            }
+            "add" | "sub" | "and" | "or" | "xor" | "adc" | "sbb" | "cmp" | "test" => self.arithmetic(i),
+            "inc" | "dec" | "neg" | "not" => {
+                let a = self.read(&op(0), size);
+                let a = self.temp(a);
+                let one = Expr::int(1, size);
+                let (value, kind, x, y) = match i.name {
+                    "inc" => (Expr::bin(Bin::Add, size, a.clone(), one.clone()), FlagOp::Add, a, one),
+                    "dec" => (Expr::bin(Bin::Sub, size, a.clone(), one.clone()), FlagOp::Sub, a, one),
+                    "neg" => (Expr::un(Un::Neg, size, a.clone()), FlagOp::Sub, Expr::int(0, size), a),
+                    _ => {
+                        self.write(&op(0), Expr::un(Un::Not, size, a));
+                        return Flow::Next;
+                    }
+                };
+                let r = self.temp(value);
+                self.write(&op(0), r.clone());
+                self.flags(kind, size, x, y, r);
+            }
+            "imul" | "mul" if i.operands.len() == 1 => {
+                let a = Expr::cast(Cast::Trunc, 8, size, reg(RAX));
+                let b = self.read(&op(0), size);
+                let (a, b) = (self.temp(a), self.temp(b));
+                if size == 1 {
+                    self.untranslated(i);
+                    self.set(RAX as usize, Expr::Unknown(8, 0));
+                    return Flow::Next;
+                }
+                let high = if i.name == "mul" { Bin::UMulHigh } else { Bin::SMulHigh };
+                let gp = |num| Reg { class: RegClass::Gp, num, size };
+                self.write_reg(&gp(RAX), Expr::bin(Bin::Mul, size, a.clone(), b.clone()));
+                self.write_reg(&gp(RDX), Expr::bin(high, size, a, b));
+                self.set(FLAGS, Expr::Unknown(1, 0));
+            }
+            "imul" => {
+                let (x, y) = if i.operands.len() == 3 { (op(1), op(2)) } else { (op(0), op(1)) };
+                let a = self.read(&x, size);
+                let b = self.read(&y, size);
+                self.write(&op(0), Expr::bin(Bin::Mul, size, a, b));
+                self.set(FLAGS, Expr::Unknown(1, 0));
+            }
+            "div" | "idiv" => {
+                if size == 1 {
+                    self.untranslated(i);
+                    self.set(RAX as usize, Expr::Unknown(8, 0));
+                    return Flow::Next;
+                }
+                // Compilers always extend the dividend first, so rdx only repeats the sign.
+                let a = self.temp(Expr::cast(Cast::Trunc, 8, size, reg(RAX)));
+                let b = self.read(&op(0), size);
+                let b = self.temp(b);
+                let signed = i.name == "idiv";
+                let (div, rem) = if signed { (Bin::SDiv, Bin::SRem) } else { (Bin::UDiv, Bin::URem) };
+                let gp = |num| Reg { class: RegClass::Gp, num, size };
+                self.write_reg(&gp(RAX), Expr::bin(div, size, a.clone(), b.clone()));
+                self.write_reg(&gp(RDX), Expr::bin(rem, size, a, b));
+                self.set(FLAGS, Expr::Unknown(1, 0));
+            }
+            "shl" | "shr" | "sar" | "rol" | "ror" => {
+                let a = self.read(&op(0), size);
+                let count = self.read(&op(1), 1);
+                // The processor only uses the low bits of the count.
+                let count = match count {
+                    Expr::Const(c, _) => Expr::int(c & if size == 8 { 63 } else { 31 }, size),
+                    e => {
+                        let wide = Expr::cast(Cast::Zext, 1, size, e);
+                        Expr::bin(Bin::And, size, wide, Expr::int(if size == 8 { 63 } else { 31 }, size))
+                    }
+                };
+                let kind = match i.name {
+                    "shl" => Bin::Shl,
+                    "shr" => Bin::Shr,
+                    "sar" => Bin::Sar,
+                    "rol" => Bin::Rol,
+                    _ => Bin::Ror,
+                };
+                let r = self.temp(Expr::bin(kind, size, a, count));
+                self.write(&op(0), r.clone());
+                self.flags(FlagOp::Result, size, r.clone(), Expr::int(0, size), r);
+            }
+            "shld" | "shrd" => {
+                let bits = u64::from(size) * 8;
+                let count = match op(2) {
+                    Operand::Imm(c) if c > 0 && (c as u64) < bits => c as u64,
+                    _ => {
+                        self.untranslated(i);
+                        return Flow::Next;
+                    }
+                };
+                let a = self.read(&op(0), size);
+                let b = self.read(&op(1), size);
+                let (first, second) = if i.name == "shld" { (Bin::Shl, Bin::Shr) } else { (Bin::Shr, Bin::Shl) };
+                let x = Expr::bin(first, size, a, Expr::int(count, size));
+                let y = Expr::bin(second, size, b, Expr::int(bits - count, size));
+                self.write(&op(0), Expr::bin(Bin::Or, size, x, y));
+                self.set(FLAGS, Expr::Unknown(1, 0));
+            }
+            "bt" if !matches!((op(0), op(1)), (Operand::Mem(_), Operand::Reg(_))) => {
+                let a = self.read(&op(0), size);
+                let b = self.read(&op(1), size);
+                let b = Expr::bin(Bin::And, size, b, Expr::int(u64::from(size) * 8 - 1, size));
+                let bit = Expr::bin(Bin::And, size, Expr::bin(Bin::Shr, size, a, b), Expr::int(1, size));
+                let bit = self.temp(bit);
+                self.flags(FlagOp::Bit, size, bit.clone(), Expr::int(0, size), bit);
+            }
+            "set" => {
+                let c = self.cond(i.cond.unwrap_or(0));
+                self.write(&op(0), c);
+            }
+            "cmov" => {
+                let c = self.cond(i.cond.unwrap_or(0));
+                let yes = self.read(&op(1), size);
+                let yes = self.temp(yes);
+                let no = self.read(&op(0), size);
+                self.write(&op(0), Expr::Select(Box::new(c), Box::new(yes), Box::new(no), size));
+            }
+            "bswap" | "popcnt" | "tzcnt" | "bsf" | "bsr" => {
+                let source = if i.name == "bswap" { op(0) } else { op(1) };
+                let a = self.read(&source, size);
+                let kind = match i.name {
+                    "bswap" => Un::Bswap,
+                    "popcnt" => Un::Popcount,
+                    "bsr" => Un::HighestBit,
+                    _ => Un::TrailingZeros,
+                };
+                let a = self.temp(a);
+                self.write(&op(0), Expr::un(kind, size, a.clone()));
+                self.flags(FlagOp::Logic, size, a.clone(), a.clone(), a);
+            }
+            "xadd" if matches!(op(1), Operand::Reg(_)) => {
+                let old = self.read(&op(0), size);
+                let add = self.read(&op(1), size);
+                let (old, add) = (self.temp(old), self.temp(add));
+                let sum = self.temp(Expr::bin(Bin::Add, size, old.clone(), add.clone()));
+                self.write(&op(0), sum.clone());
+                self.write(&op(1), old.clone());
+                self.flags(FlagOp::Add, size, old, add, sum);
+            }
+            "stos" | "movs" => self.string(i),
+            "j" => {
+                let c = self.cond(i.cond.unwrap_or(0));
+                return Flow::Branch(c, i.target().unwrap_or(0));
+            }
+            "jmp" => {
+                if let Some(t) = i.target() {
+                    return Flow::Jump(Some(t), None);
+                }
+                let e = self.read(&op(0), 8);
+                let e = self.temp(e);
+                return Flow::Jump(None, Some(e));
+            }
+            "call" => {
+                if let Some(t) = i.target() {
+                    return Flow::Call(Some(t), None);
+                }
+                let e = self.read(&op(0), 8);
+                let e = self.temp(e);
+                return Flow::Call(None, Some(e));
+            }
+            "ret" => return Flow::Return,
+            "hlt" | "ud2" | "int3" => {
+                self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
+                return Flow::Stop;
+            }
+            _ => {
+                if !self.vector(i) {
+                    self.untranslated(i);
+                }
+            }
+        }
+        Flow::Next
+    }
+
+    fn arithmetic(&mut self, i: &Insn) {
+        let size = i.size;
+        let (x, y) = (i.operands[0], i.operands[1]);
+        // `xor eax, eax` and `sub eax, eax` are the usual ways to write zero.
+        if x == y && matches!(i.name, "xor" | "sub") && matches!(x, Operand::Reg(_)) {
+            let zero = Expr::int(0, size);
+            self.write(&x, zero.clone());
+            return self.flags(FlagOp::Logic, size, zero.clone(), zero.clone(), zero);
+        }
+        let a = self.read(&x, size);
+        let b = self.read(&y, size);
+        let (a, b) = (self.temp(a), self.temp(b));
+        let bin = |op| Expr::bin(op, size, a.clone(), b.clone());
+        match i.name {
+            "cmp" => {
+                let difference = bin(Bin::Sub);
+                self.flags(FlagOp::Sub, size, a.clone(), b.clone(), difference);
+            }
+            "test" => {
+                let r = bin(Bin::And);
+                self.flags(FlagOp::Logic, size, r.clone(), Expr::int(0, size), r);
+            }
+            "adc" | "sbb" => {
+                let carry = Expr::cast(Cast::Zext, 1, size, self.cond(2));
+                let op = if i.name == "adc" { Bin::Add } else { Bin::Sub };
+                let r = Expr::bin(op, size, bin(op), carry);
+                let r = self.temp(r);
+                self.write(&x, r.clone());
+                self.flags(FlagOp::Result, size, r.clone(), Expr::int(0, size), r);
+            }
+            name => {
+                let (op, flag) = match name {
+                    "add" => (Bin::Add, FlagOp::Add),
+                    "sub" => (Bin::Sub, FlagOp::Sub),
+                    "and" => (Bin::And, FlagOp::Logic),
+                    "or" => (Bin::Or, FlagOp::Logic),
+                    _ => (Bin::Xor, FlagOp::Logic),
+                };
+                let r = bin(op);
+                let r = self.temp(r);
+                self.write(&x, r.clone());
+                self.flags(flag, size, a, b, r);
+            }
+        }
+    }
+
+    /// `rep stos` and `rep movs` become `memset` and `memcpy`.
+    fn string(&mut self, i: &Insn) {
+        let size = u64::from(i.size);
+        let repeated = i.repeat == Repeat::Rep;
+        let bytes = if repeated {
+            let count = self.temp(reg(RCX));
+            self.temp(Expr::bin(Bin::Mul, 8, count, Expr::int(size, 8)))
+        } else {
+            Expr::int(size, 8)
+        };
+        let to = self.temp(reg(RDI));
+        if i.name == "movs" {
+            let from = self.temp(reg(RSI));
+            if repeated {
+                self.intrinsic("memcpy", vec![to.clone(), from.clone(), bytes.clone()]);
+            } else {
+                let value = Expr::load(from.clone(), i.size);
+                self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value });
+            }
+            self.set(RSI as usize, Expr::bin(Bin::Add, 8, from, bytes.clone()));
+        } else {
+            let value = Expr::cast(Cast::Trunc, 8, i.size, reg(RAX));
+            if repeated {
+                let name = ["memset", "bgh_fill16", "bgh_fill32", "bgh_fill64"][size.trailing_zeros() as usize & 3];
+                let value = self.temp(value);
+                let value = if size == 1 { Expr::cast(Cast::Zext, 1, 4, value) } else { value };
+                self.intrinsic(name, vec![to.clone(), value, bytes.clone()]);
+            } else {
+                self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value });
+            }
+        }
+        self.set(RDI as usize, Expr::bin(Bin::Add, 8, to, bytes));
+        if repeated {
+            self.set(RCX as usize, Expr::int(0, 8));
+        }
+    }
+
+    fn intrinsic(&mut self, name: &str, args: Vec<Expr>) {
+        let guessed_from = args.len();
+        let callee = Callee::Import(name.to_string());
+        let call = Call { site: self.at, callee, args, types: Vec::new(), guessed_from, size: 8, float: false };
+        self.stmts.push(Stmt::Eval(Expr::Call(Box::new(call))));
+    }
+
+    fn vector_bits(&mut self, o: &Operand, size: u8) -> Expr {
+        match o {
+            Operand::Reg(r) if r.class == RegClass::Vector => {
+                Expr::cast(Cast::Trunc, 8, size, Expr::Var(VECTOR + r.num as usize))
+            }
+            Operand::Mem(m) => self.read(&Operand::Mem(Mem { size, ..*m }), size),
+            _ => self.read(o, size),
+        }
+    }
+
+    fn float(&mut self, o: &Operand, size: u8) -> Expr {
+        let bits = self.vector_bits(o, size);
+        Expr::cast(Cast::BitsToFloat, size, size, bits)
+    }
+
+    fn write_float(&mut self, o: &Operand, size: u8, value: Expr) {
+        if let Operand::Reg(r) = o {
+            let bits = Expr::cast(Cast::FloatToBits, size, size, value);
+            self.set(VECTOR + r.num as usize, Expr::cast(Cast::Zext, size, 8, bits));
+        }
+    }
+
+    /// The two 64-bit halves of a 128-bit operand.
+    fn halves(&mut self, o: &Operand) -> Option<(Expr, Expr)> {
+        match o {
+            Operand::Reg(r) if r.class == RegClass::Vector => {
+                let n = r.num as usize;
+                Some((Expr::Var(VECTOR + n), Expr::Var(VECTOR_HIGH + n)))
+            }
+            Operand::Mem(m) if m.segment.is_none() => {
+                let a = self.address(m);
+                let high = Expr::bin(Bin::Add, 8, a.clone(), Expr::int(8, 8));
+                Some((Expr::load(a, 8), Expr::load(high, 8)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns false when the instruction is not supported.
+    fn vector(&mut self, i: &Insn) -> bool {
+        let (Some(&x), Some(&y)) = (i.operands.first(), i.operands.get(1)) else { return false };
+        let xmm = |o: &Operand| match o {
+            Operand::Reg(r) if r.class == RegClass::Vector => Some(r.num as usize),
+            _ => None,
+        };
+        let has_mmx = |o: &Operand| matches!(o, Operand::Reg(r) if r.class == RegClass::Mmx);
+        if has_mmx(&x) || has_mmx(&y) {
+            return false;
+        }
+        let single = i.name.ends_with("ss");
+        let fsize = if single { 4 } else { 8 };
+        match i.name {
+            "movss" | "movsd" | "movq" | "movd" => {
+                let size = match i.name {
+                    "movss" | "movd" => 4,
+                    _ => 8,
+                };
+                let bits = self.vector_bits(&y, size);
+                match xmm(&x) {
+                    Some(n) => {
+                        self.set(VECTOR + n, Expr::cast(Cast::Zext, size, 8, bits));
+                        // Loads and `movq` clear the rest, register moves keep it.
+                        if matches!(y, Operand::Mem(_)) || matches!(i.name, "movq" | "movd") {
+                            self.set(VECTOR_HIGH + n, Expr::int(0, 8));
+                        }
+                    }
+                    None => {
+                        let target = match x {
+                            Operand::Mem(m) => Operand::Mem(Mem { size, ..m }),
+                            other => other,
+                        };
+                        self.write(&target, bits);
+                    }
+                }
+            }
+            "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu" | "movntps" | "movntdq" => {
+                let Some((low, high)) = self.halves(&y) else { return false };
+                match x {
+                    Operand::Mem(m) => {
+                        let a = self.address(&m);
+                        let (low, high) = (self.temp(low), self.temp(high));
+                        let second = Expr::bin(Bin::Add, 8, a.clone(), Expr::int(8, 8));
+                        self.stmts.push(Stmt::Store { addr: a, size: 8, float: false, value: low });
+                        self.stmts.push(Stmt::Store { addr: second, size: 8, float: false, value: high });
+                    }
+                    _ => {
+                        let Some(n) = xmm(&x) else { return false };
+                        let high = self.temp(high);
+                        self.set(VECTOR + n, low);
+                        self.set(VECTOR_HIGH + n, high);
+                    }
+                }
+            }
+            "movhps" | "movhpd" => match (xmm(&x), xmm(&y)) {
+                (Some(n), None) => {
+                    let v = self.vector_bits(&y, 8);
+                    self.set(VECTOR_HIGH + n, v);
+                }
+                (None, Some(n)) => self.write(&x, Expr::Var(VECTOR_HIGH + n)),
+                _ => return false,
+            },
+            "movlhps" | "punpcklqdq" | "unpcklpd" => {
+                let Some(n) = xmm(&x) else { return false };
+                let v = self.vector_bits(&y, 8);
+                self.set(VECTOR_HIGH + n, v);
+            }
+            "pxor" | "xorps" | "xorpd" | "por" | "orps" | "orpd" | "pand" | "andps" | "andpd" => {
+                let Some(n) = xmm(&x) else { return false };
+                if x == y {
+                    if i.name.contains("xor") {
+                        self.set(VECTOR + n, Expr::int(0, 8));
+                        self.set(VECTOR_HIGH + n, Expr::int(0, 8));
+                    }
+                    return true;
+                }
+                let op = if i.name.contains("xor") {
+                    Bin::Xor
+                } else if i.name.contains("or") {
+                    Bin::Or
+                } else {
+                    Bin::And
+                };
+                let Some((low, high)) = self.halves(&y) else { return false };
+                let high = self.temp(high);
+                self.set(VECTOR + n, Expr::bin(op, 8, Expr::Var(VECTOR + n), low));
+                self.set(VECTOR_HIGH + n, Expr::bin(op, 8, Expr::Var(VECTOR_HIGH + n), high));
+            }
+            "addss" | "addsd" | "subss" | "subsd" | "mulss" | "mulsd" | "divss" | "divsd" | "minss" | "minsd"
+            | "maxss" | "maxsd" => {
+                let op = match &i.name[..3] {
+                    "add" => Bin::FAdd,
+                    "sub" => Bin::FSub,
+                    "mul" => Bin::FMul,
+                    "div" => Bin::FDiv,
+                    "min" => Bin::FMin,
+                    _ => Bin::FMax,
+                };
+                let a = self.float(&x, fsize);
+                let b = self.float(&y, fsize);
+                self.write_float(&x, fsize, Expr::bin(op, fsize, a, b));
+            }
+            "sqrtss" | "sqrtsd" => {
+                let a = self.float(&y, fsize);
+                self.write_float(&x, fsize, Expr::un(Un::FSqrt, fsize, a));
+            }
+            "cvtss2sd" | "cvtsd2ss" => {
+                let (from, to) = if i.name == "cvtss2sd" { (4, 8) } else { (8, 4) };
+                let a = self.float(&y, from);
+                self.write_float(&x, to, Expr::cast(Cast::FloatToFloat, from, to, a));
+            }
+            "cvtsi2ss" | "cvtsi2sd" => {
+                let to = if i.name == "cvtsi2ss" { 4 } else { 8 };
+                let a = self.read(&y, i.size);
+                self.write_float(&x, to, Expr::cast(Cast::SIntToFloat, i.size, to, a));
+            }
+            "cvttss2si" | "cvttsd2si" | "cvtss2si" | "cvtsd2si" => {
+                let from = if i.name.contains("ss2") { 4 } else { 8 };
+                let kind = if i.name.starts_with("cvtt") { Cast::FloatToInt } else { Cast::FloatRound };
+                let a = self.float(&y, from);
+                self.write(&x, Expr::cast(kind, from, i.size, a));
+            }
+            "ucomiss" | "ucomisd" | "comiss" | "comisd" => {
+                let a = self.float(&x, fsize);
+                let b = self.float(&y, fsize);
+                let (a, b) = (self.temp(a), self.temp(b));
+                self.flags(FlagOp::Float, fsize, a, b, Expr::int(0, 1));
+            }
+            // At -O0 this pair widens the float in the low lane.
+            "unpcklps" if x == y => {}
+            "cvtps2pd" => {
+                let Some(n) = xmm(&x) else { return false };
+                let a = self.float(&y, 4);
+                self.write_float(&x, 8, Expr::cast(Cast::FloatToFloat, 4, 8, a));
+                self.set(VECTOR_HIGH + n, Expr::Unknown(8, 0));
+            }
+            _ => return false,
+        }
+        true
+    }
+}

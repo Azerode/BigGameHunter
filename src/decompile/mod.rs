@@ -1,0 +1,657 @@
+//! From machine code to structured C.
+//!
+//! Each function goes through these steps:
+//! 1. `build`: instructions become expressions, and the stack frame is resolved.
+//! 2. `ssa`: each value gets its own variable.
+//! 3. `optimize`: expressions are combined, and unused values removed.
+//! 4. `structure`: jumps become `if`, loops and `switch`.
+//! 5. `types` and `emit`: variables get types and names, and C is written.
+
+mod build;
+mod emit;
+mod graph;
+pub mod ir;
+mod lift;
+mod optimize;
+mod signature;
+mod simplify;
+mod ssa;
+mod structure;
+pub mod switch;
+mod types;
+
+pub use emit::{Output, SourceFile};
+
+use crate::ctype::CType;
+use crate::model::{Function, Program};
+use build::StackObject;
+use ir::*;
+use signature::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+pub struct Context<'a> {
+    pub program: &'a Program,
+    signatures: HashMap<u64, Signature>,
+}
+
+impl Context<'_> {
+    fn library(&self, name: &str) -> Option<Signature> {
+        let p = self.program.pack.prototype(name, &self.program.image)?;
+        Some(Signature::from_prototype(p, self.program.image.abi))
+    }
+
+    /// Bytes a called function accesses through one of its pointer arguments.
+    fn argument_extent(&self, call: &Call, index: usize) -> Option<u64> {
+        if let Callee::Import(name) = &call.callee {
+            let size = self.program.pack.size_argument(name, index).and_then(|i| call.args.get(i));
+            if let Some(size) = size.and_then(Expr::as_const).filter(|s| *s > 0 && *s < 1 << 24) {
+                return Some(size);
+            }
+        }
+        match (&call.callee, call.declared(index)) {
+            (_, Some(CType::Pointer(t))) => match **t {
+                CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),
+                CType::Pointer(_) => Some(8),
+                _ => None,
+            },
+            (Callee::Address(a), _) => self.signatures.get(a)?.params.get(index)?.extent,
+            _ => None,
+        }
+    }
+}
+
+/// A function ready to be structured and printed.
+pub struct Body {
+    pub addr: u64,
+    func: Func,
+    params: Vec<Param>,
+    /// Accepts more arguments than `params`.
+    variadic: bool,
+    returns: Returns,
+    /// Variable of each parameter that is used.
+    param_vars: Vec<Option<VarId>>,
+    objects: Vec<StackObject>,
+}
+
+/// What one function reveals about itself and about the functions it calls.
+struct Facts {
+    params: Vec<Param>,
+    variadic: bool,
+    int_result: Leaves,
+    float_result: Leaves,
+    ends_with_nop: bool,
+    /// Calls whose result is used, with its kind.
+    used_results: Vec<(u64, Returns)>,
+}
+
+/// Where the value in a result register comes from when a function returns.
+#[derive(Default)]
+struct Leaves {
+    /// Set when the value was computed only to be returned.
+    size: Option<u8>,
+    calls: Vec<u64>,
+}
+
+pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
+    let mut cx = Context { program, signatures: HashMap::new() };
+    let order = callees_first(program, only);
+    let mut facts: HashMap<u64, Facts> = HashMap::new();
+    let mut failed: BTreeSet<u64> = BTreeSet::new();
+    for &addr in &order {
+        let Some((_, f)) = guarded(|| analyse(&program.functions[&addr], &cx, None, None)) else {
+            failed.insert(addr);
+            continue;
+        };
+        let signature = Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None };
+        cx.signatures.insert(addr, signature);
+        facts.insert(addr, f);
+    }
+    for round in 0..2 {
+        let returns = decide_returns(program, &facts);
+        for (addr, r) in &returns {
+            if let Some(s) = cx.signatures.get_mut(addr) {
+                s.returns = Some(*r);
+            }
+        }
+        if round == 0 {
+            let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied()).1);
+            for (addr, f) in order.iter().zip(again) {
+                let Some(f) = f else {
+                    failed.insert(*addr);
+                    continue;
+                };
+                if let Some(s) = cx.signatures.get_mut(addr) {
+                    s.params = f.params.clone();
+                }
+                facts.insert(*addr, f);
+            }
+        }
+    }
+    let bodies = in_parallel(&order, |addr| {
+        let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
+        let (mut body, _) = analyse(&program.functions[&addr], &cx, Some(&signature), signature.returns);
+        ssa::split_critical_edges(&mut body.func);
+        optimize::sink_updates(&mut body.func);
+        ssa::destruct(&mut body.func);
+        optimize::merge_blocks(&mut body.func);
+        optimize::thread_conditions(&mut body.func);
+        optimize::merge_blocks(&mut body.func);
+        optimize::duplicate_returns(&mut body.func);
+        optimize::merge_blocks(&mut body.func);
+        body
+    });
+    for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
+        failed.insert(*addr);
+    }
+    cx.signatures.retain(|addr, _| !failed.contains(addr));
+    let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
+    emit::write(&cx, bodies, failed)
+}
+
+/// Runs the work on one function. An error in this program while it handles an
+/// unusual function must not lose the others.
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
+
+/// Results in the same order as `order`; `None` where the work failed.
+fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Option<T>> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::with_capacity(order.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let run = || loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&addr) = order.get(i) else { break };
+                let value = guarded(|| work(addr));
+                results.lock().unwrap_or_else(|e| e.into_inner()).push((i, value));
+            };
+            // Deeply nested code needs a large stack.
+            let started = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, run);
+            if started.is_err() {
+                run();
+            }
+        }
+    });
+    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    results.sort_by_key(|r| r.0);
+    results.into_iter().map(|r| r.1).collect()
+}
+
+/// Functions to decompile, called functions before their callers.
+fn callees_first(program: &Program, only: Option<&HashSet<u64>>) -> Vec<u64> {
+    let own: Vec<&Function> = program.own_functions().collect();
+    let own_set: HashSet<u64> = own.iter().map(|f| f.addr).collect();
+    let roots: Vec<u64> =
+        own.iter().map(|f| f.addr).filter(|a| only.is_none_or(|o| o.contains(a))).collect();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut order = Vec::new();
+    for root in roots {
+        if !seen.insert(root) {
+            continue;
+        }
+        let callees = |a: u64| -> Vec<u64> {
+            let f = &program.functions[&a];
+            f.instructions()
+                .filter(|i| matches!(i.name, "call" | "jmp"))
+                .filter_map(|i| i.target())
+                .filter(|t| own_set.contains(t))
+                .collect()
+        };
+        let mut stack = vec![(root, callees(root))];
+        while let Some((a, left)) = stack.last_mut() {
+            match left.pop() {
+                Some(c) => {
+                    if seen.insert(c) {
+                        stack.push((c, callees(c)));
+                    }
+                }
+                None => {
+                    order.push(*a);
+                    stack.pop();
+                }
+            }
+        }
+    }
+    order
+}
+
+/// Runs the analysis. With a signature, the result is the final body.
+fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: Option<Returns>) -> (Body, Facts) {
+    let abi = cx.program.image.abi;
+    let built = build::build(source, cx);
+    let mut func = built.func;
+    let entries = ssa::construct(&mut func);
+    let int_result = result_leaves(&func, 0);
+    let float_result = result_leaves(&func, 1);
+
+    // Mark received values, so that later steps can recognise them.
+    let mut received: BTreeMap<usize, VarId> = BTreeMap::new();
+    for (&location, &var) in &entries {
+        if int_registers(abi).contains(&location) || float_registers(abi).contains(&location) {
+            received.insert(location, var);
+        }
+    }
+    let first_stack = if abi == crate::image::Abi::Win64 { 4 } else { 0 };
+    let mut on_stack: BTreeMap<usize, VarId> = BTreeMap::new();
+    for (&slot, location) in &built.stack_params {
+        if let Some(&var) = entries.get(location).filter(|_| slot >= first_stack) {
+            on_stack.insert(slot, var);
+        }
+    }
+    // Before the result is known, keep what the function seems to compute.
+    let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(8) };
+    set_return_values(&mut func, returns.unwrap_or(provisional));
+    for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
+        func.vars[v].param = Some(i);
+    }
+    optimize::optimize(&mut func, &cx.program.image);
+    drop_guessed_arguments(&mut func);
+    optimize::optimize(&mut func, &cx.program.image);
+
+    let used = func.use_counts();
+    let live = |v: &VarId| used[*v] > 0;
+    received.retain(|_, v| live(v));
+    on_stack.retain(|_, v| live(v));
+    let named = build::variadic_parameters(source, abi);
+    let mut params = Vec::new();
+    let mut param_vars = Vec::new();
+    match known {
+        Some(s) => {
+            for p in &s.params {
+                param_vars.push(match p.place {
+                    Place::Register(r) => received.get(&r).copied(),
+                    Place::Stack(n) => on_stack.get(&n).copied(),
+                });
+            }
+            params = s.params.clone();
+        }
+        None => {
+            let mut places = parameter_places(abi, &received, &on_stack, &built.save_order);
+            if let Some(named) = named {
+                let ints = &int_registers(abi)[..named];
+                places.retain(|p| matches!(p, Place::Register(r) if ints.contains(r)));
+            }
+            for place in places {
+                let var = match place {
+                    Place::Register(r) => received.get(&r).copied(),
+                    Place::Stack(n) => on_stack.get(&n).copied(),
+                };
+                let float = matches!(place, Place::Register(r) if r >= VECTOR) || var.is_some_and(|v| func.vars[v].float);
+                let saved = built.save_order.iter().find(|s| Place::Register(s.0) == place).map(|s| s.1);
+                let size = var.map(|v| func.vars[v].size).or(saved).unwrap_or(8);
+                params.push(Param { place, size, float, extent: var.and_then(|v| pointer_extent(&func, v)) });
+                param_vars.push(var);
+            }
+        }
+    }
+    for v in &mut func.vars {
+        v.param = None;
+    }
+    for (i, v) in param_vars.iter().enumerate() {
+        if let Some(v) = v {
+            func.vars[*v].param = Some(i);
+        }
+    }
+    let used_results = if known.is_none() { used_results(&func) } else { Vec::new() };
+    let facts = Facts {
+        params: params.clone(),
+        variadic: named.is_some() && !params.is_empty(),
+        int_result,
+        float_result,
+        ends_with_nop: ends_with_nop(source),
+        used_results,
+    };
+    let body = Body {
+        addr: source.addr,
+        func,
+        variadic: named.is_some() && !params.is_empty(),
+        params,
+        returns: returns.unwrap_or(Returns::Unknown),
+        param_vars,
+        objects: built.objects,
+    };
+    (body, facts)
+}
+
+/// Unoptimised functions without a result end with a `nop` after a last call.
+fn ends_with_nop(source: &Function) -> bool {
+    let code: Vec<_> = source.instructions().collect();
+    code.iter().enumerate().any(|(i, insn)| {
+        insn.name == "ret"
+            && code[..i].iter().rev().find(|p| !matches!(p.name, "leave" | "pop" | "add")).is_some_and(|p| p.name == "nop")
+    })
+}
+
+fn result_leaves(func: &Func, which: usize) -> Leaves {
+    let mut definition: HashMap<VarId, &Stmt> = HashMap::new();
+    let mut phi: HashMap<VarId, &Phi> = HashMap::new();
+    let mut other_use: HashSet<VarId> = HashSet::new();
+    let mut call_of: HashMap<VarId, u64> = HashMap::new();
+    let mut queue: Vec<&Expr> = Vec::new();
+    for b in &func.blocks {
+        for p in &b.phis {
+            phi.insert(p.var, p);
+        }
+        for s in &b.stmts {
+            if let Stmt::Assign(v, e) = s {
+                definition.insert(*v, s);
+                if let Expr::Call(c) = e {
+                    if let Callee::Address(a) = c.callee {
+                        call_of.insert(*v, a);
+                    } else {
+                        call_of.insert(*v, 0);
+                    }
+                }
+            }
+            for e in s.exprs() {
+                e.visit(&mut |e| {
+                    if let Expr::Var(v) = e {
+                        other_use.insert(*v);
+                    }
+                });
+            }
+        }
+        match &b.term {
+            Term::Return(values) => queue.extend(values.get(which)),
+            t => {
+                for e in t.exprs() {
+                    e.visit(&mut |e| {
+                        if let Expr::Var(v) = e {
+                            other_use.insert(*v);
+                        }
+                    });
+                }
+            }
+        }
+    }
+    let mut out = Leaves::default();
+    let mut constant = false;
+    let mut seen: HashSet<VarId> = HashSet::new();
+    while let Some(e) = queue.pop() {
+        let Expr::Var(v) = e else { continue };
+        if !seen.insert(*v) {
+            continue;
+        }
+        if let Some(p) = phi.get(v) {
+            queue.extend(p.args.iter().map(|a| &a.1));
+            continue;
+        }
+        let Some(Stmt::Assign(_, value)) = definition.get(v) else { continue };
+        let mut inner = value;
+        while let Expr::Cast(_, _, _, x) = inner {
+            inner = x;
+        }
+        if let Expr::Var(x) = inner {
+            if let Some(&callee) = call_of.get(x) {
+                out.calls.push(callee);
+                continue;
+            }
+        }
+        if other_use.contains(v) || matches!(value, Expr::Unknown(..)) {
+            continue;
+        }
+        let size = match value {
+            Expr::Cast(Cast::Zext, from, ..) if which == 1 => *from,
+            Expr::Cast(Cast::Zext, from, ..) => (*from).max(4),
+            Expr::Const(c, _) if which == 0 && *c <= u64::from(u32::MAX) => {
+                constant = true;
+                continue;
+            }
+            // Zero is loaded in the same way for every type.
+            Expr::Const(0, _) => continue,
+            _ => 8,
+        };
+        out.size = out.size.max(Some(size));
+    }
+    if constant && out.size.is_none() {
+        out.size = Some(4);
+    }
+    out
+}
+
+fn own_result(f: &Facts) -> Returns {
+    match (f.float_result.size, f.int_result.size) {
+        (Some(s), _) => Returns::Float(s),
+        (None, Some(s)) => Returns::Int(s),
+        _ => Returns::Unknown,
+    }
+}
+
+fn decide_returns(program: &Program, facts: &HashMap<u64, Facts>) -> HashMap<u64, Returns> {
+    let mut out: HashMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
+    // Callers that only read the low bits show the real size of a result.
+    let mut widest: HashMap<u64, u8> = HashMap::new();
+    for (callee, kind) in facts.values().flat_map(|f| &f.used_results) {
+        if let Returns::Int(s) = kind {
+            let w = widest.entry(*callee).or_default();
+            *w = (*w).max(*s);
+        }
+    }
+    for (callee, w) in &widest {
+        if let Some(Returns::Int(s)) = out.get_mut(callee) {
+            *s = (*s).min(*w);
+        }
+    }
+    for f in facts.values() {
+        for (callee, kind) in &f.used_results {
+            if let Some(r) = out.get_mut(callee) {
+                match (*r, *kind) {
+                    (Returns::Unknown, k) => *r = k,
+                    (Returns::Int(a), Returns::Int(b)) => *r = Returns::Int(a.max(b.min(widest[callee]))),
+                    (Returns::Float(_), _) => {}
+                    (_, k @ Returns::Float(_)) => *r = k,
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Results that are passed on from another function.
+    for _ in 0..4 {
+        let mut changed = false;
+        for (addr, f) in facts {
+            if matches!(out[addr], Returns::Int(_)) {
+                for c in &f.int_result.calls {
+                    if out.get(c) == Some(&Returns::Unknown) {
+                        out.insert(*c, out[addr]);
+                        changed = true;
+                    }
+                }
+            }
+            if out[addr] == Returns::Unknown && !f.ends_with_nop {
+                let result = f.int_result.calls.iter().find_map(|c| out.get(c).copied());
+                if let Some(r @ (Returns::Int(_) | Returns::Float(_))) = result {
+                    out.insert(*addr, r);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (addr, r) in &mut out {
+        if *r == Returns::Unknown {
+            *r = Returns::Nothing;
+        }
+        // Some functions have a fixed role, and their result is always used.
+        if let Some(p) = program.pack.role(&program.functions[addr].name, &program.image) {
+            *r = Returns::Int(p.result.size());
+        }
+    }
+    out
+}
+
+fn used_results(func: &Func) -> Vec<(u64, Returns)> {
+    let mut callee_at: HashMap<u64, u64> = HashMap::new();
+    let mut result: HashMap<VarId, u64> = HashMap::new();
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| {
+            if let Expr::Call(c) = e {
+                if let Callee::Address(a) = c.callee {
+                    callee_at.insert(c.site, a);
+                }
+            }
+        })
+    });
+    let mut out = Vec::new();
+    // Values that only reach a `return` say nothing: the register is always there.
+    let mut look = |e: &Expr, result: &HashMap<VarId, u64>, top: bool| {
+        e.visit(&mut |x| match x {
+            Expr::Var(v) => {
+                if let Some(a) = result.get(v) {
+                    out.push((*a, Returns::Int(func.vars[*v].size)));
+                }
+            }
+            Expr::Call(c) if !(top && std::ptr::eq(x, e)) => {
+                if let Callee::Address(a) = c.callee {
+                    let kind = if c.float { Returns::Float(c.size) } else { Returns::Int(c.size) };
+                    out.push((a, kind));
+                }
+            }
+            Expr::Unknown(size, site) if *site != 0 => {
+                if let Some(a) = callee_at.get(site) {
+                    out.push((*a, Returns::Float((*size).max(4))));
+                }
+            }
+            _ => {}
+        })
+    };
+    for b in &func.blocks {
+        for s in &b.stmts {
+            if let Stmt::Assign(v, Expr::Call(c)) = s {
+                if let Callee::Address(a) = c.callee {
+                    result.insert(*v, a);
+                }
+            }
+        }
+    }
+    for b in &func.blocks {
+        for s in &b.stmts {
+            let top = matches!(s, Stmt::Assign(..) | Stmt::Eval(_));
+            s.exprs().into_iter().for_each(|e| look(e, &result, top));
+        }
+        if !matches!(b.term, Term::Return(_)) {
+            b.term.exprs().into_iter().for_each(|e| look(e, &result, false));
+        }
+    }
+    out
+}
+
+/// Keeps the one value the function really returns.
+fn set_return_values(func: &mut Func, returns: Returns) {
+    for b in &mut func.blocks {
+        if let Term::Return(values) = &mut b.term {
+            let (rax, xmm0) = (values[0].clone(), values[1].clone());
+            *values = match returns {
+                Returns::Nothing | Returns::Unknown => Vec::new(),
+                Returns::Int(s) => vec![Expr::cast(Cast::Trunc, 8, s, rax)],
+                Returns::Float(s) => {
+                    vec![Expr::cast(Cast::BitsToFloat, s, s, Expr::cast(Cast::Trunc, 8, s, xmm0))]
+                }
+            };
+        }
+    }
+}
+
+/// Removes guessed arguments that turn out to have no known value.
+fn drop_guessed_arguments(func: &mut Func) {
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            if let Expr::Call(c) = e {
+                let first = c.args.iter().skip(c.guessed_from).position(|a| a.any(&mut |a| matches!(a, Expr::Unknown(..))));
+                if let Some(n) = first {
+                    c.args.truncate(c.guessed_from + n);
+                }
+            }
+        })
+    });
+}
+
+fn parameter_places(
+    abi: crate::image::Abi,
+    received: &BTreeMap<usize, VarId>,
+    on_stack: &BTreeMap<usize, VarId>,
+    save_order: &[(usize, u8)],
+) -> Vec<Place> {
+    let ints = int_registers(abi);
+    let floats: Vec<usize> = float_registers(abi).collect();
+    // A function with variable arguments saves every register at its start.
+    let variadic = save_order.len() >= ints.len() + floats.len() - 1;
+    let used = |r: &usize| received.contains_key(r) || (!variadic && save_order.iter().any(|s| s.0 == *r));
+    let mut out = Vec::new();
+    if abi == crate::image::Abi::Win64 {
+        let count = (0..4).rev().find(|&i| used(&ints[i]) || used(&floats[i])).map_or(0, |i| i + 1);
+        let count = on_stack.keys().max().map_or(count, |m| m + 1);
+        for i in 0..count {
+            out.push(match i {
+                0..=3 if used(&floats[i]) && !used(&ints[i]) => Place::Register(floats[i]),
+                0..=3 => Place::Register(ints[i]),
+                _ => Place::Stack(i),
+            });
+        }
+        return out;
+    }
+    let stack = on_stack.keys().max().map_or(0, |m| m + 1);
+    let int_count = ints.iter().rposition(used).map_or(0, |i| i + 1);
+    let float_count = floats.iter().rposition(used).map_or(0, |i| i + 1);
+    let mut registers: Vec<usize> = ints[..int_count].iter().chain(&floats[..float_count]).copied().collect();
+    // The save order tells how integers and floats alternate.
+    let position = |r: &usize| save_order.iter().position(|s| s.0 == *r);
+    if registers.iter().all(|r| position(r).is_some()) {
+        registers.sort_by_key(position);
+    }
+    out.extend(registers.into_iter().map(Place::Register));
+    out.extend((0..stack).map(Place::Stack));
+    out
+}
+
+/// Size of the memory behind a pointer, when it is only read and written at
+/// fixed positions.
+fn pointer_extent(func: &Func, v: VarId) -> Option<u64> {
+    if func.vars[v].size != 8 || func.vars[v].float {
+        return None;
+    }
+    let mut extent = 0;
+    let mut exact = true;
+    let mut access = |addr: &Expr, size: u8| -> bool {
+        let offset = match addr {
+            Expr::Var(x) if *x == v => 0,
+            Expr::Bin(Bin::Add, _, x, c) if **x == Expr::Var(v) => match c.as_const() {
+                Some(c) => c,
+                None => return false,
+            },
+            _ => return false,
+        };
+        extent = extent.max(offset + u64::from(size));
+        true
+    };
+    fn walk(e: &Expr, v: VarId, exact: &mut bool, access: &mut dyn FnMut(&Expr, u8) -> bool) {
+        match e {
+            Expr::Load { addr, size, .. } if access(addr, *size) => {}
+            Expr::Var(x) if *x == v => *exact = false,
+            // Comparing a pointer with null does not access it.
+            Expr::Bin(Bin::Eq | Bin::Ne, _, x, c) if **x == Expr::Var(v) && c.is_const(0) => {}
+            _ => e.children().into_iter().for_each(|c| walk(c, v, exact, access)),
+        }
+    }
+    for b in &func.blocks {
+        for p in &b.phis {
+            p.args.iter().for_each(|a| walk(&a.1, v, &mut exact, &mut access));
+        }
+        for s in &b.stmts {
+            match s {
+                Stmt::Store { addr, size, value, .. } => {
+                    if !access(addr, *size) {
+                        walk(addr, v, &mut exact, &mut access);
+                    }
+                    walk(value, v, &mut exact, &mut access);
+                }
+                _ => s.exprs().into_iter().for_each(|e| walk(e, v, &mut exact, &mut access)),
+            }
+        }
+        b.term.exprs().into_iter().for_each(|e| walk(e, v, &mut exact, &mut access));
+    }
+    (exact && extent > 0 && extent < 1 << 20).then_some(extent)
+}

@@ -1,0 +1,207 @@
+//! What is known about how each function is called.
+
+use super::ir::*;
+use crate::ctype::{CType, Prototype};
+use crate::image::Abi;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A register location, see `ir::LOCATIONS`.
+    Register(usize),
+    /// Position on the stack, counted in 8-byte slots after the return address.
+    Stack(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Returns {
+    Nothing,
+    Int(u8),
+    Float(u8),
+    /// Not decided yet.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Signature {
+    pub params: Vec<Param>,
+    pub returns: Option<Returns>,
+    pub variadic: bool,
+    /// Declared types, for library functions and functions with a fixed role.
+    pub prototype: Option<Prototype>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub place: Place,
+    pub size: u8,
+    pub float: bool,
+    /// Bytes the function accesses through this pointer, when all are known.
+    pub extent: Option<u64>,
+}
+
+pub fn int_registers(abi: Abi) -> &'static [usize] {
+    match abi {
+        Abi::SysV => &[7, 6, 2, 1, 8, 9],
+        Abi::Win64 => &[1, 2, 8, 9],
+    }
+}
+
+pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {
+    match abi {
+        Abi::SysV => VECTOR..VECTOR + 8,
+        Abi::Win64 => VECTOR..VECTOR + 4,
+    }
+}
+
+/// Registers a call may change.
+pub fn clobbered(abi: Abi) -> Vec<usize> {
+    let mut out: Vec<usize> = match abi {
+        Abi::SysV => vec![0, 1, 2, 6, 7, 8, 9, 10, 11],
+        Abi::Win64 => vec![0, 1, 2, 8, 9, 10, 11],
+    };
+    let vectors = if abi == Abi::SysV { 16 } else { 6 };
+    out.extend((0..vectors).flat_map(|n| [VECTOR + n, VECTOR_HIGH + n]));
+    out.push(FLAGS);
+    out
+}
+
+/// Assigns parameter places in order. `true` means floating point.
+pub fn places(abi: Abi, floats: &[bool]) -> Vec<Place> {
+    let (mut ints, mut vectors, mut stack) = (0, 0, 0);
+    let mut out = Vec::new();
+    for (i, &float) in floats.iter().enumerate() {
+        out.push(match abi {
+            Abi::Win64 if i < 4 => Place::Register(if float { VECTOR + i } else { int_registers(abi)[i] }),
+            Abi::Win64 => Place::Stack(i),
+            Abi::SysV if float && vectors < 8 => {
+                vectors += 1;
+                Place::Register(VECTOR + vectors - 1)
+            }
+            Abi::SysV if !float && ints < 6 => {
+                ints += 1;
+                Place::Register(int_registers(abi)[ints - 1])
+            }
+            Abi::SysV => {
+                stack += 1;
+                Place::Stack(stack - 1)
+            }
+        });
+    }
+    out
+}
+
+impl Signature {
+    pub fn from_prototype(p: Prototype, abi: Abi) -> Signature {
+        let floats: Vec<bool> = p.params.iter().map(CType::is_float).collect();
+        let params = places(abi, &floats)
+            .into_iter()
+            .zip(&p.params)
+            .map(|(place, t)| Param { place, size: t.size().max(1), float: t.is_float(), extent: None })
+            .collect();
+        let returns = Some(match &p.result {
+            CType::Void => Returns::Nothing,
+            CType::Float(s) => Returns::Float(*s),
+            t => Returns::Int(t.size()),
+        });
+        Signature { params, returns, variadic: p.variadic, prototype: Some(p) }
+    }
+}
+
+/// Types of the values consumed by a `printf` or `scanf` format.
+/// Returns `None` when the format uses something unusual.
+pub fn format_arguments(format: &str, scan: bool) -> Option<Vec<CType>> {
+    let mut out = Vec::new();
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        let mut skip = false;
+        let mut long = 0;
+        loop {
+            let c = chars.next()?;
+            match c {
+                '%' => break,
+                '*' if scan => skip = true,
+                '*' => out.push(CType::Int(4, true)),
+                '-' | '+' | ' ' | '#' | '.' | '0'..='9' | '\'' => {}
+                'l' => long += 1,
+                'z' | 'j' | 't' => long = 2,
+                'h' => long -= 1,
+                'I' => {
+                    // Windows writes 64-bit sizes as %I64d.
+                    let digits: String = [chars.next()?, chars.next()?].iter().collect();
+                    long = if digits == "64" { 2 } else { 0 };
+                }
+                'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
+                    let signed = matches!(c, 'd' | 'i');
+                    let size = match (long, scan) {
+                        (l, _) if l > 0 => 8,
+                        (-1, true) => 2,
+                        (-2, true) => 1,
+                        _ => 4,
+                    };
+                    out.push(CType::Int(size, signed));
+                    break;
+                }
+                'c' => {
+                    out.push(if scan { CType::Char } else { CType::Int(4, true) });
+                    break;
+                }
+                's' => {
+                    out.push(CType::Char.pointer());
+                    break;
+                }
+                'p' => {
+                    out.push(CType::Void.pointer());
+                    break;
+                }
+                'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => {
+                    out.push(CType::Float(if scan && long == 0 { 4 } else { 8 }));
+                    break;
+                }
+                '[' if scan => {
+                    chars.next()?;
+                    chars.by_ref().find(|&c| c == ']')?;
+                    out.push(CType::Char.pointer());
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        if skip {
+            out.pop();
+        }
+    }
+    if scan {
+        // `scanf` receives addresses. Strings are already addresses.
+        for t in &mut out {
+            if !t.is_pointer() {
+                *t = std::mem::replace(t, CType::Void).pointer();
+            }
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_and_linux_parameter_registers() {
+        let mixed = [false, true, false];
+        let r = |p: Place| matches!(p, Place::Register(_)).then_some(p);
+        assert_eq!(places(Abi::SysV, &mixed), [7, VECTOR, 6].map(Place::Register));
+        assert_eq!(places(Abi::Win64, &mixed), [1, VECTOR + 1, 8].map(Place::Register));
+        assert!(r(places(Abi::Win64, &[false; 5])[4]).is_none());
+    }
+
+    #[test]
+    fn formats() {
+        let types = format_arguments("%d%% %-5s %.2f %ld\n", false).unwrap();
+        assert_eq!(types, [CType::Int(4, true), CType::Char.pointer(), CType::Float(8), CType::Int(8, true)]);
+        assert_eq!(format_arguments("%d", true).unwrap(), [CType::Int(4, true).pointer()]);
+        assert!(format_arguments("%", false).is_none());
+    }
+}
