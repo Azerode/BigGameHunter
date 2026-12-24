@@ -9,7 +9,7 @@ use super::{pairs, Context, x87};
 use crate::ctype::CType;
 use crate::image::Abi;
 use crate::model::{Function, Program};
-use crate::x64::{Insn, Operand, RegClass, RAX, RDX, RSP};
+use crate::x64::{Insn, Operand, RegClass, RAX, RBP, RDX, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Memory in the stack frame whose address is used, such as an array.
@@ -41,7 +41,13 @@ pub fn build(source: &Function, cx: &Context) -> Built {
     }
     let mut stack_calls = make_blocks(source, cx, &mut func);
     resolve_stack(cx, &mut func, &mut stack_calls);
+    if func.word == 4 {
+        stackargs::forget_alignment(&mut func);
+    }
     remove_dead_assignments(&mut func);
+    if func.word == 4 {
+        stackargs::drop_unread_addresses(&mut func);
+    }
     let save_order = save_order(&func, cx.program.image.abi);
     let (objects, stack_params) = promote_slots(cx, &mut func);
     Built { func, objects, stack_params, save_order }
@@ -459,13 +465,17 @@ pub enum Known {
 }
 
 /// Evaluates an expression to a stack address or constant, when possible.
-fn evaluate(e: &Expr, state: &[Option<Known>], word: u8) -> Option<Known> {
+fn evaluate(e: &Expr, state: &State, word: u8) -> Option<Known> {
     match e {
         Expr::Const(v, _) => Some(Known::Const(*v)),
         Expr::Addr(a) => Some(Known::Addr(*a)),
         Expr::Stack(k) => Some(Known::Stack(*k)),
         Expr::Unknown(s, STACK_GUARD) if *s == word => Some(Known::Guard),
-        Expr::Var(v) => *state.get(*v)?,
+        Expr::Var(v) => state[*v],
+        Expr::Load { addr, size: 4, .. } if word == 4 => match evaluate(addr, state, word)? {
+            Known::Stack(k) => state.slots.get(&k).copied(),
+            _ => None,
+        },
         Expr::Cast(kind @ (Cast::Zext | Cast::Sext | Cast::Trunc), from, to, x) => match evaluate(x, state, word)? {
             Known::Const(v) if *kind == Cast::Sext => Some(Known::Const(sign_extend(v, *from) as u64 & mask(*to))),
             Known::Const(v) => Some(Known::Const(v & mask(*to))),
@@ -496,58 +506,125 @@ fn evaluate(e: &Expr, state: &[Option<Known>], word: u8) -> Option<Known> {
     }
 }
 
-fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
-    let word = func.word;
-    let count = func.vars.len();
-    let mut entry: Vec<Option<Known>> = vec![None; LOCATIONS];
-    entry[RSP as usize] = Some(Known::Stack(0));
-    let mut inputs: Vec<Option<Vec<Option<Known>>>> = vec![None; func.blocks.len()];
-    inputs[0] = Some(entry);
-    let mut queue = vec![0];
-    let run = |b: &Block, input: &[Option<Known>]| {
-        let mut state = input.to_vec();
-        state.resize(count, None);
-        for s in &b.stmts {
-            if let Stmt::Assign(v, e) = s {
-                state[*v] = evaluate(e, &state, word);
+/// Known values at one point of a function.
+#[derive(Clone, PartialEq, Default)]
+struct State {
+    vars: Vec<Option<Known>>,
+    /// Addresses kept in stack slots, below `limit`.
+    slots: BTreeMap<i64, Known>,
+    /// Lowest stack address the function uses as a value. Memory from there on
+    /// may change through a pointer.
+    limit: i64,
+}
+
+impl std::ops::Index<usize> for State {
+    type Output = Option<Known>;
+
+    fn index(&self, v: usize) -> &Option<Known> {
+        self.vars.get(v).unwrap_or(&None)
+    }
+}
+
+impl State {
+    fn set(&mut self, v: VarId, known: Option<Known>) {
+        self.vars.resize(self.vars.len().max(v + 1), None);
+        self.vars[v] = known;
+    }
+
+    fn apply(&mut self, s: &Stmt, word: u8) {
+        match s {
+            Stmt::Assign(v, e) => self.set(*v, evaluate(e, self, word)),
+            Stmt::Store { addr, size, value, .. } if word == 4 => {
+                let Some(Known::Stack(k)) = evaluate(addr, self, word) else { return };
+                let end = k + i64::from(*size);
+                self.slots.retain(|&at, _| at >= end || at + 4 <= k);
+                let value = evaluate(value, self, word);
+                if let Some(known @ (Known::Stack(_) | Known::Addr(_))) = value.filter(|_| k < self.limit && *size == 4) {
+                    self.slots.insert(k, known);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Keeps what is also true in another state. Returns whether it changed.
+    fn merge(&mut self, other: &State) -> bool {
+        let mut changed = false;
+        for (i, o) in self.vars.iter_mut().enumerate() {
+            if o.is_some() && *o != other[i] {
+                *o = None;
+                changed = true;
             }
         }
-        state
-    };
+        let count = self.slots.len();
+        self.slots.retain(|k, known| other.slots.get(k) == Some(known));
+        changed || self.slots.len() != count
+    }
+}
+
+/// What is known at the start of each block.
+fn known_values(func: &Func, limit: i64) -> Vec<Option<State>> {
+    let mut entry = State { vars: vec![None; LOCATIONS], slots: BTreeMap::new(), limit };
+    entry.set(RSP as usize, Some(Known::Stack(0)));
+    let mut inputs: Vec<Option<State>> = vec![None; func.blocks.len()];
+    inputs[0] = Some(entry);
+    let mut queue = vec![0];
     let mut budget = func.blocks.len() * 60 + 100;
     while let Some(b) = queue.pop() {
         budget = budget.saturating_sub(1);
         if budget == 0 {
             break;
         }
-        let Some(input) = inputs[b].clone() else { continue };
-        let mut output = run(&func.blocks[b], &input);
-        output.truncate(LOCATIONS);
+        let Some(mut output) = inputs[b].clone() else { continue };
+        output.vars.resize(func.vars.len(), None);
+        func.blocks[b].stmts.iter().for_each(|s| output.apply(s, func.word));
+        output.vars.truncate(LOCATIONS);
         for t in func.blocks[b].term.targets() {
-            match &mut inputs[t] {
+            let changed = match &mut inputs[t] {
+                Some(old) => old.merge(&output),
                 None => {
                     inputs[t] = Some(output.clone());
-                    queue.push(t);
+                    true
                 }
-                Some(old) => {
-                    let mut changed = false;
-                    for (o, n) in old.iter_mut().zip(&output) {
-                        if o.is_some() && o != n {
-                            *o = None;
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        queue.push(t);
-                    }
+            };
+            if changed {
+                queue.push(t);
+            }
+        }
+    }
+    inputs
+}
+
+/// Lowest stack address that a register other than the stack and frame
+/// pointers receives.
+fn lowest_address(func: &Func, inputs: &[Option<State>]) -> i64 {
+    let mut lowest = 0;
+    for (b, input) in func.blocks.iter().zip(inputs) {
+        let Some(mut state) = input.clone() else { continue };
+        for s in &b.stmts {
+            state.apply(s, func.word);
+            if let Stmt::Assign(v, e) = s {
+                let frame = *v == RSP as usize || *v == RBP as usize && matches!(e, Expr::Var(x) if *x == RSP as usize);
+                if let (true, Some(Known::Stack(k))) = (*v < VECTOR && !frame, state[*v]) {
+                    lowest = lowest.min(k);
                 }
             }
         }
     }
+    lowest
+}
+
+fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
+    let word = func.word;
+    let count = func.vars.len();
+    let mut inputs = known_values(func, i64::MIN);
+    if word == 4 {
+        inputs = known_values(func, lowest_address(func, &inputs));
+    }
     let abi = cx.program.image.abi;
     for b in 0..func.blocks.len() {
-        let mut state = inputs[b].clone().unwrap_or_else(|| vec![None; LOCATIONS]);
-        state.resize(count, None);
+        let mut state = inputs[b].clone().unwrap_or_default();
+        state.vars.resize(count, None);
         let mut stmts = std::mem::take(&mut func.blocks[b].stmts);
         let mut outgoing = Outgoing::default();
         for i in 0..stmts.len() {
@@ -589,8 +666,9 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
                 if let Some(Known::Stack(k)) = known {
                     *e = Expr::Stack(k);
                 }
-                state.resize(state.len().max(*v + 1), None);
-                state[*v] = known;
+                state.set(*v, known);
+            } else {
+                state.apply(s, word);
             }
             if abi == Abi::X86 {
                 let known = match s {
@@ -623,15 +701,21 @@ fn support_operation(cx: &Context, e: &Expr) -> Option<Expr> {
     }
 }
 
-fn substitute(e: &mut Expr, state: &[Option<Known>], word: u8) {
+fn substitute(e: &mut Expr, state: &State, word: u8) {
     e.visit_mut(&mut |e| {
         if let Expr::Var(v) = e {
-            match state.get(*v) {
-                Some(Some(Known::Stack(k))) => *e = Expr::Stack(*k),
-                Some(Some(Known::Guard)) => *e = Expr::Unknown(word, STACK_GUARD),
+            match state[*v] {
+                Some(Known::Stack(k)) => *e = Expr::Stack(k),
+                Some(Known::Guard) => *e = Expr::Unknown(word, STACK_GUARD),
                 // Position independent x86 code keeps an address in a register.
-                Some(Some(Known::Addr(a))) if word == 4 => *e = Expr::Addr(*a),
+                Some(Known::Addr(a)) if word == 4 => *e = Expr::Addr(a),
                 _ => {}
+            }
+        } else if let Expr::Load { addr, size: 4, .. } = e {
+            // With few registers, compilers keep addresses in the stack itself.
+            let Expr::Stack(k) = **addr else { return };
+            if let Some(Known::Stack(k)) = state.slots.get(&k) {
+                *e = Expr::Stack(*k);
             }
         }
     });
@@ -639,7 +723,7 @@ fn substitute(e: &mut Expr, state: &[Option<Known>], word: u8) {
 
 /// Decides which values written to the stack are arguments of a call to a
 /// function nothing is known about.
-fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &[Option<Known>]) {
+fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State) {
     let Some(Known::Stack(top)) = state[RSP as usize] else { return };
     let top = top + if p.tail { 4 } else { 0 };
     let mut slot = 0;
@@ -652,7 +736,7 @@ fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &[Option<Known
     p.signature = Some(Signature { params, ..Signature::default() });
 }
 
-fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, state: &[Option<Known>], outgoing: &Outgoing) {
+fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, state: &State, outgoing: &Outgoing) {
     let word = abi.word();
     let argument = |place: Place, size: u8, float: bool| match place {
         Place::Register(r) => {
@@ -1200,7 +1284,7 @@ fn addresses_only_kept(func: &Func, escapes: &BTreeMap<i64, (u64, bool)>) -> BTr
                 continue;
             }
             e.visit(&mut |e| {
-                if let Expr::Cast(Cast::Trunc, _, _, x) = e {
+                if let Expr::Cast(Cast::Trunc, _, _, x) | Expr::Bin(Bin::Sub, 4, x, _) = e {
                     if let Expr::Stack(k) = **x {
                         *distances.entry(k).or_default() += 1;
                         kept.insert(k);

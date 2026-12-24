@@ -265,6 +265,101 @@ pub fn after(a: &Expr, b: &Expr) -> bool {
     x == y && j == i + 4
 }
 
+/// A function that aligns its stack, like `main`, saves the address of its
+/// parameters and copies its return address. Neither is part of the program.
+pub fn forget_alignment(func: &mut Func) {
+    let first = Expr::Stack(4);
+    let mut kept = None;
+    let saves = |s: &Stmt| match s {
+        Stmt::Store { addr: Expr::Stack(k), size: 4, value, .. } if *k < 0 && *value == first => Some(*k),
+        _ => None,
+    };
+    let Some(block) = func.blocks.first_mut() else { return };
+    if let Some(i) = block.stmts.iter().position(|s| saves(s).is_some()) {
+        kept = saves(&block.stmts.remove(i));
+    }
+    let Some(slot) = kept else { return };
+    let returns = |e: &Expr, stmts: &[Stmt], i| matches!(source(stmts, e.clone(), i), Some((Expr::Stack(0), _)));
+    let copy = block.stmts.iter().enumerate().position(|(i, s)| {
+        matches!(s, Stmt::Store { addr: Expr::Stack(k), size: 4, value, .. } if *k < 0 && returns(value, &block.stmts, i))
+    });
+    if let Some(i) = copy {
+        block.stmts.remove(i);
+    }
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            if matches!(e, Expr::Load { addr, size: 4, .. } if **addr == Expr::Stack(slot)) {
+                *e = Expr::Stack(4);
+            }
+        })
+    });
+}
+
+/// Removes the addresses of stack memory that were stored in the stack, once
+/// everything that read them uses the address itself.
+pub fn drop_unread_addresses(func: &mut Func) {
+    let slot = |s: &Stmt| match s {
+        Stmt::Store { addr: Expr::Stack(k), size: 4, value: Expr::Stack(_), .. } if *k < 0 => Some(*k),
+        _ => None,
+    };
+    let mut slots: Vec<i64> = func.blocks.iter().flat_map(|b| &b.stmts).filter_map(slot).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let mut taken = Vec::new();
+    for b in &func.blocks {
+        for s in &b.stmts {
+            for e in s.exprs() {
+                note_taken(e, matches!(s, Stmt::Store { addr, .. } if std::ptr::eq(addr, e)), &mut taken);
+            }
+        }
+    }
+    for k in slots {
+        // Memory after an address that is used may be reached through it.
+        if taken.iter().any(|&t| t <= k) {
+            continue;
+        }
+        let reads = |s: &[&Expr]| {
+            let near = |e: &Expr| matches!(e, Expr::Load { addr, size, .. }
+                if matches!(**addr, Expr::Stack(a) if a < k + 4 && a + i64::from(*size) > k));
+            s.iter().any(|e| e.any(&mut |e| near(e)))
+        };
+        let writes = |s: &Stmt| matches!(s, Stmt::Store { addr: Expr::Stack(a), size, .. } if *a <= k && a + i64::from(*size) >= k + 4);
+        // Whether the slot is read later, before it changes.
+        let step = |live: bool, s: &Stmt| reads(&s.exprs()) || live && !writes(s);
+        let mut live = vec![false; func.blocks.len()];
+        let after = |b: &Block, live: &[bool]| reads(&b.term.exprs()) || b.term.targets().iter().any(|&t| live[t]);
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (i, b) in func.blocks.iter().enumerate().rev() {
+                let now = b.stmts.iter().rev().fold(after(b, &live), step);
+                changed |= now != live[i];
+                live[i] = now;
+            }
+        }
+        let ends: Vec<bool> = func.blocks.iter().map(|b| after(b, &live)).collect();
+        for (b, end) in func.blocks.iter_mut().zip(ends) {
+            let mut needed = end;
+            let mut keep = Vec::with_capacity(b.stmts.len());
+            for s in b.stmts.iter().rev() {
+                keep.push(needed || slot(s) != Some(k));
+                needed = step(needed, s);
+            }
+            let mut keep = keep.into_iter().rev();
+            b.stmts.retain(|_| keep.next().unwrap_or(true));
+        }
+    }
+}
+
+/// Stack addresses used as values, and not only to reach their memory.
+fn note_taken(e: &Expr, is_address: bool, out: &mut Vec<i64>) {
+    match e {
+        Expr::Stack(k) if !is_address => out.push(*k),
+        Expr::Load { addr, .. } => note_taken(addr, true, out),
+        _ => e.children().into_iter().for_each(|c| note_taken(c, false, out)),
+    }
+}
+
 /// Compilers for x86 copy a 64-bit variable one half at a time. Accesses to
 /// the halves of such a variable become accesses to the whole.
 pub fn widen(func: &mut Func, escapes: &dyn Fn(i64) -> bool) {

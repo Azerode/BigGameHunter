@@ -418,6 +418,7 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
     }
     let mut out = Leaves::default();
     let mut constant = false;
+    let mut certain = true;
     let mut seen: BTreeSet<VarId> = BTreeSet::new();
     while let Some(e) = queue.pop() {
         let Expr::Var(v) = e else { continue };
@@ -428,7 +429,10 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
             queue.extend(p.args.iter().map(|a| &a.1));
             continue;
         }
-        let Some(Stmt::Assign(_, value)) = definition.get(v) else { continue };
+        let Some(Stmt::Assign(_, value)) = definition.get(v) else {
+            certain = false;
+            continue;
+        };
         let mut inner = value;
         while let Expr::Cast(_, _, _, x) = inner {
             inner = x;
@@ -440,6 +444,7 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
             }
         }
         if other_use.contains(v) || matches!(value, Expr::Unknown(..)) {
+            certain = false;
             continue;
         }
         if which == 2 && !is_upper_half(value, &definition) {
@@ -458,6 +463,10 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
             _ => 8,
         };
         out.size = out.size.max(Some(size));
+    }
+    // `edx` often holds something unrelated: every path must set it.
+    if which == 2 && !certain {
+        out.size = None;
     }
     if constant && out.size.is_none() {
         out.size = Some(4);

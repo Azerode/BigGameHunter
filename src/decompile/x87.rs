@@ -124,8 +124,7 @@ impl Lifter<'_> {
 
     pub fn set_st(&mut self, n: u8, value: Expr) {
         if let Some(p) = self.place(n) {
-            let value = self.temp(Expr::cast(Cast::FloatToBits, 8, 8, value));
-            self.set(p, value);
+            self.set(p, Expr::cast(Cast::FloatToBits, 8, 8, value));
         }
     }
 
