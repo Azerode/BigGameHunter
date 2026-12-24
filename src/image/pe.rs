@@ -87,7 +87,11 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     let mut image = Image {
         format: Format::Pe,
         arch,
-        abi: if arch == Arch::X86 { Abi::X86 } else { Abi::Win64 },
+        abi: match arch {
+            Arch::X86 => Abi::X86,
+            Arch::Arm64 => Abi::WinArm64,
+            _ => Abi::Win64,
+        },
         library: characteristics & 0x2000 != 0,
         entry: (entry != 0).then(|| base.wrapping_add(entry)),
         base,
@@ -98,6 +102,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         libraries: Vec::new(),
         unwind: Vec::new(),
         got: None,
+        pointers: BTreeSet::new(),
         dotnet: directory(14).0 != 0,
     };
 
@@ -109,6 +114,8 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     let _ = load_exports(&pe, &mut image, directory(0));
     if arch == Arch::X64 {
         let _ = load_unwind(&pe, &mut image, directory(3));
+    } else if arch == Arch::Arm64 {
+        let _ = load_unwind_arm64(&pe, &mut image, directory(3));
     }
     Ok(image)
 }
@@ -231,6 +238,27 @@ fn load_unwind(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> Result<
         let chained = pe.r.uint(info, 1)? >> 3 & 4 != 0;
         if start < end && !chained {
             image.unwind.push((pe.base.wrapping_add(start), pe.base.wrapping_add(end)));
+        }
+    }
+    Ok(())
+}
+
+/// Entries hold the start of a function, and either its length or the address
+/// of a longer record that starts with it.
+fn load_unwind_arm64(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> Result<(), LoadError> {
+    for i in 0..size / 8 {
+        let at = pe.offset(table + i * 8)?;
+        let start = u64::from(pe.r.u32(at)?);
+        let info = pe.r.u32(at + 4)?;
+        let words = match info & 3 {
+            0 => pe.r.u32(pe.offset(info.into())?)? & 0x3ffff,
+            1 => info >> 2 & 0x7ff,
+            // A part of another function.
+            _ => continue,
+        };
+        if words > 0 {
+            let start = pe.base.wrapping_add(start);
+            image.unwind.push((start, start.saturating_add(u64::from(words) * 4)));
         }
     }
     Ok(())

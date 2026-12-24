@@ -82,3 +82,45 @@ Known limits:
 - Programs built with Microsoft compilers were not tested, because none is available here. Their conventions and support functions are handled, but only checked with GCC, Clang and MinGW.
 - A 64-bit value is sometimes still shown as two halves, mostly in optimised code.
 - When the code does not tell how much an unknown function removes from the stack, the arguments of the calls that follow can be missing. This was seen in 22 functions of the seven Windows files checked for it, which hold several thousand.
+
+## Part 3 in detail: ARM64
+
+### Approach
+
+ARM64 gets its own decoder, in `src/arm64`, because nothing of its encoding is shared with x86. It fills the same instruction record: branches, calls and returns carry the same names on every processor, so the search for functions, the control flow and everything after the translation stay common. A separate translator turns the other instructions into the intermediate representation.
+
+### Steps
+
+1. **Instructions.** Integer, branch, load and store, floating point, and the vector instructions that compilers produce. The rest is shown by its code and marked as not translated. Checked against `objdump` on real programs.
+2. **Files.** ARM64 ELF and PE files: relocations, import stubs (`adrp`, `ldr`, `br`), and the function table of Windows, which differs from that of x64.
+3. **Functions.** No return address on the stack: `bl` leaves it in `x30`. Calls in tail position, functions that only jump, `BTI` and pointer authentication marks, addresses built in two instructions (`adrp` then `add` or `ldr`).
+4. **Calls.** Eight integer and eight floating point registers, then the stack. Windows passes the variable arguments of `printf` in integer registers, Linux in both kinds. Large results go through `x8`.
+5. **Translation.** Conditional selection (`csel`, `cset`, `cinc`), conditional comparison (`ccmp`), bit fields (`ubfx`, `bfi`), pairs (`ldp`, `stp`), addresses that move with the access, multiply and add, and conversions between integers and floats.
+6. **Switches.** Tables of 1, 2 or 4-byte distances, scaled by four.
+7. **Tests.** The round trip runs on ARM64 programs from GCC and Clang with QEMU, and the output is compiled for the machine that runs the tests.
+
+### Limits accepted in this part
+
+- SVE, SME and ARM64EC are not analysed.
+- Windows programs are read, but cannot be run here: neither Wine nor MinGW is available for ARM64 in Ubuntu.
+- `char` is unsigned on ARM64 Linux. The output always says which one it means.
+
+### Results of part 3
+
+- The eight test programs, one of them new, give the same results after decompilation on ARM64 Linux at `-O0`, `-O1`, `-O2`, `-O3` and `-Os` with GCC and at `-O0`, `-O1` and `-O2` with Clang: 64 round trips.
+- The same programs compiled for Windows on ARM64 with Clang at `-O0`, `-O1` and `-O2` give the text of the original source: 24 round trips. The Windows program itself is not run.
+- 25 programs of ARM64 Linux (`bash`, `tar`, `make`, `grep` and others) were read without a crash: 4,386 functions, 99% complete, 83% without `goto`.
+- Two small Windows ARM64 programs built with Microsoft compilers were read without a crash: 1,011 functions, 92% complete. More than half of the others are support functions of the compiler that set up the floating point unit or stop the program.
+- On a program that contains the whole C library, 103,000 instructions, the names match those of `objdump`. The 0.3% that are not known belong to SVE, SME and memory tags.
+
+Beyond the plan:
+
+- `ld2`, `ld3`, `ld4` and their opposites, which compilers use for arrays of small records, and table lookups (`tbl`).
+- Tests done in one block and used in another are now done where the values are known. This also removed unknown values on x64.
+- A loop that stops at the end of a global array names that array, not the variable that happens to follow it.
+
+Known limits:
+
+- Atomic operations are shown as ordinary reads and writes.
+- A fused multiply and add is shown as `a + b * c`, which rounds once more.
+- A structure returned in two registers loses its second half, as on x64.

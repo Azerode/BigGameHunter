@@ -3,6 +3,7 @@
 use super::ir::*;
 use super::lift::Lifter;
 use super::simplify::simplify;
+use crate::arm64::{self, Op, Source};
 use crate::image::{Abi, Image};
 use crate::model::SwitchTable;
 use crate::x64::{Insn, Operand};
@@ -10,10 +11,22 @@ use std::collections::BTreeMap;
 
 const MAX_CASES: u64 = 4096;
 
+/// Constant that an instruction compares a register with.
+fn compared(i: &Insn) -> Option<u64> {
+    if let (true, Op::AddSub { sub: true, flags: true, b: Source::Imm(v), .. }) = (i.word != 0, arm64::decode(i.word, i.addr)) {
+        return Some(v);
+    }
+    match i.operands.get(1) {
+        Some(Operand::Imm(v)) if *v >= 0 => Some(*v as u64),
+        _ => None,
+    }
+}
+
 /// How the table stores its targets.
 enum Entry {
-    /// 32-bit offsets added to a base address.
-    Offset(u64),
+    /// Distances of `size` bytes, counted in units of `scale` bytes and added
+    /// to a base address.
+    Offset { base: u64, size: u8, signed: bool, scale: u64 },
     Address,
 }
 
@@ -51,10 +64,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     }
     // Some compilers compare with a subtraction whose result is not used.
     let subtracts = |i: &&&Insn| i.name == "sub" && std::ptr::eq(**i, before[0]);
-    let limit = before.iter().find(|i| i.name == "cmp" || subtracts(i)).and_then(|i| match i.operands.get(1) {
-        Some(Operand::Imm(v)) if *v >= 0 => Some(*v as u64),
-        _ => None,
-    })?;
+    let limit = before.iter().find(|i| i.name == "cmp" || subtracts(i) || i.word != 0 && compared(i).is_some()).and_then(|i| compared(i))?;
     let count = match guard.cond? {
         7 => limit + 1,
         3 => limit,
@@ -109,7 +119,11 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     let mut targets = Vec::new();
     for i in 0..count {
         let t = match entry {
-            Entry::Offset(base) => base.wrapping_add(sign_extend(image.read_uint(table + i * 4, 4)?, 4) as u64) & mask(image.abi.word()),
+            Entry::Offset { base, size, signed, scale } => {
+                let entry = image.read_uint(table + i * u64::from(size), size.into())?;
+                let distance = if signed { sign_extend(entry, size) as u64 } else { entry };
+                base.wrapping_add(distance.wrapping_mul(scale)) & mask(image.abi.word())
+            }
             Entry::Address => {
                 let word = u64::from(image.abi.word());
                 image.read_uint(table + i * word, word)?
@@ -177,6 +191,9 @@ fn constant(e: &Expr) -> Option<u64> {
 /// Splits `table + index * scale`, whatever the order of the terms.
 fn scaled(e: &Expr, scale: u64) -> Option<(u64, &Expr)> {
     let Expr::Bin(Bin::Add, _, a, b) = e else { return None };
+    if scale == 1 {
+        return constant(a).map(|t| (t, &**b)).or_else(|| Some((constant(b)?, &**a)));
+    }
     for (t, i) in [(a, b), (b, a)] {
         if let (Some(table), Expr::Bin(Bin::Mul, _, index, s)) = (constant(t), &**i) {
             if s.is_const(scale) {
@@ -195,6 +212,11 @@ fn scaled(e: &Expr, scale: u64) -> Option<(u64, &Expr)> {
     None
 }
 
+/// Distances as x86 compilers store them.
+fn near(base: u64) -> Entry {
+    Entry::Offset { base, size: 4, signed: true, scale: 1 }
+}
+
 fn parts(target: &Expr) -> Option<(u64, Entry, &Expr)> {
     match target {
         Expr::Load { addr, size: size @ (4 | 8), .. } => {
@@ -206,18 +228,28 @@ fn parts(target: &Expr) -> Option<(u64, Entry, &Expr)> {
             for (base, offset) in [(a, b), (b, a)] {
                 if let (Some(base), Expr::Load { addr, size: 4, .. }) = (constant(base), &**offset) {
                     let (table, index) = scaled(addr, 4)?;
-                    return Some((table, Entry::Offset(base), index));
+                    return Some((table, near(base), index));
                 }
             }
             None
         }
         Expr::Bin(Bin::Add, 8, a, b) => {
             for (base, offset) in [(a, b), (b, a)] {
-                if let (Some(base), Expr::Cast(_, 4, 8, load)) = (constant(base), &**offset) {
-                    if let Expr::Load { addr, size: 4, .. } = &**load {
-                        let (table, index) = scaled(addr, 4)?;
-                        return Some((table, Entry::Offset(base), index));
-                    }
+                let Some(base) = constant(base) else { continue };
+                let (offset, scale) = match &**offset {
+                    Expr::Bin(Bin::Mul, _, x, c) => (&**x, c.as_const()?),
+                    Expr::Bin(Bin::Shl, _, x, c) => (&**x, 1 << c.as_const().filter(|c| *c < 8)?),
+                    x => (x, 1),
+                };
+                let mut signed = None;
+                let mut load = offset;
+                while let Expr::Cast(kind @ (Cast::Zext | Cast::Sext), _, _, x) = load {
+                    signed = Some(*kind == Cast::Sext);
+                    load = x;
+                }
+                if let (Some(signed), Expr::Load { addr, size: size @ (1 | 2 | 4), .. }) = (signed, load) {
+                    let (table, index) = scaled(addr, (*size).into())?;
+                    return Some((table, Entry::Offset { base, size: *size, signed, scale }, index));
                 }
             }
             None

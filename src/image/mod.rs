@@ -6,7 +6,7 @@
 mod elf;
 mod pe;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,9 +65,22 @@ pub enum Abi {
     Win64,
     /// 32-bit x86: parameters on the stack, on both systems.
     X86,
+    /// ARM64 on Linux.
+    Arm64,
+    /// ARM64 on Windows.
+    WinArm64,
 }
 
 impl Abi {
+    pub fn is_arm64(self) -> bool {
+        matches!(self, Abi::Arm64 | Abi::WinArm64)
+    }
+
+    /// Whether system calls and C types are those of 64-bit Windows.
+    pub fn is_win64(self) -> bool {
+        matches!(self, Abi::Win64 | Abi::WinArm64)
+    }
+
     /// Size of an address and of a stack slot, in bytes.
     pub fn word(self) -> u8 {
         if self == Abi::X86 { 4 } else { 8 }
@@ -75,7 +88,7 @@ impl Abi {
 
     /// Size of the C type `long`, in bytes.
     pub fn long(self) -> u8 {
-        if self == Abi::SysV { 8 } else { 4 }
+        if matches!(self, Abi::SysV | Abi::Arm64) { 8 } else { 4 }
     }
 }
 
@@ -134,6 +147,8 @@ pub struct Image {
     pub unwind: Vec<(u64, u64)>,
     /// Value that position independent x86 code keeps in `ebx`.
     pub got: Option<u64>,
+    /// Places where the system writes an address when it loads the program.
+    pub pointers: BTreeSet<u64>,
     /// The file contains .NET metadata.
     pub dotnet: bool,
 }
@@ -147,6 +162,11 @@ impl Image {
         } else {
             err("not a Windows PE or Linux ELF file")
         }
+    }
+
+    /// Whether a value found at a place in memory looks like an address.
+    pub fn is_address(&self, place: u64, value: u64) -> bool {
+        (value >= 0x1000 || value != 0 && self.pointers.contains(&place)) && self.section_at(value).is_some()
     }
 
     pub fn section_at(&self, addr: u64) -> Option<&Section> {

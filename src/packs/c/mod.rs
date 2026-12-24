@@ -1,11 +1,12 @@
 //! The C language pack.
 
 use super::*;
+use crate::arm64::{self, Addresses, Op};
 use crate::ctype::parse_prototype;
 use crate::image::{Abi, Format};
 use crate::model::Function;
-use crate::x64::{Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
-use std::collections::HashMap;
+use crate::x64::{Insn, Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 pub struct CPack;
@@ -42,7 +43,7 @@ const NEVER_RETURN: &[&str] = &[
 const RUNTIME: &[&str] = &[
     "_start", "_init", "__gcc_register_frame", "__gcc_deregister_frame", "register_frame_ctor", "__tlregdtor",
     "mingw_get_invalid_parameter_handler", "mingw_set_invalid_parameter_handler", "_fini", "deregister_tm_clones", "register_tm_clones", "__do_global_dtors_aux",
-    "frame_dummy", "__libc_csu_init", "__libc_csu_fini", "_dl_relocate_static_pie", "mainCRTStartup",
+    "frame_dummy", "call_weak_fn", "__libc_csu_init", "__libc_csu_fini", "_dl_relocate_static_pie", "mainCRTStartup",
     "WinMainCRTStartup", "__main", "atexit", "__do_global_dtors", "__do_global_ctors", "pre_c_init",
     "pre_cpp_init", "_setargv", "_matherr", "_fpreset", "fpreset", "__report_error", "mark_section_writable",
     "__security_init_cookie", "_decode_pointer", "_encode_pointer", "safe_flush", "TlsCallback",
@@ -79,7 +80,11 @@ fn windows_start(program: &Program, entry: u64) -> Vec<(u64, String)> {
     let mut level = vec![entry];
     for _ in 0..3 {
         for f in level.iter().filter_map(|a| program.functions.get(a)) {
-            let main = if program.image.abi == Abi::X86 { main_call_x86(f) } else { main_call(f) };
+            let main = match program.image.abi {
+                Abi::X86 => main_call_x86(f),
+                Abi::WinArm64 => main_call_arm64(f),
+                _ => main_call(f),
+            };
             if let Some(main) = main.filter(|m| program.functions.get(m).is_some_and(|f| f.forwards.is_none())) {
                 let mut out = vec![(entry, "mainCRTStartup".to_string()), (main, "main".to_string())];
                 if f.addr != entry {
@@ -166,6 +171,41 @@ fn main_call_x86(f: &Function) -> Option<u64> {
     None
 }
 
+/// First argument that glibc start-up code for ARM64 gives to __libc_start_main.
+fn first_argument_arm64(program: &Program, start: &Function) -> Option<u64> {
+    let image = &program.image;
+    let mut known = Addresses::default();
+    for i in start.instructions().take_while(|i| i.name != "call") {
+        known.step(&arm64::decode(i.word, i.addr), &|a| image.read_uint(a, 8));
+    }
+    let main = known.get(0).filter(|&a| image.is_code(a))?;
+    // It may only jump to the real one.
+    let mut code = (0..2).filter_map(|i| program.decode(main + i * 4)).skip_while(|i| i.name == "endbr64");
+    Some(code.next().filter(|i| i.name == "jmp").and_then(|i| i.target()).unwrap_or(main))
+}
+
+/// A call with a 32-bit number and two pointers, all loaded just before.
+fn main_call_arm64(f: &Function) -> Option<u64> {
+    let mut sizes = [0; 32];
+    for i in f.instructions() {
+        if i.name == "call" {
+            if let (Some(target), [4, 8, 8, 0]) = (i.target(), &sizes[..4]) {
+                return Some(target);
+            }
+            sizes = [0; 32];
+            continue;
+        }
+        let op = arm64::decode(i.word, i.addr);
+        let size = match op {
+            Op::Access(a) if a.load => a.size,
+            Op::Logic { n: arm64::LAST, size, .. } => size,
+            _ => 0,
+        };
+        arm64::written(&op).into_iter().for_each(|r| sizes[usize::from(r)] = size);
+    }
+    None
+}
+
 /// A call with a 32-bit number and two pointers, all loaded just before.
 fn main_call(f: &Function) -> Option<u64> {
     const R8: u8 = 8;
@@ -204,7 +244,7 @@ impl LanguagePack for CPack {
             name: "C",
             version: "0.1.0",
             contract: CONTRACT,
-            architectures: &["x86", "x64"],
+            architectures: &["x86", "x64", "ARM64"],
             systems: &["Windows", "Linux"],
         }
     }
@@ -304,7 +344,7 @@ impl LanguagePack for CPack {
         let value = |i: usize| known.get(i).copied().flatten();
         // The mode is only given when the call may create a file.
         let creates = |flags: Option<u64>| {
-            let bits = if image.abi == Abi::Win64 { 0x100 } else { 0x40 | 0x40_0000 };
+            let bits = if image.abi.is_win64() { 0x100 } else { 0x40 | 0x40_0000 };
             usize::from(flags.is_none_or(|f| f & bits != 0))
         };
         match name {
@@ -369,6 +409,13 @@ impl LanguagePack for CPack {
                 out.push((addr, "__chkstk".to_string()));
             }
         }
+        if image.abi == Abi::WinArm64 {
+            // On ARM64, the caller reserves the memory after the call: sub sp, sp, x15, lsl #4
+            let instructions: Vec<&Insn> = program.functions.values().flat_map(|f| f.instructions()).collect();
+            let probes = instructions.windows(2).filter(|w| w[0].name == "call" && w[1].word == 0xcb2f_73ff);
+            let probes: BTreeSet<u64> = probes.filter_map(|w| w[0].target()).collect();
+            out.extend(probes.into_iter().map(|a| (a, "__chkstk".to_string())));
+        }
         let Some(entry) = image.entry else { return out };
         if image.format == Format::Pe {
             out.extend(windows_start(program, entry));
@@ -378,6 +425,10 @@ impl LanguagePack for CPack {
         out.push((entry, "_start".to_string()));
         if image.abi == Abi::X86 {
             out.extend(pushed_main(program, start).map(|a| (a, "main".to_string())));
+            return out;
+        }
+        if image.abi == Abi::Arm64 {
+            out.extend(first_argument_arm64(program, start).map(|a| (a, "main".to_string())));
             return out;
         }
         // glibc start-up code passes `main` as the first argument of __libc_start_main.

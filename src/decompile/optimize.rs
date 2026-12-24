@@ -64,7 +64,7 @@ fn read_constants(func: &mut Func, image: &Image) -> bool {
             let Some(v) = image.read_uint(a, u64::from(*size)) else { return };
             *e = if *float {
                 Expr::Float(if *size == 4 { f64::from(f32::from_bits(v as u32)) } else { f64::from_bits(v) }, *size)
-            } else if *size == image.abi.word() && v >= 0x1000 && image.section_at(v).is_some() {
+            } else if *size == image.abi.word() && image.is_address(a, v) {
                 Expr::Addr(v)
             } else {
                 Expr::int(v, *size)
@@ -174,6 +174,7 @@ fn is_trivial(e: &Expr) -> bool {
     match e {
         Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) | Expr::Thread(_) => true,
         Expr::Flags { .. } => true,
+        Expr::Select(c, x, _, 1) if matches!(**x, Expr::Flags { .. }) => is_trivial(c),
         // Tests of the x87 status word only make sense as a whole.
         e if e.nodes() < 40 && e.any(&mut |x| matches!(x, Expr::Bin(Bin::FStatus, ..))) => true,
         e if halves(e).is_some() => true,

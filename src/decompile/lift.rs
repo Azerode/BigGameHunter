@@ -26,6 +26,9 @@ pub struct Lifter<'a> {
     /// First half of a 64-bit operation in 32-bit code.
     pub(super) half: Option<Half>,
     pub(super) negated: Option<Half>,
+    /// ARM64 register whose bytes hold counts of bits, and the two halves
+    /// that were counted.
+    pub(super) counted: Option<(u8, Expr, Expr)>,
     /// The next instructions test whether a value is below another.
     pub compares: bool,
 }
@@ -58,6 +61,7 @@ impl<'a> Lifter<'a> {
             compared: None,
             half: None,
             negated: None,
+            counted: None,
             compares: false,
         }
     }
@@ -242,6 +246,9 @@ impl<'a> Lifter<'a> {
 
     pub fn insn(&mut self, i: &Insn) -> Flow {
         self.at = i.addr;
+        if i.word != 0 {
+            return self.arm64(i);
+        }
         self.addresses = matches!(i.name, "mov" | "push" | "cmp" | "add" | "sub");
         let size = i.size;
         let op = |n: usize| i.operands.get(n).copied().unwrap_or(Operand::Imm(0));

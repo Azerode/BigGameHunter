@@ -1007,6 +1007,19 @@ fn cast(kind: Cast, from: u8, to: u8, a: &Expr, f: &Func) -> Option<Expr> {
 
 /// Turns a condition code applied to flags into a comparison.
 fn condition(code: u8, flags: &Expr) -> Option<Expr> {
+    match flags {
+        Expr::Flags { op: FlagOp::ArmAdd | FlagOp::ArmLogic | FlagOp::ArmFloat, .. } => return arm_condition(code, flags),
+        // Flags that a condition selected, as in `a && b`.
+        Expr::Select(c, x, y, _) => {
+            let (yes, no) = (part_condition(code, x)?, part_condition(code, y)?);
+            return Some(match no.as_const() {
+                Some(0) => Expr::bin(Bin::LogAnd, 1, (**c).clone(), yes),
+                Some(_) => Expr::bin(Bin::LogOr, 1, not(c), yes),
+                None => Expr::Select(c.clone(), Box::new(yes), Box::new(no), 1),
+            });
+        }
+        _ => {}
+    }
     if code & 1 == 1 {
         // Odd codes are the opposite of the even code before them.
         let base = condition(code & !1, flags)?;
@@ -1087,9 +1100,64 @@ fn condition(code: u8, flags: &Expr) -> Option<Expr> {
             compare(Bin::Ne, &high, &Expr::bin(Bin::Sar, 8, low, Expr::int(63, 8)))
         }
         FlagOp::UnsignedMul | FlagOp::SignedMul => None,
+        FlagOp::ArmAdd | FlagOp::ArmLogic | FlagOp::ArmFloat => None,
         FlagOp::Bit => (code == 2).then(|| compare(Bin::Ne, r, &zero)).flatten(),
     }
     .or(Some(Expr::Unknown(1, 0)))
+}
+
+/// A condition on one of two possible flags. Constants hold the four flags of
+/// ARM64: negative, zero, carry and overflow.
+fn part_condition(code: u8, flags: &Expr) -> Option<Expr> {
+    let Expr::Const(v, _) = flags else { return condition(code, flags) };
+    let (n, z, c, v) = (v & 8 != 0, v & 4 != 0, v & 2 != 0, v & 1 != 0);
+    let holds = match code & !1 {
+        0 => v,
+        2 => !c,
+        4 => z,
+        6 => !c || z,
+        8 => n,
+        12 => n != v,
+        14 => z || n != v,
+        _ => return None,
+    };
+    Some(Expr::int(u64::from(holds != (code & 1 == 1)), 1))
+}
+
+/// Conditions after instructions whose flags differ from those of x86.
+fn arm_condition(code: u8, flags: &Expr) -> Option<Expr> {
+    let Expr::Flags { op, size, a, b, result } = flags else { return None };
+    let bin = |op, x: &Expr, y: &Expr| Expr::bin(op, *size, x.clone(), y.clone());
+    let with = |op| Expr::Flags { op, size: *size, a: a.clone(), b: b.clone(), result: result.clone() };
+    let zero = Expr::int(0, *size);
+    match (op, code) {
+        // Here the carry is set when the sum does not fit.
+        (FlagOp::ArmAdd, 2) => Some(bin(Bin::ULe, a, result)),
+        (FlagOp::ArmAdd, 3) => Some(bin(Bin::ULt, result, a)),
+        (FlagOp::ArmAdd, 6 | 7) => {
+            let above = Expr::bin(Bin::LogAnd, 1, bin(Bin::ULt, result, a), bin(Bin::Ne, result, &zero));
+            Some(if code == 7 { above } else { not(&above) })
+        }
+        (FlagOp::ArmAdd, _) => condition(code, &with(FlagOp::Add)),
+        // The carry is always clear.
+        (FlagOp::ArmLogic, 2 | 6) => Some(Expr::int(1, 1)),
+        (FlagOp::ArmLogic, 3 | 7) => Some(Expr::int(0, 1)),
+        (FlagOp::ArmLogic, _) => condition(code, &with(FlagOp::Logic)),
+        // Conditions made for "less" are true when a value is not a number.
+        (_, 0) => Some(bin(Bin::FUnordered, a, b)),
+        (_, 1) => Some(not(&bin(Bin::FUnordered, a, b))),
+        (_, 2 | 8) => Some(bin(Bin::FLt, a, b)),
+        (_, 3 | 9) => Some(not(&bin(Bin::FLt, a, b))),
+        (_, 4) => Some(bin(Bin::FEq, a, b)),
+        (_, 5) => Some(not(&bin(Bin::FEq, a, b))),
+        (_, 6) => Some(bin(Bin::FLe, a, b)),
+        (_, 7) => Some(not(&bin(Bin::FLe, a, b))),
+        (_, 12) => Some(not(&bin(Bin::FLe, b, a))),
+        (_, 13) => Some(bin(Bin::FLe, b, a)),
+        (_, 14) => Some(not(&bin(Bin::FLt, b, a))),
+        (_, 15) => Some(bin(Bin::FLt, b, a)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

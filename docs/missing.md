@@ -2,12 +2,11 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 24 December 2026, with 32-bit x86.
+Last update: 24 December 2026, with ARM64.
 
 ## Reading programs
 
-- [ ] ARM64 programs (next)
-- [ ] Names, types and structures from debugging symbols: PDB and DWARF
+- [ ] Names, types and structures from debugging symbols: PDB and DWARF (next)
 - [ ] Recognition of library code included in a program, so that it is named and hidden
 - [ ] Structures: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`
 - [ ] Named constants, such as `GENERIC_READ` instead of `0x80000000`
@@ -43,10 +42,14 @@ Last update: 24 December 2026, with 32-bit x86.
 ## Known weaknesses
 
 - [ ] On Windows, the analysis process is not cut off from files and the network
-- [ ] Programs built with Microsoft compilers were never tested
-- [ ] About 3 to 4% of the functions of optimised programs have a value or an instruction that is not recovered. They say so
-- [ ] 9 to 16% of the functions of optimised programs still use `goto`
+- [ ] Programs built with Microsoft compilers are hardly tested: three small ones were read, and their source was not available to compare
+- [ ] About 3 to 4% of the functions of optimised programs have a value or an instruction that is not recovered (1% on ARM64 Linux). They say so
+- [ ] 9 to 17% of the functions of optimised programs still use `goto`
 - [ ] Vectorised loops are correct but long
 - [ ] 64-bit values in 32-bit programs sometimes appear as two halves
+- [ ] A structure returned in two registers loses its second half
+- [ ] ARM64: the SVE and SME instructions of recent processors, half precision numbers, and ARM64EC programs
+- [ ] ARM64: atomic operations are shown as ordinary reads and writes
+- [ ] ARM64 programs for Windows were read but never run here, so only their logic was checked, from programs compiled for the test
 - [ ] A 32-bit Clang program at `-O1` gives C that does not compile again
 - [ ] Results are not yet compared with other decompilers, nor names and types with the true source

@@ -137,7 +137,7 @@ fn parse_type(text: &str, abi: Abi) -> Option<CType> {
         "off_t" => CType::Int(abi.word(), true),
         "pid_t" | "BOOL" => CType::Int(4, true),
         "mode_t" | "uid_t" | "gid_t" | "socklen_t" | "DWORD" => CType::Int(4, false),
-        "wchar_t" if abi == Abi::Win64 => CType::Int(2, false),
+        "wchar_t" if abi.is_win64() => CType::Int(2, false),
         "wchar_t" => CType::Int(4, true),
         "HANDLE" => CType::Void.pointer(),
         "callback" => CType::Function,

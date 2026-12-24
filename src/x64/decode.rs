@@ -200,6 +200,7 @@ impl Decoder<'_> {
             repeat: Repeat::None,
             lock: self.lock,
             operands,
+            word: 0,
         }
     }
 

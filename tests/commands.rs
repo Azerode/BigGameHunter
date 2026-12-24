@@ -93,8 +93,8 @@ fn stripped_programs_keep_their_functions() {
     let native = common::compiler();
     let mut compilers: Vec<(&str, &str)> = native.into_iter().map(|c| (c, "-g0")).collect();
     compilers.extend(native.filter(|c| common::makes_x86(c)).map(|c| (c, "-m32")));
-    let windows = ["x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc"];
-    compilers.extend(windows.into_iter().filter(|c| common::installed(c)).map(|c| (c, "-g0")));
+    let others = ["x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc", "aarch64-linux-gnu-gcc"];
+    compilers.extend(others.into_iter().filter(|c| common::installed(c)).map(|c| (c, "-g0")));
     for (cc, target) in compilers {
         let full = build_with(cc, "full", "calls.c", &["-O0", target]);
         compare_stripped(&full, &build_with(cc, "stripped", "calls.c", &["-O0", target, "-s"]));
