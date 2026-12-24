@@ -931,6 +931,11 @@ fn condition(code: u8, flags: &Expr) -> Option<Expr> {
             6 => compare(Bin::ULe, a, b),
             12 => compare(Bin::SLt, a, b),
             14 => compare(Bin::SLe, a, b),
+            // The sign of the result is not the sign of the true difference.
+            0 => {
+                let differ = |x: &Expr, y: &Expr| Expr::bin(Bin::Xor, size, x.clone(), y.clone());
+                compare(Bin::SLt, &Expr::bin(Bin::And, size, differ(a, b), differ(a, r)), &zero)
+            }
             _ => None,
         },
         FlagOp::Logic => match code {
@@ -942,7 +947,28 @@ fn condition(code: u8, flags: &Expr) -> Option<Expr> {
             _ => None,
         },
         FlagOp::Add if code == 2 => compare(Bin::ULt, r, a),
-        FlagOp::Add | FlagOp::Result => on_result,
+        FlagOp::Add if code == 0 => {
+            let differ = |x: &Expr, y: &Expr| Expr::bin(Bin::Xor, size, x.clone(), y.clone());
+            compare(Bin::SLt, &Expr::bin(Bin::And, size, differ(a, r), differ(b, r)), &zero)
+        }
+        // Signed additions of a program do not overflow.
+        FlagOp::Add | FlagOp::Result => match code {
+            12 => compare(Bin::SLt, r, &zero),
+            14 => compare(Bin::SLe, r, &zero),
+            _ => on_result,
+        },
+        FlagOp::UnsignedMul if code <= 2 => compare(Bin::Ne, &Expr::bin(Bin::UMulHigh, size, a.clone(), b.clone()), &zero),
+        FlagOp::SignedMul if code <= 2 && size < 8 => {
+            let wide = |e: &Expr| Expr::cast(Cast::Sext, size, 8, e.clone());
+            let short = Expr::bin(Bin::Mul, size, a.clone(), b.clone());
+            Some(Expr::bin(Bin::Ne, 8, Expr::bin(Bin::Mul, 8, wide(a), wide(b)), wide(&short)))
+        }
+        FlagOp::SignedMul if code <= 2 => {
+            let high = Expr::bin(Bin::SMulHigh, 8, a.clone(), b.clone());
+            let low = Expr::bin(Bin::Mul, 8, a.clone(), b.clone());
+            compare(Bin::Ne, &high, &Expr::bin(Bin::Sar, 8, low, Expr::int(63, 8)))
+        }
+        FlagOp::UnsignedMul | FlagOp::SignedMul => None,
         FlagOp::Bit => (code == 2).then(|| compare(Bin::Ne, r, &zero)).flatten(),
     }
     .or(Some(Expr::Unknown(1, 0)))

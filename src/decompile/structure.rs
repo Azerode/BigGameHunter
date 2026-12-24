@@ -392,6 +392,19 @@ fn make_if(c: Expr, mut a: Vec<Node>, mut b: Vec<Node>) -> Vec<Node> {
     vec![Node::If(c, a, b)]
 }
 
+pub fn count_gotos(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Node::Goto(_) => 1,
+            Node::If(_, a, b) => count_gotos(a) + count_gotos(b),
+            Node::While(_, a) | Node::DoWhile(a, _) | Node::For(_, _, _, a) | Node::Loop(a) => count_gotos(a),
+            Node::Switch(_, cases) => cases.iter().map(|c| count_gotos(&c.body)).sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn size(nodes: &[Node]) -> usize {
     nodes
         .iter()

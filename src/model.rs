@@ -178,7 +178,8 @@ impl Program {
                     *how = (*how).min(Found::Startup);
                 }
                 self.find_parts(&starts);
-                starts.retain(|a, _| !self.parts.contains_key(a));
+                // Starts that were only guessed may lie inside a function that is now whole.
+                starts.retain(|a, how| !self.parts.contains_key(a) && *how != Found::Called);
             }
             let found: HashSet<u64> = self.functions.values().filter(|f| !f.returns).map(|f| f.addr).collect();
             if found == no_return && round > 0 {

@@ -108,6 +108,9 @@ pub enum FlagOp {
     Sub,
     Add,
     Logic,
+    /// Products that may not fit in the operand size.
+    UnsignedMul,
+    SignedMul,
     /// Only the result is meaningful.
     Result,
     Bit,

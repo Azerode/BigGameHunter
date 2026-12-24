@@ -15,6 +15,7 @@ mod lift;
 mod optimize;
 mod signature;
 mod simplify;
+mod split;
 mod ssa;
 mod structure;
 pub mod switch;
@@ -142,6 +143,7 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
         optimize::merge_blocks(&mut body.func);
         optimize::duplicate_returns(&mut body.func);
         optimize::merge_blocks(&mut body.func);
+        split::avoid_gotos(&mut body.func);
         body
     });
     for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {

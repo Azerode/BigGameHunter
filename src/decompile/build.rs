@@ -8,7 +8,7 @@ use super::Context;
 use crate::ctype::CType;
 use crate::image::Abi;
 use crate::model::{Function, Program};
-use crate::x64::{Insn, Operand, RAX, RSP};
+use crate::x64::{Insn, Operand, RegClass, RAX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Memory in the stack frame whose address is used, such as an array.
@@ -42,23 +42,27 @@ pub fn build(source: &Function, cx: &Context) -> Built {
 }
 
 /// Number of named parameters of a function that accepts more arguments.
-/// Such a function tests `al` and saves the other argument registers together.
+/// Such a function tests `al`, then saves every argument register.
 pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
     if abi != Abi::SysV {
         return None;
     }
     let mut saved: HashMap<usize, i64> = HashMap::new();
     let mut tests_al = false;
+    let mut vectors: HashSet<u8> = HashSet::new();
     for i in source.instructions().take(60).take_while(|i| i.name != "call") {
         match (i.name, &i.operands[..]) {
             ("mov", [Operand::Mem(m), Operand::Reg(r)]) if r.size == 8 && !m.rip => {
                 saved.entry(r.num as usize).or_insert(m.disp);
             }
             ("test", [Operand::Reg(a), Operand::Reg(b)]) if a == b && a.num == RAX && a.size == 1 => tests_al = true,
+            ("movaps", [Operand::Mem(_), Operand::Reg(r)]) if r.class == RegClass::Vector && r.num < 8 => {
+                vectors.insert(r.num);
+            }
             _ => {}
         }
     }
-    if !tests_al {
+    if !tests_al || vectors.len() < 8 {
         return None;
     }
     let registers = int_registers(abi);
@@ -341,6 +345,13 @@ fn resolve_callee(
             if let Some(import) = &f.forwards {
                 return (Callee::Import(import.clone()), cx.library(import), Some(import.clone()));
             }
+            // A specialised copy of a library function with variable arguments
+            // still takes them all.
+            if let Some((name, _)) = f.name.split_once("_constprop_") {
+                if let Some(s) = cx.library(name).filter(|s| s.variadic) {
+                    return (Callee::Import(name.to_string()), Some(s), Some(name.to_string()));
+                }
+            }
             // The program's own functions win over library names, unless the
             // name belongs to code the compiler added.
             let library = if cx.program.pack.is_runtime(&f.name) { cx.library(&f.name) } else { None };
@@ -361,6 +372,8 @@ enum Known {
     Stack(i64),
     Const(u64),
     Addr(u64),
+    /// The random value that guards the stack frame.
+    Guard,
 }
 
 /// Evaluates an expression to a stack address or constant, when possible.
@@ -369,6 +382,7 @@ fn evaluate(e: &Expr, state: &[Option<Known>]) -> Option<Known> {
         Expr::Const(v, _) => Some(Known::Const(*v)),
         Expr::Addr(a) => Some(Known::Addr(*a)),
         Expr::Stack(k) => Some(Known::Stack(*k)),
+        Expr::Unknown(8, STACK_GUARD) => Some(Known::Guard),
         Expr::Var(v) => *state.get(*v)?,
         Expr::Cast(kind @ (Cast::Zext | Cast::Sext | Cast::Trunc), from, to, x) => match evaluate(x, state)? {
             Known::Const(v) if *kind == Cast::Sext => Some(Known::Const(sign_extend(v, *from) as u64 & mask(*to))),
@@ -485,8 +499,10 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
 fn substitute(e: &mut Expr, state: &[Option<Known>]) {
     e.visit_mut(&mut |e| {
         if let Expr::Var(v) = e {
-            if let Some(Some(Known::Stack(k))) = state.get(*v) {
-                *e = Expr::Stack(*k);
+            match state.get(*v) {
+                Some(Some(Known::Stack(k))) => *e = Expr::Stack(*k),
+                Some(Some(Known::Guard)) => *e = Expr::Unknown(8, STACK_GUARD),
+                _ => {}
             }
         }
     });
@@ -676,7 +692,29 @@ struct Slot {
 /// Damaged code can reach any distance above the stack.
 const MAX_STACK_PARAMS: i64 = 127;
 
+/// The slot that keeps the random guard of the stack frame is not part of the
+/// program. Returns its position.
+fn remove_guard(func: &mut Func) -> Option<i64> {
+    let guard = |s: &Stmt| match s {
+        Stmt::Store { addr: Expr::Stack(k), size: 8, value: Expr::Unknown(_, STACK_GUARD), .. } => Some(*k),
+        _ => None,
+    };
+    let slot = func.blocks.iter().flat_map(|b| &b.stmts).find_map(guard)?;
+    for b in &mut func.blocks {
+        b.stmts.retain(|s| guard(s) != Some(slot));
+    }
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            if matches!(e, Expr::Load { addr, size: 8, .. } if **addr == Expr::Stack(slot)) {
+                *e = Expr::Unknown(8, STACK_GUARD);
+            }
+        })
+    });
+    Some(slot)
+}
+
 fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
+    let guard = remove_guard(func);
     let slots = collect_slots(func);
     let escapes = collect_escapes(cx, func);
     let mut objects: Vec<StackObject> = Vec::new();
@@ -710,6 +748,7 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
             None if start < 0 => 0,
             None => i64::MAX,
         };
+        let boundary = guard.filter(|&g| g > start).map_or(boundary, |g| g.min(boundary));
         let (known, exact) = escapes[&start];
         if known > 0 {
             objects.push(StackObject { start, end: start + known as i64 });

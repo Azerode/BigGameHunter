@@ -244,15 +244,17 @@ impl<'a> Lifter<'a> {
                 let high = if i.name == "mul" { Bin::UMulHigh } else { Bin::SMulHigh };
                 let gp = |num| Reg { class: RegClass::Gp, num, size };
                 self.write_reg(&gp(RAX), Expr::bin(Bin::Mul, size, a.clone(), b.clone()));
-                self.write_reg(&gp(RDX), Expr::bin(high, size, a, b));
-                self.set(FLAGS, Expr::Unknown(1, 0));
+                self.write_reg(&gp(RDX), Expr::bin(high, size, a.clone(), b.clone()));
+                let kind = if i.name == "mul" { FlagOp::UnsignedMul } else { FlagOp::SignedMul };
+                self.flags(kind, size, a, b, Expr::int(0, size));
             }
             "imul" => {
                 let (x, y) = if i.operands.len() == 3 { (op(1), op(2)) } else { (op(0), op(1)) };
                 let a = self.read(&x, size);
                 let b = self.read(&y, size);
-                self.write(&op(0), Expr::bin(Bin::Mul, size, a, b));
-                self.set(FLAGS, Expr::Unknown(1, 0));
+                let (a, b) = (self.temp(a), self.temp(b));
+                self.write(&op(0), Expr::bin(Bin::Mul, size, a.clone(), b.clone()));
+                self.flags(FlagOp::SignedMul, size, a, b, Expr::int(0, size));
             }
             "div" | "idiv" => {
                 if size == 1 {
@@ -411,7 +413,9 @@ impl<'a> Lifter<'a> {
             "adc" | "sbb" => {
                 let carry = Expr::cast(Cast::Zext, 1, size, self.cond(2));
                 let op = if i.name == "adc" { Bin::Add } else { Bin::Sub };
-                let r = Expr::bin(op, size, bin(op), carry);
+                // `sbb x, x` only depends on the carry.
+                let base = if i.name == "sbb" && x == y { Expr::int(0, size) } else { bin(op) };
+                let r = Expr::bin(op, size, base, carry);
                 let r = self.temp(r);
                 self.write(&x, r.clone());
                 self.flags(FlagOp::Result, size, r.clone(), Expr::int(0, size), r);

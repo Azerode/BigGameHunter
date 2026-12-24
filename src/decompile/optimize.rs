@@ -18,6 +18,8 @@ pub fn optimize(func: &mut Func, image: &Image) {
         split_lanes(func);
         clean(func, image);
     }
+    drop_leftovers(func);
+    clean(func, image);
     narrow(func);
     clean(func, image);
     retype_floats(func);
@@ -804,6 +806,59 @@ fn retype_floats(func: &mut Func) {
             func.vars[v].float = true;
         }
     }
+}
+
+/// Instructions that set one byte of a register keep the rest of its old value.
+/// When that old value has no other use, the compiler did not mean to keep it.
+fn drop_leftovers(func: &mut Func) {
+    /// The old value in `(old & upper bits) | new low bits`.
+    fn old_value(e: &mut Expr) -> Option<&mut Expr> {
+        let Expr::Bin(Bin::Or, size, kept, low) = e else { return None };
+        let Expr::Cast(Cast::Zext, from @ (1 | 2), _, _) = **low else { return None };
+        let Expr::Bin(Bin::And, _, old, bits) = &mut **kept else { return None };
+        let inner = match &**old {
+            Expr::Cast(Cast::Trunc, _, _, x) => x,
+            x => x,
+        };
+        let plain = matches!(inner, Expr::Var(_) | Expr::Unknown(..));
+        (plain && bits.is_const(mask(*size) & !mask(from))).then_some(&mut **old)
+    }
+    let mut meant = vec![true; func.vars.len()];
+    for v in 0..meant.len() {
+        // Values received on entry have no definition.
+        meant[v] = !matches!(func.vars[v].origin, Origin::Register(_));
+    }
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, e) = s {
+            meant[*v] = !matches!(e, Expr::Call(_));
+        }
+    }
+    for p in func.blocks.iter().flat_map(|b| &b.phis) {
+        meant[p.var] = true;
+    }
+    let mut merged = vec![0; func.vars.len()];
+    let uses = func.use_counts();
+    let mut visit = |replace: bool, merged: &mut Vec<usize>| {
+        func.for_each_expr_mut(&mut |e| {
+            e.visit_mut(&mut |e| {
+                let Some(old) = old_value(e) else { return };
+                let mut var = None;
+                old.visit(&mut |x| {
+                    if let Expr::Var(v) = x {
+                        var = Some(*v);
+                    }
+                });
+                match var {
+                    Some(v) if !replace => merged[v] += 1,
+                    Some(v) if meant[v] || merged[v] < uses[v] => {}
+                    None if !replace => {}
+                    _ => *old = Expr::int(0, 8),
+                }
+            })
+        });
+    };
+    visit(false, &mut merged);
+    visit(true, &mut merged);
 }
 
 /// Replaces variables whose upper bits are never used by smaller ones.
