@@ -44,6 +44,9 @@ pub trait LanguagePack: Sync {
     /// positions of the arguments to leave out.
     fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])>;
 
+    /// Argument that gives the size of the memory another argument points to.
+    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize>;
+
     /// Header that declares a standard library function.
     fn header(&self, name: &str) -> Option<&'static str>;
 

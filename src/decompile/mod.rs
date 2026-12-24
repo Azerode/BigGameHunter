@@ -42,6 +42,12 @@ impl Context<'_> {
 
     /// Bytes a called function accesses through one of its pointer arguments.
     fn argument_extent(&self, call: &Call, index: usize) -> Option<u64> {
+        if let Callee::Import(name) = &call.callee {
+            let size = self.program.pack.size_argument(name, index).and_then(|i| call.args.get(i));
+            if let Some(size) = size.and_then(Expr::as_const).filter(|s| *s > 0 && *s < 1 << 24) {
+                return Some(size);
+            }
+        }
         match (&call.callee, call.types.get(index)) {
             (_, Some(CType::Pointer(t))) => match **t {
                 CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),

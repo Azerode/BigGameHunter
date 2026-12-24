@@ -303,6 +303,14 @@ impl LanguagePack for CPack {
         })
     }
 
+    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize> {
+        match (name, pointer) {
+            ("memset" | "memchr", 0) | ("memcpy" | "memmove" | "memcmp", 0 | 1) => Some(2),
+            ("fgets" | "snprintf", 0) => Some(1),
+            _ => None,
+        }
+    }
+
     fn header(&self, name: &str) -> Option<&'static str> {
         self.declaration(name).map(|d| d.0)
     }

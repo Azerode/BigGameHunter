@@ -203,12 +203,23 @@ fn called_import(cx: &Context, source: &Function, insn: &Insn) -> Option<String>
         return Some(import.to_string());
     }
     let Some(Operand::Reg(r)) = insn.operands.first() else { return None };
-    let mut found = None;
-    for i in source.instructions() {
-        let writes = matches!(i.operands.first(), Some(Operand::Reg(x)) if x.num == r.num && x.class == r.class);
-        if !writes || matches!(i.name, "push" | "pop" | "call" | "jmp" | "cmp" | "test") {
-            continue;
+    let writes = |i: &Insn| {
+        matches!(i.operands.first(), Some(Operand::Reg(x)) if x.num == r.num && x.class == r.class)
+            && !matches!(i.name, "push" | "pop" | "call" | "jmp" | "cmp" | "test")
+    };
+    // The last value set just before the call.
+    let mut next = insn.addr;
+    for (&addr, i) in source.code.range(..insn.addr).rev() {
+        if i.end() != next || source.leaders.contains(&next) || i.name == "call" {
+            break;
         }
+        if writes(i) {
+            return slot(i.operands.get(1)).filter(|_| i.name == "mov").map(str::to_string);
+        }
+        next = addr;
+    }
+    let mut found = None;
+    for i in source.instructions().filter(|i| writes(i)) {
         let import = slot(i.operands.get(1)).filter(|_| i.name == "mov")?;
         if found.as_ref().is_some_and(|f| f != import) {
             return None;
@@ -578,7 +589,10 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
         }
     }
 
-    let starts: Vec<i64> = escapes.keys().copied().collect();
+    // The end of an array, kept in a register to stop a loop, is no object.
+    let only_kept = addresses_only_kept(func, &escapes);
+    let starts: Vec<i64> =
+        escapes.keys().copied().filter(|k| !only_kept.contains(k) || slots.contains_key(k)).collect();
     for (i, &start) in starts.iter().enumerate() {
         let boundary = match starts.get(i + 1) {
             Some(&next) => next,
@@ -788,6 +802,49 @@ fn mark_outside_writes(func: &Func, slots: &mut BTreeMap<i64, Slot>) {
             }
         }
     }
+}
+
+/// Addresses that are only copied to a register, and that come right after
+/// memory the function uses.
+fn addresses_only_kept(func: &Func, escapes: &BTreeMap<i64, Option<u64>>) -> HashSet<i64> {
+    let mut kept: HashSet<i64> = HashSet::new();
+    let mut used: HashSet<i64> = HashSet::new();
+    let mut accessed: HashSet<i64> = HashSet::new();
+    let mut note = |s: &Stmt| {
+        if let Stmt::Assign(_, Expr::Stack(k)) = s {
+            kept.insert(*k);
+            return;
+        }
+        if let Stmt::Store { addr: Expr::Stack(k), size, .. } = s {
+            accessed.insert(k + i64::from(*size));
+        }
+        for e in s.exprs() {
+            // Comparing with the end of an array is the normal case.
+            if matches!(e, Expr::Flags { .. }) {
+                e.visit(&mut |e| {
+                    if let Expr::Stack(k) = e {
+                        kept.insert(*k);
+                    }
+                });
+                continue;
+            }
+            e.visit(&mut |e| match e {
+                Expr::Stack(k) => {
+                    used.insert(*k);
+                }
+                Expr::Load { addr, size, .. } => {
+                    if let Expr::Stack(k) = **addr {
+                        accessed.insert(k + i64::from(*size));
+                    }
+                }
+                _ => {}
+            });
+        }
+    };
+    func.blocks.iter().flat_map(|b| &b.stmts).for_each(&mut note);
+    let first = escapes.keys().next().copied().unwrap_or(0);
+    kept.retain(|k| !used.contains(k) && accessed.contains(k) && *k > first);
+    kept
 }
 
 /// Stack addresses used as values, with the size of the memory behind them
