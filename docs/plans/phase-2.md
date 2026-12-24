@@ -165,3 +165,30 @@ Beyond the plan:
 - On x86, an array that ends where its section does is recognised when a loop counts up to its end.
 
 Known limits: those accepted above, and the ones in [what is missing](../missing.md).
+
+## Part 5 in detail: library recognition
+
+### Approach
+
+A program linked statically contains the C library: often a thousand functions around ten of its own. Without symbols they all look alike. Signatures recognise the library ones, so that they get their real name and stay out of the output.
+
+A signature describes one function of a library: its length, a hash of its bytes, the places a linker changes, and what each of these places refers to. The bytes at those places are left out of the hash. Nothing of the library itself is stored.
+
+A new module, `src/signatures`, holds all of it. The rest of the application only learns which functions belong to a library, and their names.
+
+### Steps
+
+1. **Reading libraries.** Archives (`.a`, `.lib`) of ELF and COFF objects for x64, x86 and ARM64. Object files say exactly which bytes the linker changes. The instructions that linkers rewrite are left out as well.
+2. **A signature file.** Small, and read with the same care as any other untrusted file. `bgh signatures LIBRARY... --out FILE` makes one, so that anybody can teach BigGameHunter a library it does not know.
+3. **Finding candidates.** Every function found in the program is compared with the signatures of its processor and format.
+4. **Choosing.** Short functions are often identical. What a function calls decides between them: a match must agree with the names of the functions it leads to. A recognised function also names the ones it calls, even those too short to have a signature. When several names remain possible, none is given.
+5. **Using the result.** Recognised functions are named and hidden like the present support code, and calls to them use the declarations of the C library. What library code calls directly is library code too. `main` is found in static programs.
+6. **Included signatures.** The GNU C library of several distributions, musl, and the support code of MinGW and GCC. Each comes from public packages, and the script that made them is kept in the repository.
+7. **Other libraries.** `--signatures FILE` adds one for a run. `identify` lists the libraries recognised.
+8. **Tests.** Static programs are built, stripped and read, and the names found are compared with the symbols that were removed. A wrong name counts as a failure; a missing one lowers the score. Damaged libraries and signature files join the test of damaged files.
+
+### Limits accepted in this part
+
+- The static runtime of Microsoft compilers is not public, so its signatures cannot be made here. Anybody with Visual Studio can make them with the command above.
+- A library compiled with other options has other bytes, and is not recognised.
+- C++ libraries wait for the phase that reads C++.
