@@ -101,9 +101,9 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     if command == "identify" {
         return Ok(identify(&image, &options));
     }
-    if !matches!(image.arch, Arch::X64 | Arch::X86) {
+    if !matches!(image.arch, Arch::X64 | Arch::X86 | Arch::Arm64) {
         return Err(format!(
-            "this is a {} program. This version only analyses x64 and x86; `bgh identify` works on it",
+            "this is a {} program. This version only analyses x64, x86 and ARM64; `bgh identify` works on it",
             image.arch.describe()
         ));
     }

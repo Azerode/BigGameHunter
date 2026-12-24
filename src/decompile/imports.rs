@@ -8,6 +8,7 @@ use super::Context;
 use super::ir::VECTOR;
 use super::signature::clobbered;
 use super::stackargs;
+use crate::arm64::{self, Address, Addresses, Op};
 use crate::model::Function;
 use crate::x64::*;
 use std::collections::BTreeMap;
@@ -22,6 +23,8 @@ struct State<'a> {
     imports: [Option<&'a str>; 32],
     stack: [Option<i64>; 32],
     slots: BTreeMap<i64, &'a str>,
+    /// Addresses in the registers of ARM64 code.
+    addresses: Addresses,
     /// Size of an address.
     word: i64,
 }
@@ -68,10 +71,69 @@ impl<'a> State<'a> {
             self.stack[r] = self.stack[r].filter(|_| self.stack[r] == other.stack[r]);
         }
         self.slots.retain(|k, v| other.slots.get(k) == Some(v));
+        for r in 0..arm64::LAST {
+            self.addresses.set(r, self.addresses.get(r).filter(|_| self.addresses.get(r) == other.addresses.get(r)));
+        }
         *self != before
     }
 
+    /// Same as `step` for ARM64, where `call` is the only common instruction.
+    fn step_arm64(&mut self, cx: &'a Context, i: &Insn) {
+        let op = arm64::decode(i.word, i.addr);
+        let position = |s: &Self, address: Address| match address {
+            Address::Offset { n, by } | Address::Before { n, by } => Some(s.stack[usize::from(arm64::location(n))]? + by),
+            Address::After { n, .. } => s.stack[usize::from(arm64::location(n))],
+            _ => None,
+        };
+        let mut import = None;
+        let mut stack = None;
+        let mut target = None;
+        match op {
+            Op::Access(a) => {
+                let at = position(self, a.address);
+                if a.load && !a.vector && a.size == 8 {
+                    let from_table = self.addresses.place(a.address).and_then(|p| cx.program.import_at(p));
+                    import = from_table.or_else(|| self.slots.get(&at?).copied());
+                    target = Some(a.t);
+                    if let Some(second) = a.second {
+                        self.set(arm64::location(second), at.and_then(|at| self.slots.get(&(at + 8)).copied()), None);
+                    }
+                } else if a.load && !a.vector {
+                    target = Some(a.t);
+                } else if let Some(at) = at.filter(|_| !a.load) {
+                    for (t, by) in [Some(a.t), a.second].into_iter().flatten().zip([0, i64::from(a.size)]) {
+                        let kept = if a.vector { None } else { self.imports[usize::from(arm64::location(t))] };
+                        self.store(at + by, a.size, kept.filter(|_| t != arm64::LAST && a.size == 8));
+                    }
+                }
+                if let Address::Before { n, by } | Address::After { n, by } = a.address {
+                    let base = arm64::location(n);
+                    self.set(base, None, self.stack[usize::from(base)].map(|p| p + by));
+                }
+            }
+            Op::AddSub { sub, flags: false, size: 8, d, n, b: arm64::Source::Imm(v) } => {
+                let by = if sub { -(v as i64) } else { v as i64 };
+                let to = self.stack[usize::from(arm64::location(n))].map(|p| p + by);
+                self.set(arm64::location(d), None, to);
+            }
+            Op::Logic { op: arm64::Logic::Or, not: false, size: 8, d, n: arm64::LAST, b: arm64::Source::Shifted { m, by: 0, .. }, .. }
+                if m != arm64::LAST =>
+            {
+                let from = usize::from(arm64::location(m));
+                (import, stack, target) = (self.imports[from], self.stack[from], Some(d));
+            }
+            _ => arm64::written(&op).into_iter().for_each(|r| self.set(arm64::location(r), None, None)),
+        }
+        if let Some(t) = target.filter(|t| *t != arm64::LAST) {
+            self.set(arm64::location(t), import, stack);
+        }
+        self.addresses.step(&op, &|_| None);
+    }
+
     fn step(&mut self, cx: &'a Context, source: &Function, i: &Insn, word: u8) {
+        if i.word != 0 && i.name != "call" {
+            return self.step_arm64(cx, i);
+        }
         let bytes = i64::from(word);
         match (i.name, &i.operands[..]) {
             ("cmp" | "test" | "nop" | "endbr32" | "endbr64" | "j" | "jmp" | "ret", _) => {}
@@ -81,6 +143,7 @@ impl<'a> State<'a> {
                 self.move_stack(stackargs::cleanup(cx, source, i, i.target(), import).removed);
                 for r in clobbered(cx.program.image.abi).into_iter().filter(|&r| r < VECTOR) {
                     self.set(r as u8, None, None);
+                    self.addresses.set(arm64::location(r as u8), None);
                 }
             }
             ("push", [o]) => {
@@ -161,10 +224,10 @@ pub fn through_pointers(cx: &Context, source: &Function) -> BTreeMap<u64, String
         _ => false,
     };
     let loads = |i: &Insn| matches!((i.name, &i.operands[..]), ("mov", [Operand::Reg(_), Operand::Mem(m)]) if m.rip && cx.program.import_at(m.disp as u64).is_some());
-    if !source.instructions().any(indirect) || !source.instructions().any(loads) {
+    if !source.instructions().any(indirect) || !source.instructions().any(|i| i.word != 0 || loads(i)) {
         return out;
     }
-    let mut entry = State { imports: [None; 32], stack: [None; 32], slots: BTreeMap::new(), word: i64::from(word) };
+    let mut entry = State { imports: [None; 32], stack: [None; 32], slots: BTreeMap::new(), addresses: Addresses::default(), word: i64::from(word) };
     entry.stack[usize::from(RSP)] = Some(0);
     let mut before: BTreeMap<u64, State> = BTreeMap::new();
     let mut queue = vec![(source.addr, entry)];

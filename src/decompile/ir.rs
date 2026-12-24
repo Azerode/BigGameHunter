@@ -19,6 +19,23 @@ pub enum Un {
     Popcount,
     TrailingZeros,
     HighestBit,
+    /// Number of zero bits above the highest one: all of them for zero.
+    LeadingZeros,
+    ReverseBits,
+    FFloor,
+    FCeil,
+    FTrunc,
+    /// Halfway cases go away from zero.
+    FRound,
+    /// Halfway cases go to the even number.
+    FNearest,
+}
+
+impl Un {
+    pub fn is_float(self) -> bool {
+        use Un::*;
+        matches!(self, FNeg | FSqrt | FAbs | FFloor | FCeil | FTrunc | FRound | FNearest)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,8 +68,12 @@ pub enum Bin {
     FSub,
     FMul,
     FDiv,
+    /// The second operand when either one is not a number.
     FMin,
     FMax,
+    /// The other operand when one is not a number, like `fmin` and `fmax`.
+    FMinNumber,
+    FMaxNumber,
     FEq,
     FNe,
     FLt,
@@ -78,7 +99,7 @@ impl Bin {
         use Bin::*;
         matches!(
             self,
-            FAdd | FSub | FMul | FDiv | FMin | FMax | FEq | FNe | FLt | FLe | FUnordered
+            FAdd | FSub | FMul | FDiv | FMin | FMax | FMinNumber | FMaxNumber | FEq | FNe | FLt | FLe | FUnordered
         )
     }
 
@@ -96,6 +117,7 @@ pub enum Cast {
     UIntToFloat,
     /// Rounds towards zero.
     FloatToInt,
+    FloatToUInt,
     /// Rounds to nearest.
     FloatRound,
     FloatToFloat,
@@ -117,6 +139,11 @@ pub enum FlagOp {
     Result,
     Bit,
     Float,
+    /// ARM64 sets its carry the other way round for additions. Conditions keep
+    /// the numbers they have for subtractions, so they need another reading.
+    ArmAdd,
+    ArmLogic,
+    ArmFloat,
 }
 
 #[derive(Debug, Clone, PartialEq)]

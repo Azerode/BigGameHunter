@@ -43,15 +43,22 @@ pub fn int_registers(abi: Abi) -> &'static [usize] {
     match abi {
         Abi::SysV => &[7, 6, 2, 1, 8, 9],
         Abi::Win64 => &[1, 2, 8, 9],
+        // Registers 0 to 7. Location 4 is the stack pointer everywhere.
+        Abi::Arm64 | Abi::WinArm64 => &[0, 1, 2, 3, 31, 5, 6, 7],
         // Only `fastcall` and `thiscall` functions, and those that a compiler
         // only calls from the same file, use registers.
         Abi::X86 => &[0, 2, 1],
     }
 }
 
+/// Register that receives the address of a large result.
+pub fn result_address(abi: Abi) -> Option<usize> {
+    abi.is_arm64().then_some(8)
+}
+
 pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {
     match abi {
-        Abi::SysV => VECTOR..VECTOR + 8,
+        Abi::SysV | Abi::Arm64 | Abi::WinArm64 => VECTOR..VECTOR + 8,
         Abi::Win64 => VECTOR..VECTOR + 4,
         Abi::X86 => VECTOR..VECTOR + 3,
     }
@@ -63,13 +70,17 @@ pub fn clobbered(abi: Abi) -> Vec<usize> {
         Abi::SysV => vec![0, 1, 2, 6, 7, 8, 9, 10, 11],
         Abi::Win64 => vec![0, 1, 2, 8, 9, 10, 11],
         Abi::X86 => vec![0, 1, 2],
+        Abi::Arm64 | Abi::WinArm64 => (0..=18).filter(|&r| r != 4).chain([30, 31]).collect(),
     };
     let vectors = match abi {
         Abi::SysV => 16,
         Abi::Win64 => 6,
         Abi::X86 => 8,
+        Abi::Arm64 | Abi::WinArm64 => 32,
     };
-    out.extend((0..vectors).flat_map(|n| [VECTOR + n, VECTOR_HIGH + n]));
+    // Functions keep the lower half of registers 8 to 15 on ARM64.
+    let kept = |r: &usize| abi.is_arm64() && (VECTOR + 8..VECTOR + 16).contains(r);
+    out.extend((0..vectors).flat_map(|n| [VECTOR + n, VECTOR_HIGH + n]).filter(|r| !kept(r)));
     out.push(FLAGS);
     out
 }
@@ -83,11 +94,11 @@ pub fn places(abi: Abi, kinds: &[(u8, bool)]) -> Vec<Place> {
         out.push(match abi {
             Abi::Win64 if i < 4 => Place::Register(if float { VECTOR + i } else { int_registers(abi)[i] }),
             Abi::Win64 => Place::Stack(i),
-            Abi::SysV if float && vectors < 8 => {
+            Abi::SysV | Abi::Arm64 | Abi::WinArm64 if float && vectors < 8 => {
                 vectors += 1;
                 Place::Register(VECTOR + vectors - 1)
             }
-            Abi::SysV if !float && ints < 6 => {
+            Abi::SysV | Abi::Arm64 | Abi::WinArm64 if !float && ints < int_registers(abi).len() => {
                 ints += 1;
                 Place::Register(int_registers(abi)[ints - 1])
             }
@@ -95,7 +106,7 @@ pub fn places(abi: Abi, kinds: &[(u8, bool)]) -> Vec<Place> {
                 stack += usize::from(size.max(1).div_ceil(4));
                 Place::Stack(stack - usize::from(size.max(1).div_ceil(4)))
             }
-            Abi::SysV => {
+            Abi::SysV | Abi::Arm64 | Abi::WinArm64 => {
                 stack += 1;
                 Place::Stack(stack - 1)
             }
@@ -212,6 +223,8 @@ mod tests {
         assert_eq!(places(Abi::SysV, &mixed), [7, VECTOR, 6].map(Place::Register));
         assert_eq!(places(Abi::Win64, &mixed), [1, VECTOR + 1, 8].map(Place::Register));
         assert_eq!(places(Abi::X86, &mixed), [0, 1, 3].map(Place::Stack));
+        assert_eq!(places(Abi::Arm64, &mixed), [0, VECTOR, 1].map(Place::Register));
+        assert_eq!(places(Abi::Arm64, &[(8, false); 9])[8], Place::Stack(0));
         assert!(r(places(Abi::Win64, &[(8, false); 5])[4]).is_none());
     }
 
@@ -225,5 +238,7 @@ mod tests {
         assert_eq!(sizes(Abi::SysV), [8, 8, 8]);
         assert_eq!(sizes(Abi::Win64), [4, 8, 8]);
         assert_eq!(sizes(Abi::X86), [4, 4, 8]);
+        assert_eq!(sizes(Abi::Arm64), [8, 8, 8]);
+        assert_eq!(sizes(Abi::WinArm64), [4, 8, 8]);
     }
 }

@@ -1,6 +1,7 @@
 //! The program model: functions, control flow and names, independent of the
 //! source language.
 
+use crate::arm64;
 use crate::decompile::switch;
 use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::packs::{self, Detection, LanguagePack};
@@ -143,11 +144,35 @@ impl Program {
     }
 
     pub fn decode(&self, at: u64) -> Option<Insn> {
+        if self.image.arch == Arch::Arm64 {
+            let word = self.image.read_uint(at, 4).filter(|_| at % 4 == 0)?;
+            return arm64::instruction(word as u32, at);
+        }
         decode(self.image.bytes_at(at), at, self.image.arch == Arch::X64)
     }
 
     /// Name of the import reached by a stub that only jumps to it.
     fn forwarded_import(&self, addr: u64) -> Option<String> {
+        if self.image.arch == Arch::Arm64 {
+            let mut known = arm64::Addresses::default();
+            let slot = std::cell::Cell::new(None);
+            for i in 0..5 {
+                let at = addr.checked_add(i * 4)?;
+                match arm64::decode(self.decode(at)?.word, at) {
+                    arm64::Op::JumpRegister(_) => return self.image.imports.get(&slot.get()?).map(|i| i.name.clone()),
+                    // Only the few instructions that compute the address.
+                    op @ (arm64::Op::Address { .. } | arm64::Op::AddSub { .. } | arm64::Op::Access(_)) => {
+                        known.step(&op, &|a| {
+                            slot.set(Some(a));
+                            None
+                        });
+                    }
+                    arm64::Op::Hint(_) => {}
+                    _ => return None,
+                }
+            }
+            return None;
+        }
         let mut at = addr;
         for _ in 0..2 {
             let insn = self.decode(at)?;
@@ -276,6 +301,9 @@ impl Program {
             let function = self.explore(addr, how, starts, no_return);
             total += function.code.len();
             let mut references = Vec::new();
+            if self.image.arch == Arch::Arm64 {
+                references.extend(self.addresses_taken(&function).into_iter().map(|a| (a, Found::Referenced)));
+            }
             for insn in function.instructions() {
                 if let (true, Some(t)) = (matches!(insn.name, "call" | "jmp"), insn.target()) {
                     if !function.code.contains_key(&t) {
@@ -284,6 +312,7 @@ impl Program {
                 }
                 // The address of a function used as a value, such as a callback.
                 let address = match (insn.name, &insn.operands[..]) {
+                    _ if insn.word != 0 => continue,
                     ("lea", [_, Operand::Mem(m)]) if m.rip => m.disp as u64,
                     ("lea", [_, Operand::Mem(m)]) if m.index.is_none() => match self.image.got {
                         Some(base) if m.base.is_some() => base.wrapping_add(m.disp as u64) & 0xffff_ffff,
@@ -312,6 +341,25 @@ impl Program {
             }
             self.functions.insert(addr, function);
         }
+    }
+
+    /// Functions whose address ARM64 code computes.
+    fn addresses_taken(&self, function: &Function) -> Vec<u64> {
+        let mut known = arm64::Addresses::default();
+        let computed = function.instructions().filter_map(|i| {
+            let op = arm64::decode(i.word, i.addr);
+            known.step(&op, &|_| None).filter(|_| !matches!(op, arm64::Op::Address { page: true, .. }))
+        });
+        let mut out: Vec<u64> = computed.map(|c| c.1).collect();
+        out.retain(|a| {
+            // bti c; paciasp; stp x29, x30, [sp, #-n]!; sub sp, sp, #n
+            let starts = |w: u32| {
+                matches!(w, 0xd503_245f | 0xd503_233f) || w & 0xffc0_7fff == 0xa980_7bfd || w & 0xff00_03ff == 0xd100_03ff
+            };
+            let word = self.image.read_uint(*a, 4).filter(|_| self.image.is_code(*a) && a % 4 == 0);
+            !function.code.contains_key(a) && word.is_some_and(|w| starts(w as u32))
+        });
+        out
     }
 
     fn explore(

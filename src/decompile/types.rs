@@ -360,7 +360,7 @@ impl Body {
             Expr::Float(..) => true,
             Expr::Var(v) => self.func.vars[*v].float,
             Expr::Load { float, .. } => *float,
-            Expr::Un(op, ..) => matches!(op, Un::FNeg | Un::FAbs | Un::FSqrt),
+            Expr::Un(op, ..) => op.is_float(),
             Expr::Bin(op, ..) => op.is_float() && !op.is_compare(),
             Expr::Cast(kind, _, _, _) => {
                 matches!(kind, Cast::BitsToFloat | Cast::FloatToFloat | Cast::SIntToFloat | Cast::UIntToFloat)

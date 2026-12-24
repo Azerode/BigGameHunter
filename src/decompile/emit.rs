@@ -114,6 +114,12 @@ const HELPERS: &[(&str, &str)] = &[
     ("bgh_ror16", "static inline uint16_t bgh_ror16(uint16_t x, int n) { n &= 15; return x >> n | x << (-n & 15); }"),
     ("bgh_ror32", "static inline uint32_t bgh_ror32(uint32_t x, int n) { return x >> (n & 31) | x << (-n & 31); }"),
     ("bgh_ror64", "static inline uint64_t bgh_ror64(uint64_t x, int n) { return x >> (n & 63) | x << (-n & 63); }"),
+    ("bgh_clz32", "static inline int bgh_clz32(uint32_t x) { return x ? __builtin_clz(x) : 32; }"),
+    ("bgh_clz64", "static inline int bgh_clz64(uint64_t x) { return x ? __builtin_clzll(x) : 64; }"),
+    ("bgh_ctz32", "static inline int bgh_ctz32(uint32_t x) { return x ? __builtin_ctz(x) : 32; }"),
+    ("bgh_ctz64", "static inline int bgh_ctz64(uint64_t x) { return x ? __builtin_ctzll(x) : 64; }"),
+    ("bgh_reverse_bits32", "static inline uint32_t bgh_reverse_bits32(uint32_t x) { uint32_t y = 0; for (int i = 0; i < 32; i++) y |= (x >> i & 1) << (31 - i); return y; }"),
+    ("bgh_reverse_bits64", "static inline uint64_t bgh_reverse_bits64(uint64_t x) { uint64_t y = 0; for (int i = 0; i < 64; i++) y |= (x >> i & 1) << (63 - i); return y; }"),
     ("bgh_float_bits", "static inline uint32_t bgh_float_bits(float x) { uint32_t n; memcpy(&n, &x, 4); return n; }"),
     ("bgh_double_bits", "static inline uint64_t bgh_double_bits(double x) { uint64_t n; memcpy(&n, &x, 8); return n; }"),
     ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
@@ -632,19 +638,36 @@ impl Printer<'_> {
                 let x = self.float(a, size);
                 Text::new(format!("-{}", x.at(POSTFIX)), UNARY, x.t)
             }
-            Un::FSqrt | Un::FAbs => {
+            Un::FSqrt | Un::FAbs | Un::FFloor | Un::FCeil | Un::FTrunc | Un::FRound | Un::FNearest => {
                 self.files.header("math.h");
-                let name = match (op, size) {
-                    (Un::FSqrt, 4) => "sqrtf",
-                    (Un::FSqrt, _) => "sqrt",
-                    (_, 4) => "fabsf",
+                let name = match op {
+                    Un::FSqrt => "sqrt",
+                    Un::FFloor => "floor",
+                    Un::FCeil => "ceil",
+                    Un::FTrunc => "trunc",
+                    Un::FRound => "round",
+                    Un::FNearest => "rint",
                     _ => "fabs",
                 };
-                call(name, self.float(a, size), CType::Float(size))
+                call(&format!("{name}{}", if size == 4 { "f" } else { "" }), self.float(a, size), CType::Float(size))
             }
             Un::Bswap => call(&format!("__builtin_bswap{}", size * 8), self.typed_int(a, size, false), int(size, false)),
             Un::Popcount => call("__builtin_popcountll", self.typed_int(a, size, false), int(4, true)),
             Un::TrailingZeros => call("__builtin_ctzll", self.typed_int(a, size, false), int(4, true)),
+            Un::LeadingZeros => match a {
+                Expr::Un(Un::ReverseBits, _, x) => {
+                    let name = self.files.helper(if size == 8 { "bgh_ctz64" } else { "bgh_ctz32" });
+                    call(name, self.typed_int(x, size, false), int(4, true))
+                }
+                _ => {
+                    let name = self.files.helper(if size == 8 { "bgh_clz64" } else { "bgh_clz32" });
+                    call(name, self.typed_int(a, size, false), int(4, true))
+                }
+            },
+            Un::ReverseBits => {
+                let name = self.files.helper(if size == 8 { "bgh_reverse_bits64" } else { "bgh_reverse_bits32" });
+                call(name, self.typed_int(a, size, false), int(size, false))
+            }
             Un::HighestBit => {
                 let x = call("__builtin_clzll", self.typed_int(a, size, false), int(4, true));
                 Text::new(format!("63 - {}", x.s), 10, int(4, true))
@@ -663,7 +686,7 @@ impl Printer<'_> {
         let arithmetic = |s: &str, p: u8, x: Text, y: Text| {
             let signed = match (&x.t, &y.t) {
                 (CType::Int(m, false), _) if *m == size && size >= 4 => false,
-                (_, CType::Int(n, false)) if *n == size && size >= 4 && y.constant.is_none() => false,
+                (_, CType::Int(n, false)) if *n == size && size >= 4 => false,
                 _ => true,
             };
             let mut t = self.binary(s, p, x, y, int(size, signed));
@@ -806,6 +829,13 @@ impl Printer<'_> {
                 let (x, y) = (x.at(UNARY), y.at(UNARY));
                 Text::new(format!("{x} {s} {y} ? {x} : {y}"), TERNARY, CType::Float(size))
             }
+            Bin::FMinNumber | Bin::FMaxNumber => {
+                self.files.header("math.h");
+                let name = if op == Bin::FMinNumber { "fmin" } else { "fmax" };
+                let (x, y) = (self.float(a, size), self.float(b, size));
+                let suffix = if size == 4 { "f" } else { "" };
+                Text::new(format!("{name}{suffix}({}, {})", x.s, y.s), POSTFIX, CType::Float(size))
+            }
             Bin::FEq | Bin::FNe | Bin::FLt | Bin::FLe => {
                 let (s, p) = match op {
                     Bin::FEq => ("==", 7),
@@ -860,6 +890,7 @@ impl Printer<'_> {
             Cast::SIntToFloat => self.typed_int(x, from, true).cast(CType::Float(to)),
             Cast::UIntToFloat => self.typed_int(x, from, false).cast(CType::Float(to)),
             Cast::FloatToInt => self.float(x, from).cast(int(to, true)),
+            Cast::FloatToUInt => self.float(x, from).cast(int(to, false)),
             Cast::FloatRound => {
                 self.files.header("math.h");
                 let t = Text::new(format!("llrint({})", self.float(x, from).s), POSTFIX, int(8, true));
@@ -1258,7 +1289,7 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
     let base = "program";
     let mut header = String::from("// Generated by BigGameHunter. Names without symbols are suggestions.\n#pragma once\n\n");
     let data = write_globals(&files);
-    if cx.program.image.abi == crate::image::Abi::SysV {
+    if matches!(cx.program.image.abi, crate::image::Abi::SysV | crate::image::Abi::Arm64) {
         header.push_str("#define _GNU_SOURCE\n");
     }
     for h in files.headers.borrow().iter() {
@@ -1618,16 +1649,16 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         }
         // Only the address of the table is known to be used.
         if word == 4 && usage.sizes.is_empty() && size >= step && size % step == 0 && element == CType::Char {
-            let points = |v: u64| v >= 0x1000 && image.section_at(v).is_some();
-            if (0..size / step).all(|i| image.read_uint(addr + i * step, step).is_some_and(points)) {
+            let points = |i: u64| image.read_uint(addr + i * step, step).is_some_and(|v| image.is_address(addr + i * step, v));
+            if (0..size / step).all(points) {
                 element = int(4, true);
             }
         }
         // A table of addresses.
         if element.size(word) == word && !element.is_float() && size % step == 0 {
             let values: Vec<u64> = (0..(size / step).min(4096)).filter_map(|i| image.read_uint(addr + i * step, step)).collect();
-            let points = |v: &u64| *v != 0 && image.section_at(*v).is_some() && *v >= 0x1000;
-            if values.iter().any(points) && values.iter().all(|v| *v == 0 || points(v)) {
+            let points = |(i, v): (usize, &u64)| image.is_address(addr + i as u64 * step, *v);
+            if values.iter().enumerate().any(points) && values.iter().enumerate().all(|(i, v)| *v == 0 || points((i, v))) {
                 let text = values.iter().filter(|v| **v != 0).all(|v| string_at(image, *v).is_some());
                 element = if text { CType::Char.pointer() } else { CType::Void.pointer() };
                 for v in values.iter().filter(|v| **v != 0 && !text) {

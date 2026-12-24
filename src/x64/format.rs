@@ -1,4 +1,5 @@
 use super::*;
+use crate::arm64;
 use std::fmt;
 
 const CONDITIONS: [&str; 16] =
@@ -74,6 +75,9 @@ impl fmt::Display for Mem {
 
 impl fmt::Display for Insn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.word != 0 {
+            return f.write_str(&arm64::text(arm64::decode(self.word, self.addr)));
+        }
         if self.lock {
             f.write_str("lock ")?;
         }

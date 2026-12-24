@@ -335,3 +335,96 @@ pub fn fixed(at: u64, size: u8) -> Operand {
 pub fn common_condition(cond: u8) -> u8 {
     [4, 5, 3, 2, 8, 9, 0, 1, 7, 6, 13, 12, 15, 14, 14, 14][usize::from(cond & 15)]
 }
+
+/// Follows the addresses that code builds in registers, usually in two steps:
+/// the start of a page, then the position in it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Addresses {
+    /// By register number. The last one is never known.
+    known: [Option<u64>; 32],
+}
+
+impl Addresses {
+    pub fn get(&self, register: u8) -> Option<u64> {
+        self.known[usize::from(register & 31)]
+    }
+
+    pub fn set(&mut self, register: u8, address: Option<u64>) {
+        if register < LAST {
+            self.known[usize::from(register)] = address;
+        }
+    }
+
+    /// Address of a memory access.
+    pub fn place(&self, address: Address) -> Option<u64> {
+        match address {
+            Address::Fixed(a) => Some(a),
+            Address::Offset { n, by } => Some(self.get(n)?.wrapping_add(by as u64)),
+            _ => None,
+        }
+    }
+
+    /// Notes what an instruction changes. Returns the register and the address
+    /// it receives, when it computes one. `read` gives the content of memory.
+    pub fn step(&mut self, op: &Op, read: &dyn Fn(u64) -> Option<u64>) -> Option<(u8, u64)> {
+        let (d, value) = match *op {
+            Op::Address { d, to, .. } => (d, Some(to)),
+            Op::AddSub { sub, flags: false, size: 8, d, n, b: Source::Imm(v) } => {
+                let by = if sub { v.wrapping_neg() } else { v };
+                (d, self.get(n).map(|a| a.wrapping_add(by)))
+            }
+            Op::Logic { op: Logic::Or, not: false, size: 8, d, n: LAST, b: Source::Shifted { m, by: 0, .. }, .. } => (d, self.get(m)),
+            Op::Access(a) if a.load && !a.vector && a.size == 8 && a.second.is_none() => {
+                (a.t, self.place(a.address).and_then(read))
+            }
+            _ => {
+                written(op).into_iter().for_each(|r| self.set(r, None));
+                return None;
+            }
+        };
+        written(op).into_iter().for_each(|r| self.set(r, None));
+        self.set(d, value);
+        Some((d, value?))
+    }
+}
+
+/// General registers an instruction may change. Calls are not included.
+pub fn written(op: &Op) -> Vec<u8> {
+    let mut out = match *op {
+        Op::Address { d, .. }
+        | Op::AddSub { d, .. }
+        | Op::Logic { d, .. }
+        | Op::Move { d, .. }
+        | Op::MoveKeep { d, .. }
+        | Op::Bits { d, .. }
+        | Op::Extract { d, .. }
+        | Op::AddCarry { d, .. }
+        | Op::Select { d, .. }
+        | Op::Unary { d, .. }
+        | Op::Binary { d, .. }
+        | Op::MulAdd { d, .. }
+        | Op::MulAddLong { d, .. }
+        | Op::MulHigh { d, .. }
+        | Op::ToInt { d, .. }
+        | Op::FloatBits { to_float: false, d, .. }
+        | Op::ThreadPointer { d } => vec![d],
+        Op::Access(a) => {
+            let mut out = Vec::new();
+            if a.load && !a.vector {
+                out.extend([Some(a.t), a.second].into_iter().flatten());
+            }
+            if let Address::Before { n, .. } | Address::After { n, .. } = a.address {
+                out.push(n);
+            }
+            out
+        }
+        Op::StoreExclusive { s, .. } => vec![s],
+        Op::LoadExclusive { t, second, .. } => [Some(t), second].into_iter().flatten().collect(),
+        Op::Atomic { s, t, .. } => vec![s, t],
+        Op::Vector(v) => vec![v.d, v.n],
+        Op::Unknown(w) | Op::System(_, w) => vec![w as u8 & 31],
+        _ => Vec::new(),
+    };
+    out.retain(|r| *r != LAST);
+    out
+}

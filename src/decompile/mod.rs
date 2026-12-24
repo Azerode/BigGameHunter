@@ -7,6 +7,8 @@
 //! 4. `structure`: jumps become `if`, loops and `switch`.
 //! 5. `types` and `emit`: variables get types and names, and C is written.
 
+mod arm64;
+mod arm64_vector;
 mod build;
 mod emit;
 mod graph;
@@ -28,6 +30,7 @@ mod x87;
 
 pub use emit::{Output, SourceFile};
 
+use crate::arm64::{Op, LAST};
 use crate::ctype::CType;
 use crate::image::Abi;
 use crate::model::{Function, Program};
@@ -300,8 +303,12 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let built = build::build(source, cx);
     let mut func = built.func;
     let entries = ssa::construct(&mut func);
+    ssa::split_flags(&mut func);
     let int_result = result_leaves(&func, 0, cx.program.image.got);
     let mut float_result = result_leaves(&func, 1, None);
+    if abi.is_arm64() && returns_copy(&func) {
+        float_result.size = None;
+    }
     if cx.x87_results.get(&source.addr) == Some(&true) {
         float_result.size = Some(8);
     }
@@ -310,7 +317,8 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     // Mark received values, so that later steps can recognise them.
     let mut received: BTreeMap<usize, VarId> = BTreeMap::new();
     for (&location, &var) in &entries {
-        if int_registers(abi).contains(&location) || float_registers(abi).contains(&location) {
+        let parameter = int_registers(abi).contains(&location) || float_registers(abi).contains(&location);
+        if parameter || result_address(abi) == Some(location) {
             received.insert(location, var);
         }
     }
@@ -323,7 +331,8 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     }
     // Before the result is known, keep what the function seems to compute.
     let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(abi.word()) };
-    if abi == Abi::X86 {
+    // The first parameter and the result share a register.
+    if abi == Abi::X86 || abi.is_arm64() {
         if let Some(&eax) = received.get(&0) {
             forget_returned(&mut func, eax);
         }
@@ -361,7 +370,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         None => {
             let mut places = parameter_places(&func, abi, &received, &on_stack, &built.save_order);
             if let Some(named) = named {
-                let ints = &int_registers(abi)[..named];
+                let ints = &int_registers(abi)[..named.min(int_registers(abi).len())];
                 places.retain(|p| matches!(p, Place::Register(r) if ints.contains(r)));
             }
             for place in places {
@@ -407,13 +416,39 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     (body, facts)
 }
 
+/// Whether an instruction only restores registers and the stack pointer.
+fn leaves_frame(i: &Insn) -> bool {
+    match (i.word, crate::arm64::decode(i.word, i.addr)) {
+        (0, _) => matches!(i.name, "leave" | "pop" | "add"),
+        (_, Op::Access(a)) => a.load && a.t >= 19,
+        (_, Op::AddSub { d: LAST, flags: false, .. }) => true,
+        _ => false,
+    }
+}
+
 /// Unoptimised functions without a result end with a `nop` after a last call.
 fn ends_with_nop(source: &Function) -> bool {
     let code: Vec<_> = source.instructions().collect();
     code.iter().enumerate().any(|(i, insn)| {
         insn.name == "ret"
-            && code[..i].iter().rev().find(|p| !matches!(p.name, "leave" | "pop" | "add")).is_some_and(|p| p.name == "nop")
+            && code[..i].iter().rev().find(|p| !leaves_frame(p)).is_some_and(|p| p.name == "nop")
     })
+}
+
+/// Whether the integer result is a copy of what the register for floating point
+/// results holds. Some integers are computed there.
+fn returns_copy(func: &Func) -> bool {
+    let copies = |b: &Block| {
+        let Term::Return(values) = &b.term else { return None };
+        let (Some(Expr::Var(int)), Some(float)) = (values.first(), values.get(1)) else { return Some(false) };
+        let value = func.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match s {
+            Stmt::Assign(v, e) if v == int => Some(e),
+            _ => None,
+        });
+        Some(value.is_some_and(|e| matches!(e, Expr::Cast(..) | Expr::Var(_)) && e.any(&mut |e| e == float)))
+    };
+    let mut all = func.blocks.iter().filter_map(copies).peekable();
+    all.peek().is_some() && all.all(|c| c)
 }
 
 fn result_leaves(func: &Func, which: usize, got: Option<u64>) -> Leaves {
@@ -670,15 +705,15 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     out
 }
 
-/// A function that leaves `eax` alone does not return what it held before.
-fn forget_returned(func: &mut Func, eax: VarId) {
+/// A function that leaves the result register alone does not return what it
+/// held before.
+fn forget_returned(func: &mut Func, first: VarId) {
     let word = func.word;
-    let mut returned: BTreeSet<VarId> = BTreeSet::new();
-    let clear = |e: &mut Expr, returned: &mut BTreeSet<VarId>| match e {
-        Expr::Var(v) if *v == eax => *e = Expr::Unknown(word, 0),
-        Expr::Var(v) => {
-            returned.insert(*v);
-        }
+    let uses = func.use_counts();
+    let mut returned: BTreeMap<VarId, usize> = BTreeMap::new();
+    let clear = |e: &mut Expr, returned: &mut BTreeMap<VarId, usize>| match e {
+        Expr::Var(v) if *v == first => *e = Expr::Unknown(word, 0),
+        Expr::Var(v) => *returned.entry(*v).or_default() += 1,
         _ => {}
     };
     for b in &mut func.blocks {
@@ -686,16 +721,17 @@ fn forget_returned(func: &mut Func, eax: VarId) {
             clear(&mut values[0], &mut returned);
         }
     }
+    let mut done: BTreeSet<VarId> = BTreeSet::new();
     loop {
-        let before = returned.len();
-        for b in &mut func.blocks {
-            for p in b.phis.iter_mut().filter(|p| returned.contains(&p.var)).collect::<Vec<_>>() {
-                p.args.iter_mut().for_each(|a| clear(&mut a.1, &mut returned));
-            }
-        }
-        if returned.len() == before {
+        // Merged values that the function uses for something else stay whole.
+        let next: Vec<VarId> = returned.iter().filter(|r| uses[*r.0] == *r.1 && !done.contains(r.0)).map(|r| *r.0).collect();
+        if next.is_empty() {
             return;
         }
+        for p in func.blocks.iter_mut().flat_map(|b| &mut b.phis).filter(|p| next.contains(&p.var)) {
+            p.args.iter_mut().for_each(|a| clear(&mut a.1, &mut returned));
+        }
+        done.extend(next);
     }
 }
 
@@ -789,6 +825,8 @@ fn parameter_places(
     if registers.iter().all(|r| position(r).is_some()) {
         registers.sort_by_key(position);
     }
+    // Large results are written at an address that the caller gives.
+    out.extend(result_address(abi).filter(|r| received.contains_key(r)).map(Place::Register));
     out.extend(registers.into_iter().map(Place::Register));
     out.extend((0..stack).map(Place::Stack));
     out

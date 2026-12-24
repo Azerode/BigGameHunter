@@ -4,6 +4,55 @@ use super::graph::*;
 use super::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// When several blocks set the flags for one test, each of them gets its own
+/// test, and the results are merged instead of the flags.
+pub fn split_flags(func: &mut Func) {
+    let is_flags = |func: &Func, v: VarId| matches!(func.vars[v].origin, Origin::Register(n) if usize::from(n) == FLAGS);
+    let mut results: BTreeMap<(VarId, u8), VarId> = BTreeMap::new();
+    loop {
+        let merged: BTreeMap<VarId, (BlockId, usize)> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(b, block)| block.phis.iter().enumerate().map(move |(i, p)| (p.var, (b, i))))
+            .filter(|p| is_flags(func, p.0))
+            .collect();
+        let mut new: Vec<(VarId, u8, VarId)> = Vec::new();
+        let mut count = func.vars.len();
+        func.for_each_expr_mut(&mut |e| {
+            e.visit_mut(&mut |e| {
+                let Expr::Cond(code, flags) = e else { return };
+                let Expr::Var(v) = **flags else { return };
+                if merged.contains_key(&v) {
+                    let result = *results.entry((v, *code)).or_insert_with(|| {
+                        new.push((v, *code, count));
+                        count += 1;
+                        count - 1
+                    });
+                    *e = Expr::Var(result);
+                }
+            })
+        });
+        if new.is_empty() {
+            return;
+        }
+        // The new tests may read flags that were merged as well.
+        new.iter().for_each(|_| {
+            func.new_var(1, Origin::Temp);
+        });
+        for (v, code, result) in new {
+            let (b, i) = merged[&v];
+            let mut args = func.blocks[b].phis[i].args.clone();
+            for (from, e) in &mut args {
+                let test = func.new_var(1, Origin::Temp);
+                func.blocks[*from].stmts.push(Stmt::Assign(test, Expr::Cond(code, Box::new(e.clone()))));
+                *e = Expr::Var(test);
+            }
+            func.blocks[b].phis.push(Phi { var: result, args });
+        }
+    }
+}
+
 /// Rewrites registers and stack slots. Returns the variables that hold the
 /// value a location had when the function started.
 pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {

@@ -129,7 +129,11 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     let mut image = Image {
         format: Format::Elf,
         arch,
-        abi: if arch == Arch::X86 { Abi::X86 } else { Abi::SysV },
+        abi: match arch {
+            Arch::X86 => Abi::X86,
+            Arch::Arm64 => Abi::Arm64,
+            _ => Abi::SysV,
+        },
         library: false,
         entry: (entry != 0).then_some(entry),
         base: elf.segments.iter().map(|s| s.addr).min().unwrap_or(0),
@@ -140,6 +144,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         libraries: Vec::new(),
         unwind: Vec::new(),
         got: None,
+        pointers: BTreeSet::new(),
         dotnet: false,
     };
 
@@ -258,6 +263,15 @@ fn load_dynamic(elf: &Elf, image: &mut Image, dynamic: &Segment) {
             };
             let (kind, symbol) =
                 if elf.wide { (info as u32, info >> 32) } else { (info as u32 & 0xff, info >> 8) };
+            // The same few kinds of entries have other numbers on ARM64.
+            let kind = match (image.arch, kind) {
+                (Arch::Arm64, 257) => 1,
+                (Arch::Arm64, 1025) => 6,
+                (Arch::Arm64, 1026) => 7,
+                (Arch::Arm64, 1027) => 8,
+                (Arch::Arm64, _) => 0,
+                (_, k) => k,
+            };
             // The addend of an import slot is the address of its stub.
             let addend = if !elf.wide && kind != 1 && kind != 8 { 0 } else { addend };
             match (kind, table.get(symbol as usize)) {
@@ -277,6 +291,7 @@ fn load_dynamic(elf: &Elf, image: &mut Image, dynamic: &Segment) {
 fn patch(image: &mut Image, addr: u64, value: u64) {
     let word = usize::from(image.abi.word());
     if let Some(s) = image.sections.iter_mut().find(|s| s.contains(addr)) {
+        image.pointers.insert(addr);
         let at = (addr - s.addr) as usize;
         if let Some(slot) = s.data.get_mut(at..at.saturating_add(word)) {
             slot.copy_from_slice(&value.to_le_bytes()[..word]);

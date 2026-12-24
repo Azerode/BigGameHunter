@@ -16,15 +16,15 @@ fn register(o: &Operand) -> Option<usize> {
 }
 
 /// All bits set when the condition holds, as vector comparisons give.
-fn mask_of(condition: Expr, size: u8) -> Expr {
+pub(super) fn mask_of(condition: Expr, size: u8) -> Expr {
     Expr::un(Un::Neg, size, Expr::cast(Cast::Zext, 1, size, condition))
 }
 
-fn float(bits: Expr, size: u8) -> Expr {
+pub(super) fn float(bits: Expr, size: u8) -> Expr {
     Expr::cast(Cast::BitsToFloat, size, size, bits)
 }
 
-fn bits(value: Expr, size: u8) -> Expr {
+pub(super) fn bits(value: Expr, size: u8) -> Expr {
     Expr::cast(Cast::FloatToBits, size, size, value)
 }
 
@@ -39,7 +39,7 @@ pub fn join(lanes: &[Expr], size: u8) -> Expr {
 }
 
 /// Limits a signed value to the range of a smaller integer.
-fn saturate(value: Expr, from: u8, to: u8, signed: bool) -> Expr {
+pub(super) fn saturate(value: Expr, from: u8, to: u8, signed: bool) -> Expr {
     let (low, high) = if signed { (!(mask(to) >> 1), mask(to) >> 1) } else { (0, mask(to)) };
     let below = Expr::bin(Bin::SLt, from, value.clone(), Expr::int(low, from));
     let above = Expr::bin(Bin::SLt, from, Expr::int(high, from), value.clone());
@@ -76,7 +76,7 @@ impl Lifter<'_> {
         Some(places.into_iter().map(|a| self.temp(Expr::load(a, size))).collect())
     }
 
-    fn lane(&self, n: usize, i: u8, size: u8) -> Expr {
+    pub(super) fn lane(&self, n: usize, i: u8, size: u8) -> Expr {
         let offset = i * size;
         let half = Expr::Var(if offset < 8 { VECTOR + n } else { VECTOR_HIGH + n });
         let shift = u64::from(offset % 8) * 8;
@@ -84,7 +84,7 @@ impl Lifter<'_> {
         Expr::cast(Cast::Trunc, 8, size, shifted)
     }
 
-    fn set_lanes(&mut self, n: usize, size: u8, lanes: Vec<Expr>) {
+    pub(super) fn set_lanes(&mut self, n: usize, size: u8, lanes: Vec<Expr>) {
         let lanes: Vec<Expr> = lanes.into_iter().map(|l| self.temp(l)).collect();
         let (low, high) = lanes.split_at(usize::from(8 / size));
         self.set(VECTOR + n, join(low, size));
