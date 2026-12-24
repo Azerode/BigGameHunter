@@ -19,6 +19,7 @@ mod ssa;
 mod structure;
 pub mod switch;
 mod types;
+mod vector;
 
 pub use emit::{Output, SourceFile};
 
@@ -32,6 +33,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub struct Context<'a> {
     pub program: &'a Program,
     signatures: HashMap<u64, Signature>,
+    /// Registers each function changes, itself or through its calls, as bits.
+    changes: HashMap<u64, u64>,
 }
 
 impl Context<'_> {
@@ -93,8 +96,9 @@ struct Leaves {
 }
 
 pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
-    let mut cx = Context { program, signatures: HashMap::new() };
     let order = callees_first(program, only);
+    let changes = build::changed_registers(program, &order);
+    let mut cx = Context { program, signatures: HashMap::new(), changes };
     let mut facts: HashMap<u64, Facts> = HashMap::new();
     let mut failed: BTreeSet<u64> = BTreeSet::new();
     for &addr in &order {

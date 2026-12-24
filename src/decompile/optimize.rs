@@ -2,17 +2,22 @@
 
 use super::graph::Dominators;
 use super::ir::*;
-use super::simplify::simplify;
+use super::simplify::{as_mask, lane, simplify};
 use super::switch;
 use crate::image::Image;
 use crate::model::IMPORTED;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Expressions larger than this keep an intermediate variable.
 const MAX_INLINE: usize = 36;
 
 pub fn optimize(func: &mut Func, image: &Image) {
     clean(func, image);
+    if split_lanes(func) {
+        clean(func, image);
+        split_lanes(func);
+        clean(func, image);
+    }
     narrow(func);
     clean(func, image);
     retype_floats(func);
@@ -111,6 +116,11 @@ fn is_trivial(e: &Expr) -> bool {
     match e {
         Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) => true,
         Expr::Flags { .. } => true,
+        e if halves(e).is_some() => true,
+        // Vector comparisons are used several times by the instructions that follow.
+        Expr::Un(Un::Neg, ..) if e.nodes() < 12 => {
+            as_mask(e).is_some_and(|c| matches!(c, Expr::Bin(_, _, a, b) if is_test(a) && is_test(b)))
+        }
         Expr::Cast(kind, _, _, x) => {
             matches!(kind, Cast::Zext | Cast::Sext | Cast::Trunc | Cast::BitsToFloat | Cast::FloatToBits)
                 && is_trivial(x)
@@ -132,6 +142,274 @@ fn is_trivial(e: &Expr) -> bool {
     }
 }
 
+/// The two 32-bit halves of a 64-bit value that was joined from parts.
+fn halves(e: &Expr) -> Option<[Expr; 2]> {
+    fn part(e: &Expr, low: &mut Vec<Expr>, high: &mut Vec<Expr>) -> Option<()> {
+        match e {
+            Expr::Bin(Bin::Or, 8, a, b) => {
+                part(a, low, high)?;
+                part(b, low, high)
+            }
+            Expr::Bin(Bin::Shl, 8, x, c) => {
+                let Expr::Cast(Cast::Zext, from, _, x) = &**x else { return None };
+                let c = c.as_const()?;
+                let x = Expr::cast(Cast::Zext, *from, 4, (**x).clone());
+                if !is_trivial(&x) || c >= 64 || c % 32 + u64::from(*from) * 8 > 32 {
+                    return None;
+                }
+                let shifted = if c % 32 == 0 { x } else { Expr::bin(Bin::Shl, 4, x, Expr::int(c % 32, 4)) };
+                if c < 32 { low } else { high }.push(shifted);
+                Some(())
+            }
+            Expr::Cast(Cast::Zext, from, _, x) if *from <= 4 && is_trivial(x) => {
+                low.push(Expr::cast(Cast::Zext, *from, 4, (**x).clone()));
+                Some(())
+            }
+            Expr::Const(v, _) => {
+                low.push(Expr::int(*v & mask(4), 4));
+                high.push(Expr::int(*v >> 32, 4));
+                Some(())
+            }
+            _ => None,
+        }
+    }
+    if !matches!(e, Expr::Bin(Bin::Or | Bin::Shl, 8, ..)) {
+        return None;
+    }
+    let (mut low, mut high) = (Vec::new(), Vec::new());
+    part(e, &mut low, &mut high)?;
+    let all = |parts: Vec<Expr>| parts.into_iter().reduce(|a, b| Expr::bin(Bin::Or, 4, a, b)).unwrap_or(Expr::int(0, 4));
+    Some([all(low), all(high)])
+}
+
+/// Gives the halves of vector registers their own variables, so that a loop
+/// over vectors reads like one over numbers.
+fn split_lanes(func: &mut Func) -> bool {
+    let next = |a: &Expr| Expr::bin(Bin::Add, 8, a.clone(), Expr::int(4, 8));
+    let mut changed = false;
+    for b in &mut func.blocks {
+        let mut i = 0;
+        while i < b.stmts.len() {
+            if let Stmt::Store { addr, size: 8, value, .. } = &b.stmts[i] {
+                if let Some((size, values)) = pieces(value).filter(|_| !addr.reads_memory() && !value.reads_memory()) {
+                    let at = |i: usize| Expr::bin(Bin::Add, 8, addr.clone(), Expr::int(i as u64 * u64::from(size), 8));
+                    let new: Vec<Stmt> = values
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, value)| Stmt::Store { addr: at(i), size, float: false, value })
+                        .collect();
+                    i += new.len();
+                    b.stmts.splice(i - new.len()..=i - new.len(), new);
+                    changed = true;
+                    continue;
+                }
+                if let Some([low, high]) = halves(value).filter(|_| !addr.reads_memory()) {
+                    let store = |addr, value| Stmt::Store { addr, size: 4, float: false, value };
+                    let pair = [store(addr.clone(), low), store(next(addr), high)];
+                    b.stmts.splice(i..=i, pair);
+                    changed = true;
+                    i += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    // Bitwise operations on whole registers are done on each half.
+    for b in 0..func.blocks.len() {
+        let mut i = 0;
+        while i < func.blocks[b].stmts.len() {
+            i += 1;
+            let Stmt::Assign(v, e) = &func.blocks[b].stmts[i - 1] else { continue };
+            let v = *v;
+            let vector = matches!(func.vars[v].origin, Origin::Register(n) if (VECTOR..FLAGS).contains(&(n as usize)));
+            let bitwise = matches!(e, Expr::Bin(Bin::Or | Bin::And | Bin::Xor, 8, ..) | Expr::Un(Un::Not, 8, _));
+            if !vector || !bitwise || e.reads_memory() || e.has_call() || halves(e).is_some() {
+                continue;
+            }
+            let (Some(low), Some(high)) = (lane(e, 0, 4, func), lane(e, 32, 4, func)) else { continue };
+            let (l, h) = (func.new_var(4, Origin::Temp), func.new_var(4, Origin::Temp));
+            let both = super::vector::join(&[Expr::Var(l), Expr::Var(h)], 4);
+            let new = [Stmt::Assign(l, low), Stmt::Assign(h, high), Stmt::Assign(v, both)];
+            func.blocks[b].stmts.splice(i - 1..i, new);
+            i += 2;
+            changed = true;
+        }
+    }
+
+    // How each variable is used: whole, or only by halves.
+    let mut whole = vec![false; func.vars.len()];
+    fn uses(e: &Expr, whole: &mut Vec<bool>) {
+        if let Expr::Cast(Cast::Trunc, 8, 1..=4, x) = e {
+            match &**x {
+                Expr::Var(_) => return,
+                Expr::Bin(Bin::Shr, 8, v, c) if matches!(**v, Expr::Var(_)) && c.is_const(32) => return,
+                _ => {}
+            }
+        }
+        if let Expr::Bin(Bin::Shr, 8, v, c) = e {
+            if matches!(**v, Expr::Var(_)) && c.is_const(32) {
+                return;
+            }
+        }
+        if let Expr::Var(v) = e {
+            whole[*v] = true;
+        }
+        e.children().into_iter().for_each(|c| uses(c, whole));
+    }
+    let mut seen_halved = vec![false; func.vars.len()];
+    for b in &func.blocks {
+        b.stmts.iter().flat_map(Stmt::exprs).chain(b.term.exprs()).for_each(|e| {
+            uses(e, &mut whole);
+            e.visit(&mut |e| {
+                if let Expr::Bin(Bin::Shr, 8, v, c) = e {
+                    if let (Expr::Var(v), true) = (&**v, c.is_const(32)) {
+                        seen_halved[*v] = true;
+                    }
+                }
+            });
+        });
+    }
+    // Loop variables made of two halves.
+    let mut joined: HashMap<VarId, [Expr; 2]> = HashMap::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, e) = s {
+            if let Some(h) = halves(e) {
+                joined.insert(*v, h);
+            }
+        }
+    }
+    let phis: Vec<(BlockId, VarId, Vec<(BlockId, Expr)>)> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(b, block)| block.phis.iter().map(move |p| (b, p.var, p.args.clone())))
+        .filter(|p| func.vars[p.1].size == 8 && !func.vars[p.1].float)
+        .collect();
+    let mut chosen: HashSet<VarId> = phis.iter().map(|p| p.1).filter(|&v| !whole[v]).collect();
+    loop {
+        let before = chosen.len();
+        for (_, v, args) in &phis {
+            let fits = args.iter().all(|(_, e)| match e {
+                Expr::Const(..) => true,
+                Expr::Var(x) => chosen.contains(x) || joined.contains_key(x),
+                _ => false,
+            });
+            if !fits {
+                chosen.remove(v);
+            }
+        }
+        if chosen.len() == before {
+            break;
+        }
+    }
+    // At least one input must really be made of halves.
+    let vector = |args: &[(BlockId, Expr)]| args.iter().any(|(_, e)| matches!(e, Expr::Var(x) if joined.contains_key(x)));
+    if !phis.iter().any(|p| chosen.contains(&p.1) && (vector(&p.2) || seen_halved[p.1])) {
+        chosen.clear();
+    }
+    let mut parts: HashMap<VarId, [VarId; 2]> = HashMap::new();
+    for (_, v, _) in &phis {
+        if chosen.contains(v) {
+            let origin = func.vars[*v].origin;
+            parts.insert(*v, [func.new_var(4, origin), func.new_var(4, origin)]);
+        }
+    }
+    for (b, v, args) in &phis {
+        let Some(new) = parts.get(v) else { continue };
+        for (half, &var) in new.iter().enumerate() {
+            let mut inputs = Vec::new();
+            for (from, e) in args {
+                let value = match e {
+                    Expr::Var(x) => match parts.get(x) {
+                        Some(p) => Expr::Var(p[half]),
+                        None => joined[x][half].clone(),
+                    },
+                    e => Expr::int(e.as_const().unwrap_or(0) >> (32 * half), 4),
+                };
+                let value = if is_atom(&value) {
+                    value
+                } else {
+                    let t = func.new_var(4, Origin::Temp);
+                    func.blocks[*from].stmts.push(Stmt::Assign(t, value));
+                    Expr::Var(t)
+                };
+                inputs.push((*from, value));
+            }
+            func.blocks[*b].phis.push(Phi { var, args: inputs });
+        }
+        func.blocks[*b].phis.retain(|p| p.var != *v);
+        let both = super::vector::join(&[Expr::Var(new[0]), Expr::Var(new[1])], 4);
+        func.blocks[*b].stmts.insert(0, Stmt::Assign(*v, both));
+        changed = true;
+    }
+
+    // Loads whose halves are used apart.
+    let mut loads = Vec::new();
+    for (b, block) in func.blocks.iter().enumerate() {
+        for (i, s) in block.stmts.iter().enumerate() {
+            if let Stmt::Assign(v, Expr::Load { addr, size: 8, float: false }) = s {
+                if seen_halved.get(*v) == Some(&true) && !whole[*v] && !addr.reads_memory() {
+                    loads.push((b, i, *v, (**addr).clone()));
+                }
+            }
+        }
+    }
+    let in_phi: HashSet<VarId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.phis)
+        .flat_map(|p| &p.args)
+        .filter_map(|(_, e)| if let Expr::Var(v) = e { Some(*v) } else { None })
+        .collect();
+    for (b, i, v, addr) in loads.into_iter().rev().filter(|l| !in_phi.contains(&l.2)) {
+        let (low, high) = (func.new_var(4, Origin::Temp), func.new_var(4, Origin::Temp));
+        let second = next(&addr);
+        let both = super::vector::join(&[Expr::Var(low), Expr::Var(high)], 4);
+        func.blocks[b].stmts.splice(
+            i..=i,
+            [
+                Stmt::Assign(low, Expr::load(addr, 4)),
+                Stmt::Assign(high, Expr::load(second, 4)),
+                Stmt::Assign(v, both),
+            ],
+        );
+        changed = true;
+    }
+    changed
+}
+
+/// A variable, a constant, or some bits of a variable.
+fn is_test(e: &Expr) -> bool {
+    match e {
+        Expr::Bin(Bin::And, _, a, b) => is_trivial(a) && b.as_const().is_some(),
+        e => is_trivial(e),
+    }
+}
+
+/// Values that make up a 64-bit value side by side, all of the same size.
+fn pieces(e: &Expr) -> Option<(u8, Vec<Expr>)> {
+    fn collect(e: &Expr, out: &mut Vec<(u64, u8, Expr)>) -> Option<()> {
+        let (e, by) = match e {
+            Expr::Bin(Bin::Or, 8, a, b) => {
+                collect(a, out)?;
+                return collect(b, out);
+            }
+            Expr::Bin(Bin::Shl, 8, x, c) => (&**x, c.as_const()?),
+            e => (e, 0),
+        };
+        let Expr::Cast(Cast::Zext, size, 8, x) = e else { return None };
+        out.push((by, *size, (**x).clone()));
+        Some(())
+    }
+    let mut out = Vec::new();
+    collect(e, &mut out)?;
+    out.sort_by_key(|p| p.0);
+    let size = out.first()?.1;
+    let regular = out.iter().enumerate().all(|(i, p)| p.1 == size && p.0 == i as u64 * u64::from(size) * 8);
+    (regular && out.len() * usize::from(size) == 8).then(|| (size, out.into_iter().map(|p| p.2).collect()))
+}
+
 fn propagate(func: &mut Func) -> bool {
     let mut value: HashMap<VarId, Expr> = HashMap::new();
     // The next value of a loop variable is an assignment of its own.
@@ -151,7 +429,7 @@ fn propagate(func: &mut Func) -> bool {
                 let named = matches!(e, Expr::Const(..) | Expr::Float(..))
                     && matches!(func.vars[*v].origin, Origin::StackSlot(_));
                 let step = joined[*v] && matches!(e, Expr::Bin(Bin::Add | Bin::Sub, _, x, _) if matches!(**x, Expr::Var(_)));
-                if is_trivial(e) && pure && !named && !step && e.nodes() < 24 && !e.any(&mut |x| *x == Expr::Var(*v)) {
+                if is_trivial(e) && pure && !named && !step && e.nodes() < if halves(e).is_some() { 80 } else { 24 } && !e.any(&mut |x| *x == Expr::Var(*v)) {
                     value.insert(*v, e.clone());
                 }
             }

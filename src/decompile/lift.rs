@@ -31,7 +31,7 @@ impl<'a> Lifter<'a> {
         Lifter { func, stmts: Vec::new(), at: 0 }
     }
 
-    fn temp(&mut self, value: Expr) -> Expr {
+    pub(super) fn temp(&mut self, value: Expr) -> Expr {
         if matches!(value, Expr::Const(..) | Expr::Addr(_)) {
             return value;
         }
@@ -41,11 +41,11 @@ impl<'a> Lifter<'a> {
         Expr::Var(v)
     }
 
-    fn set(&mut self, location: usize, value: Expr) {
+    pub(super) fn set(&mut self, location: usize, value: Expr) {
         self.stmts.push(Stmt::Assign(location, value));
     }
 
-    fn address(&self, m: &Mem) -> Expr {
+    pub(super) fn address(&self, m: &Mem) -> Expr {
         if m.rip {
             return Expr::Addr(m.disp as u64);
         }
@@ -74,7 +74,7 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn read(&mut self, o: &Operand, size: u8) -> Expr {
+    pub(super) fn read(&mut self, o: &Operand, size: u8) -> Expr {
         match o {
             Operand::Reg(r) => self.read_reg(r),
             Operand::Mem(m) if m.segment.is_some() => {
@@ -106,7 +106,7 @@ impl<'a> Lifter<'a> {
         self.set(n, value);
     }
 
-    fn write(&mut self, o: &Operand, value: Expr) {
+    pub(super) fn write(&mut self, o: &Operand, value: Expr) {
         match o {
             Operand::Reg(r) => self.write_reg(r, value),
             Operand::Mem(m) => {
@@ -378,7 +378,7 @@ impl<'a> Lifter<'a> {
                 return Flow::Stop;
             }
             _ => {
-                if !self.vector(i) {
+                if !self.vector(i) && !self.packed(i) {
                     self.untranslated(i);
                 }
             }
@@ -476,7 +476,7 @@ impl<'a> Lifter<'a> {
         self.stmts.push(Stmt::Eval(Expr::Call(Box::new(call))));
     }
 
-    fn vector_bits(&mut self, o: &Operand, size: u8) -> Expr {
+    pub(super) fn vector_bits(&mut self, o: &Operand, size: u8) -> Expr {
         match o {
             Operand::Reg(r) if r.class == RegClass::Vector => {
                 Expr::cast(Cast::Trunc, 8, size, Expr::Var(VECTOR + r.num as usize))
@@ -642,14 +642,6 @@ impl<'a> Lifter<'a> {
                 let b = self.float(&y, fsize);
                 let (a, b) = (self.temp(a), self.temp(b));
                 self.flags(FlagOp::Float, fsize, a, b, Expr::int(0, 1));
-            }
-            // At -O0 this pair widens the float in the low lane.
-            "unpcklps" if x == y => {}
-            "cvtps2pd" => {
-                let Some(n) = xmm(&x) else { return false };
-                let a = self.float(&y, 4);
-                self.write_float(&x, 8, Expr::cast(Cast::FloatToFloat, 4, 8, a));
-                self.set(VECTOR_HIGH + n, Expr::Unknown(8, 0));
             }
             _ => return false,
         }

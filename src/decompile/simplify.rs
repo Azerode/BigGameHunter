@@ -142,10 +142,25 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
         return Some(Expr::bin(op, size, b.clone(), a.clone()));
     }
     let zero = b.is_const(0);
+    // The upper half of joined lanes.
+    if op == Shr && size == 8 && b.is_const(32) && matches!(a, Expr::Bin(Or | And | Xor | Shl, ..)) {
+        if let Some(high) = lane(a, 32, 4, f) {
+            return Some(Expr::cast(Cast::Zext, 4, 8, high));
+        }
+    }
+    if matches!(op, And | Or) {
+        if let Some(r) = masked(op, size, a, b) {
+            return Some(r);
+        }
+    }
     match op {
         Add => {
             if zero {
                 return Some(a.clone());
+            }
+            if let (Some(holds), Some(c)) = (as_mask(a), b.as_const()) {
+                let less = Expr::int(c.wrapping_sub(1), size);
+                return Some(Expr::Select(Box::new(holds.clone()), Box::new(less), Box::new(b.clone()), size));
             }
             if let Some(c) = b.as_const() {
                 match a {
@@ -387,6 +402,19 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
         }
         SLt | SLe | ULt | ULe => {
             // Prefer `x < 10` over `x <= 9`, and the variable on the left.
+            // A mask is 0 or -1.
+            if let (SLt, Some(holds), Some(c)) = (op, as_mask(a), b.as_const()) {
+                return Some(match sign_extend(c, size) {
+                    0 => holds.clone(),
+                    c => Expr::int(u64::from(c > 0), 1),
+                });
+            }
+            if let (SLt, Some(c), Some(holds)) = (op, a.as_const(), as_mask(b)) {
+                return Some(match sign_extend(c, size) {
+                    -1 => not(holds),
+                    c => Expr::int(u64::from(c < -1), 1),
+                });
+            }
             if let Some(c) = b.as_const() {
                 if op == ULe && c == 0 {
                     return Some(Expr::bin(Eq, size, a.clone(), b.clone()));
@@ -665,8 +693,129 @@ fn divide_by_power(a: &Expr, b: &Expr, size: u8) -> Option<Expr> {
     None
 }
 
+/// `size` bytes of a value, `offset` bits from its low end, when they can be
+/// named without shifting.
+pub fn lane(e: &Expr, offset: u32, size: u8, f: &Func) -> Option<Expr> {
+    let width = u32::from(size) * 8;
+    let whole = u32::from(f.size_of(e)) * 8;
+    if offset >= whole {
+        return Some(Expr::int(0, size));
+    }
+    if offset == 0 && width == whole {
+        return Some(e.clone());
+    }
+    let wanted = mask(size).checked_shl(offset).unwrap_or(0);
+    if known_bits(e, f) & wanted == 0 {
+        return Some(Expr::int(0, size));
+    }
+    match e {
+        Expr::Const(v, _) => Some(Expr::int(v >> offset, size)),
+        Expr::Unknown(_, tag) => Some(Expr::Unknown(size, *tag)),
+        Expr::Bin(op @ (Bin::Or | Bin::And | Bin::Xor), 8, a, b) => {
+            let (a, b) = (lane(a, offset, size, f)?, lane(b, offset, size, f)?);
+            Some(match op {
+                Bin::Or if a.is_const(0) => b,
+                Bin::Or if b.is_const(0) => a,
+                _ => Expr::bin(*op, size, a, b),
+            })
+        }
+        Expr::Un(Un::Not, 8, a) => Some(Expr::un(Un::Not, size, lane(a, offset, size, f)?)),
+        Expr::Bin(Bin::Shl, _, a, c) => {
+            let c = u32::try_from(c.as_const()?).ok()?;
+            if c <= offset { lane(a, offset - c, size, f) } else { None }
+        }
+        Expr::Bin(Bin::Shr, _, a, c) => {
+            let c = u32::try_from(c.as_const()?).ok()?;
+            if let Some(p) = signed_product(a).filter(|_| c == 32 && offset == 0 && size == 4) {
+                return Some(Expr::cast(Cast::Trunc, 8, 4, Expr::bin(Bin::Shr, 8, p, Expr::int(32, 8))));
+            }
+            if offset + c + width <= whole { lane(a, offset + c, size, f) } else { None }
+        }
+        Expr::Cast(Cast::Zext, from, _, a) if offset + width <= u32::from(*from) * 8 => lane(a, offset, size, f),
+        Expr::Load { addr, float: false, .. } if offset % 8 == 0 && offset + width <= whole => {
+            let addr = if offset == 0 {
+                (**addr).clone()
+            } else {
+                Expr::bin(Bin::Add, 8, (**addr).clone(), Expr::int(u64::from(offset / 8), 8))
+            };
+            Some(Expr::load(addr, size))
+        }
+        // Bits of a value that has no lanes.
+        _ if offset == 0 && width < whole => Some(Expr::cast(Cast::Trunc, f.size_of(e), size, e.clone())),
+        _ => None,
+    }
+}
+
+/// Vector code multiplies signed numbers with an unsigned instruction, then
+/// corrects the upper half. Returns the plain signed product.
+fn signed_product(sum: &Expr) -> Option<Expr> {
+    let Expr::Bin(Bin::Add, 8, x, y) = sum else { return None };
+    let product = |e: &Expr| match e {
+        Expr::Bin(Bin::Mul, 8, a, k) => match &**a {
+            Expr::Cast(Cast::Zext, 4, 8, a) => Some(((**a).clone(), k.as_const()?)),
+            _ => None,
+        },
+        _ => None,
+    };
+    for (plain, correction) in [(x, y), (y, x)] {
+        let (Some((a, k)), Expr::Bin(Bin::Shl, 8, c, by)) = (product(plain), &**correction) else { continue };
+        let Some((sign, k2)) = product(c) else { continue };
+        let negative = |e: &Expr| match as_mask(e) {
+            Some(Expr::Bin(Bin::SLt, 4, v, zero)) => **v == a && zero.is_const(0),
+            _ => matches!(e, Expr::Bin(Bin::Sar, 4, v, n) if **v == a && n.is_const(31)),
+        };
+        if k == k2 && k < 1 << 31 && by.is_const(32) && negative(&sign) {
+            return Some(Expr::bin(Bin::Mul, 8, Expr::cast(Cast::Sext, 4, 8, a), Expr::int(k, 8)));
+        }
+    }
+    None
+}
+
+/// The condition behind a value that is all ones when it holds, else zero.
+pub fn as_mask(e: &Expr) -> Option<&Expr> {
+    let Expr::Un(Un::Neg, _, x) = e else { return None };
+    match &**x {
+        Expr::Cast(Cast::Zext, _, _, c) if is_boolean(c) => Some(c),
+        c if is_boolean(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// Selections written with masks: `mask & x`, `~mask & x`, and their union.
+fn masked(op: Bin, size: u8, a: &Expr, b: &Expr) -> Option<Expr> {
+    let zero = Expr::int(0, size);
+    let select = |c: &Expr, x: &Expr, y: &Expr| {
+        Some(Expr::Select(Box::new(c.clone()), Box::new(x.clone()), Box::new(y.clone()), size))
+    };
+    if op == Bin::And {
+        for (m, x) in [(a, b), (b, a)] {
+            if let Some(c) = as_mask(m) {
+                return select(c, x, &zero);
+            }
+            if let Expr::Un(Un::Not, _, m) = m {
+                if let Some(c) = as_mask(m) {
+                    return select(c, &zero, x);
+                }
+            }
+        }
+    }
+    let (Expr::Select(c, x, y, _), Expr::Select(d, v, w, _)) = (a, b) else { return None };
+    if op != Bin::Or || !c.same_value(d) {
+        return None;
+    }
+    if y.is_const(0) && v.is_const(0) {
+        return select(c, x, w);
+    }
+    (x.is_const(0) && w.is_const(0)).then(|| select(c, v, y)).flatten()
+}
+
 fn cast(kind: Cast, from: u8, to: u8, a: &Expr, f: &Func) -> Option<Expr> {
     use Cast::*;
+    if kind == Trunc && from == 8 {
+        if let Some(lane) = lane(a, 0, to, f).filter(|l| !matches!(l, Expr::Cast(Trunc, _, _, x) if **x == *a)) {
+            return Some(lane);
+        }
+    }
     if (kind, from, to) == (Trunc, 8, 4) {
         if let Some(q) = unsigned_quotient(&Expr::cast(Trunc, 8, 4, a.clone()), 4) {
             return Some(q);
