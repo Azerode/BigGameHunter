@@ -130,58 +130,6 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// Reads one value after another. A read past the end gives `None`.
-struct Cursor<'a> {
-    r: Reader<'a>,
-    at: u64,
-}
-
-impl<'a> Cursor<'a> {
-    fn uint(&mut self, size: u64) -> Option<u64> {
-        let v = self.r.uint(self.at, size).ok()?;
-        self.at += size;
-        Some(v)
-    }
-
-    fn bytes(&mut self, size: u64) -> Option<&'a [u8]> {
-        let v = self.r.bytes(self.at, size).ok()?;
-        self.at += size;
-        Some(v)
-    }
-
-    fn uleb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..70).step_by(7) {
-            let b = self.uint(1)?;
-            v |= (b & 0x7f).checked_shl(shift).unwrap_or(0);
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
-    }
-
-    fn sleb(&mut self) -> Option<i64> {
-        let mut v = 0u64;
-        for shift in (0..70).step_by(7) {
-            let b = self.uint(1)?;
-            v |= (b & 0x7f).checked_shl(shift).unwrap_or(0);
-            if b & 0x80 == 0 {
-                let used = shift + 7;
-                return Some(if b & 0x40 != 0 && used < 64 { (v | u64::MAX << used) as i64 } else { v as i64 });
-            }
-        }
-        None
-    }
-
-    fn text(&mut self) -> Option<&'a [u8]> {
-        let rest = self.r.0.get(self.at as usize..)?;
-        let end = rest.iter().position(|&b| b == 0)?;
-        self.at += end as u64 + 1;
-        Some(&rest[..end])
-    }
-}
-
 struct Dwarf<'a> {
     info: Reader<'a>,
     texts: Reader<'a>,

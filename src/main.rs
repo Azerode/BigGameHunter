@@ -21,6 +21,8 @@ Usage:
 
 Options:
   --function NAME     only this function, by name or by address (0x401000)
+  --symbols FILE      separate symbols of this program (.pdb or .debug); found by
+                      themselves when they are next to it under the same name
   --all               also show functions added by the compiler
   --out DIR           where `decompile` writes; without it, C goes to the screen
   --force             replace files already in DIR
@@ -37,6 +39,7 @@ struct Options {
     /// What the worker is asked to do.
     request: Vec<String>,
     file: Option<PathBuf>,
+    symbols: Option<PathBuf>,
     out: Option<PathBuf>,
     force: bool,
     limits: Limits,
@@ -71,6 +74,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
         request: Vec::new(),
         file: None,
+        symbols: None,
         out: None,
         force: false,
         limits: Limits { seconds: 300, megabytes: 4096, isolated: true },
@@ -88,6 +92,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 let name = value()?;
                 flags.extend([a, name]);
             }
+            "--symbols" => options.symbols = Some(value()?.into()),
             "--out" => options.out = Some(value()?.into()),
             "--force" => options.force = true,
             "--time-limit" => options.limits.seconds = number(value()?)?,
@@ -115,14 +120,41 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
     Ok(options)
 }
 
-fn run(options: Options) -> Result<(), String> {
-    let input = match &options.file {
-        Some(file) => std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?,
+/// Symbols that compilers and Linux systems leave next to a program.
+fn symbols_beside(file: &Path, limits: &Limits) -> Option<PathBuf> {
+    let mut longer = file.as_os_str().to_owned();
+    longer.push(".debug");
+    let places = [file.with_extension("pdb"), longer.into(), file.with_extension("debug")];
+    // Very large ones would leave no memory for the analysis.
+    let fits = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() >> 20 < limits.megabytes / 8);
+    places.into_iter().find(|p| p != file && fits(p))
+}
+
+fn run(mut options: Options) -> Result<(), String> {
+    let read = |file: &Path| std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+    let mut input = match &options.file {
+        Some(file) => read(file)?,
         None => Vec::new(),
     };
+    if let Some(file) = &options.file {
+        let beside = if options.symbols.is_none() { symbols_beside(file, &options.limits) } else { None };
+        let symbols = match (&options.symbols, &beside) {
+            (Some(asked), _) => Some((commands::ASKED, read(asked)?)),
+            (None, Some(found)) => read(found).ok().map(|s| (commands::BESIDE, s)),
+            _ => None,
+        };
+        // The worker receives both files, one after the other.
+        if let Some((how, symbols)) = symbols {
+            options.request.extend([how.to_string(), input.len().to_string()]);
+            input.extend(symbols);
+        }
+    }
     let answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
     if let Some(e) = answer.error {
         return Err(e);
+    }
+    if let Some(w) = answer.warning {
+        eprintln!("bgh: {}", printable(&w));
     }
     match &options.out {
         Some(dir) => {

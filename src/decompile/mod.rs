@@ -249,6 +249,7 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
         split::avoid_gotos(&mut body.func);
         name_ends(&mut body);
         name_global_ends(&mut body.func, program);
+        count_from_starts(&mut body.func, program);
         body
     });
     for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
@@ -314,6 +315,46 @@ fn name_global_ends(func: &mut Func, program: &Program) {
             let section = |a| program.image.section_at(a).map(|s| s.addr);
             if section(start) == section(end - 1) && (size == 0 || start + size == *end) {
                 **other = Expr::bin(Bin::Add, word, Expr::Addr(start), Expr::int(end - start, word));
+            }
+        })
+    });
+}
+
+/// Compilers can count from `-n` to zero from the end of an array, or from three
+/// with a place before it. Writes such
+/// an access from its start, because something else is at that place.
+fn count_from_starts(func: &mut Func, program: &Program) {
+    let mut firsts: BTreeMap<VarId, Option<i64>> = BTreeMap::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        let Stmt::Assign(v, e) = s else { continue };
+        let first = match e {
+            Expr::Const(c, size) => Some(sign_extend(*c, *size)),
+            Expr::Bin(Bin::Add, _, x, c) if **x == Expr::Var(*v) && c.as_const().is_some() => continue,
+            _ => None,
+        };
+        firsts.entry(*v).and_modify(|x| *x = x.filter(|x| first == Some(*x))).or_insert(first);
+    }
+    firsts.retain(|_, first| first.is_some_and(|c| c != 0));
+    if firsts.is_empty() {
+        return;
+    }
+    let word = func.word;
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Bin(Bin::Add, _, a, b) = e else { return };
+            let (place, index) = if matches!(**a, Expr::Addr(_)) { (a, &**b) } else { (b, &**a) };
+            let Expr::Addr(at) = **place else { return };
+            let (x, scale) = match index {
+                Expr::Bin(Bin::Mul, _, x, s) => (&**x, s.as_const()),
+                Expr::Bin(Bin::Shl, _, x, n) => (&**x, n.as_const().filter(|n| *n < 8).map(|n| 1 << n)),
+                x => (x, Some(1)),
+            };
+            let (Expr::Var(v), Some(scale)) = (x, scale) else { return };
+            let Some(first) = firsts.get(v).copied().flatten() else { return };
+            let begin = at.wrapping_add((first as u64).wrapping_mul(scale));
+            let Some(start) = program.object_containing(begin) else { return };
+            if program.object_containing(at) != Some(start) {
+                **place = Expr::bin(Bin::Add, word, Expr::Addr(start), Expr::int(at.wrapping_sub(start), word));
             }
         })
     });

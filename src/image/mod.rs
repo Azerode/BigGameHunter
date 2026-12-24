@@ -170,9 +170,17 @@ impl Image {
 
     /// Takes the symbols from the separate file of this program.
     pub fn attach_symbols(&mut self, bytes: &[u8]) -> Result<(), LoadError> {
+        let mismatch = || err("these symbols belong to another program, or to another version of it");
+        if let Some(build) = crate::symbols::pdb_build(bytes) {
+            if build != self.build {
+                return mismatch();
+            }
+            self.debug = BTreeMap::from([(crate::symbols::PDB.to_string(), bytes.to_vec())]);
+            return Ok(());
+        }
         let other = Image::load(bytes)?;
         if self.build.is_empty() || other.build != self.build {
-            return err("these symbols belong to another program, or to another version of it");
+            return mismatch();
         }
         if other.debug.is_empty() && other.symbols.is_empty() {
             return err("this file contains no symbols");

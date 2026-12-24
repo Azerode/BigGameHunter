@@ -17,11 +17,17 @@ pub const REPORT: &str = "report.json";
 /// Every file `decompile` can write.
 pub const FILES: &[&str] = &["program.h", "program.c", REPORT];
 
+/// Say where the symbols start in the input, and whether the user chose them.
+pub const ASKED: &str = "--symbols-asked";
+pub const BESIDE: &str = "--symbols-beside";
+
 #[derive(Default)]
 pub struct Answer {
     pub text: String,
     pub files: Vec<(String, String)>,
     pub error: Option<String>,
+    /// Said to the user, although the answer is complete.
+    pub warning: Option<String>,
 }
 
 impl Answer {
@@ -40,6 +46,9 @@ impl Answer {
         }
         if let Some(e) = &self.error {
             put(b'E', e);
+        }
+        if let Some(w) = &self.warning {
+            put(b'W', w);
         }
         out
     }
@@ -62,6 +71,7 @@ impl Answer {
                 b'N' => name = text,
                 b'F' => answer.files.push((std::mem::take(&mut name), text)),
                 b'E' => answer.error = Some(text),
+                b'W' => answer.warning = Some(text),
                 _ => return Err(broken()),
             }
         }
@@ -97,9 +107,27 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     if command == "packs" {
         return Ok(list_packs(&options));
     }
-    let image = Image::load(input).map_err(|e| e.to_string())?;
+    let attached = [ASKED, BESIDE].iter().find_map(|how| {
+        let i = request.iter().position(|a| a == how)?;
+        Some((*how, request.get(i + 1)?.parse::<usize>().ok().filter(|n| *n <= input.len())?))
+    });
+    let (input, symbols) = attached.map_or((input, None), |(how, n)| (&input[..n], Some((how, &input[n..]))));
+    let mut image = Image::load(input).map_err(|e| e.to_string())?;
+    let mut warning = None;
+    if let Some((how, symbols)) = symbols {
+        match image.attach_symbols(symbols) {
+            Ok(()) => {}
+            Err(e) if how == ASKED => return Err(e.to_string()),
+            Err(e) => warning = Some(format!("the symbols next to the program are not used: {e}")),
+        }
+    }
+    let answer = analyse(image, command, &options)?;
+    Ok(Answer { warning, ..answer })
+}
+
+fn analyse(image: Image, command: &str, options: &Request) -> Result<Answer, String> {
     if command == "identify" {
-        return Ok(identify(&image, &options));
+        return Ok(identify(&image, options));
     }
     if !matches!(image.arch, Arch::X64 | Arch::X86 | Arch::Arm64) {
         return Err(format!(
@@ -113,9 +141,9 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
         None => None,
     };
     match command {
-        "functions" => Ok(functions(&program, chosen, &options)),
-        "disasm" => Ok(disassemble(&program, chosen, &options)),
-        "decompile" => Ok(source(&program, chosen, &options)),
+        "functions" => Ok(functions(&program, chosen, options)),
+        "disasm" => Ok(disassemble(&program, chosen, options)),
+        "decompile" => Ok(source(&program, chosen, options)),
         _ => Err("unknown command".to_string()),
     }
 }
@@ -175,6 +203,7 @@ fn identify(image: &Image, options: &Request) -> Answer {
             ("language", Json::text(language)),
             ("confidence", Json::Number(found.score.into())),
             ("evidence", Json::list(found.evidence, Json::text)),
+            ("symbols", Json::text(symbols(image))),
             (
                 "sections",
                 Json::list(&image.sections, |s| {
@@ -208,6 +237,7 @@ fn identify(image: &Image, options: &Request) -> Answer {
     for e in &found.evidence {
         let _ = writeln!(out, "              {e}");
     }
+    let _ = writeln!(out, "Symbols       {}", symbols(image));
     if image.dotnet {
         out.push_str("              This is a .NET program; this version cannot read its code\n");
     }
@@ -224,6 +254,16 @@ fn identify(image: &Image, options: &Request) -> Answer {
         let _ = writeln!(out, "{}", format!("  {:<20} 0x{:<12x} {:>10} bytes  {rights}", s.name, s.addr, s.size).trim_end());
     }
     text(out)
+}
+
+/// What the symbols of a program tell.
+fn symbols(image: &Image) -> &'static str {
+    match () {
+        _ if image.debug.contains_key(bgh::symbols::PDB) => "PDB file: names, types and variables",
+        _ if image.debug.contains_key(".debug_info") => "DWARF: names, types and variables",
+        _ if !image.symbols.is_empty() => "names only",
+        _ => "none",
+    }
 }
 
 fn functions(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
@@ -325,7 +365,7 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
         format!("{total} functions written.{jumps}{others}\n")
     };
     files.push((REPORT.to_string(), report + "\n"));
-    Answer { text, files, error: None }
+    Answer { text, files, ..Answer::default() }
 }
 
 #[cfg(test)]

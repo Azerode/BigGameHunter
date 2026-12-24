@@ -4,12 +4,17 @@
 
 mod dwarf;
 mod inflate;
+mod pdb;
 
 pub use inflate::zlib;
+pub use pdb::build as pdb_build;
 
 use crate::ctype::CType;
-use crate::image::Image;
+use crate::image::{Image, Reader};
 use std::collections::{BTreeMap, HashMap};
+
+/// Name under which an image keeps the content of its PDB file.
+pub const PDB: &str = "pdb";
 
 #[derive(Debug, Default)]
 pub struct Symbols {
@@ -17,7 +22,10 @@ pub struct Symbols {
     pub records: BTreeMap<String, Record>,
     pub functions: BTreeMap<u64, FunctionSymbols>,
     pub variables: BTreeMap<u64, Variable>,
+    /// Names without a type: address, name, and whether it is a function.
+    pub publics: Vec<(u64, String, bool)>,
     word: u8,
+    base: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +85,9 @@ pub struct LibraryType {
 pub enum FrameBase {
     /// The stack pointer before the call.
     Caller,
+    /// The place of the return address, or the stack pointer once the function
+    /// has aligned it.
+    Aligned,
     /// The frame pointer, once the function has set it.
     FramePointer,
     /// The stack pointer, once the function has reserved its memory.
@@ -86,9 +97,12 @@ pub enum FrameBase {
 impl Symbols {
     /// Reads what the file itself contains.
     pub fn load(image: &Image) -> Symbols {
-        let mut out = Symbols { word: image.abi.word(), ..Symbols::default() };
+        let mut out = Symbols { word: image.abi.word(), base: image.base, ..Symbols::default() };
         if image.debug.contains_key(".debug_info") {
             dwarf::load(image, &mut out);
+        }
+        if let Some(bytes) = image.debug.get(PDB) {
+            pdb::load(image, bytes, &mut out);
         }
         out
     }
@@ -242,6 +256,58 @@ impl Symbols {
             CType::Named(_) => if self.word == 8 { 16 } else { 4 },
             t => u64::from(t.size(self.word)).clamp(1, most),
         }
+    }
+}
+
+/// Reads one value after another. A read past the end gives `None`.
+struct Cursor<'a> {
+    r: Reader<'a>,
+    at: u64,
+}
+
+impl<'a> Cursor<'a> {
+    fn uint(&mut self, size: u64) -> Option<u64> {
+        let v = self.r.uint(self.at, size).ok()?;
+        self.at += size;
+        Some(v)
+    }
+
+    fn bytes(&mut self, size: u64) -> Option<&'a [u8]> {
+        let v = self.r.bytes(self.at, size).ok()?;
+        self.at += size;
+        Some(v)
+    }
+
+    fn uleb(&mut self) -> Option<u64> {
+        let mut v = 0u64;
+        for shift in (0..70).step_by(7) {
+            let b = self.uint(1)?;
+            v |= (b & 0x7f).checked_shl(shift).unwrap_or(0);
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn sleb(&mut self) -> Option<i64> {
+        let mut v = 0u64;
+        for shift in (0..70).step_by(7) {
+            let b = self.uint(1)?;
+            v |= (b & 0x7f).checked_shl(shift).unwrap_or(0);
+            if b & 0x80 == 0 {
+                let used = shift + 7;
+                return Some(if b & 0x40 != 0 && used < 64 { (v | u64::MAX << used) as i64 } else { v as i64 });
+            }
+        }
+        None
+    }
+
+    fn text(&mut self) -> Option<&'a [u8]> {
+        let rest = self.r.0.get(self.at as usize..)?;
+        let end = rest.iter().position(|&b| b == 0)?;
+        self.at += end as u64 + 1;
+        Some(&rest[..end])
     }
 }
 

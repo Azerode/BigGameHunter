@@ -151,21 +151,28 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     if after.is_some() || next.is_some_and(|i| i.name == "pop" && matches!(i.operands[..], [Operand::Reg(r)] if r.num == RCX)) {
         return caller;
     }
-    let mut pushed = 0;
+    let (mut pushed, mut stored) = (0, false);
     let mut start = call.addr;
     for (&addr, i) in source.code.range(..call.addr).rev() {
         if i.end() != start || i.name == "call" || i.stops() || i.name == "j" {
             break;
         }
-        match i.name {
-            "push" => pushed += 1,
-            "pop" => break,
+        match (i.name, i.operands.first()) {
+            ("push", _) => pushed += 1,
+            ("pop", _) => break,
+            ("mov", Some(Operand::Mem(m))) => stored |= m.base == Some(RSP) && m.index.is_none() && m.disp == 0,
+            // The same through a copy of the stack pointer.
+            ("mov", Some(Operand::Reg(_))) => stored |= matches!(i.operands.get(1), Some(Operand::Reg(r)) if r.num == RSP && r.class == RegClass::Gp),
             _ => {}
         }
         if source.leaders.contains(&addr) {
             break;
         }
         start = addr;
+    }
+    // Clang writes arguments in room that stays reserved.
+    if pushed == 0 && stored {
+        return Cleanup::default();
     }
     // The caller may remove the arguments of several calls at once.
     let mut total = pushed;

@@ -72,13 +72,15 @@ pub fn build(source: &Function, cx: &Context) -> Built {
 }
 
 /// Finds the local variables of the symbols in the frame. `frame` tells where
-/// the frame pointer and the stack pointer stay in the body of the function.
-fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 2]) -> Vec<NamedSlot> {
+/// the frame pointer and the stack pointer stay in the body of the function,
+/// and where the function aligned its stack.
+fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlot> {
     let symbols = &cx.program.symbols;
     let mut out: Vec<NamedSlot> = Vec::new();
     for l in symbols.functions.get(&addr).map_or(&[][..], |f| &f.locals) {
         let base = match l.base {
             FrameBase::Caller => Some(cx.program.image.abi.word().into()),
+            FrameBase::Aligned => frame[2].or(Some(0)),
             FrameBase::FramePointer => frame[0],
             FrameBase::StackPointer => frame[1],
         };
@@ -143,10 +145,25 @@ fn start_at_arrays(func: &mut Func, locals: &[NamedSlot]) {
     }
 }
 
-/// Where the frame pointer and the stack pointer are most of the time.
-fn frame_registers(func: &Func, abi: Abi, inputs: &[Option<State>]) -> [Option<i64>; 2] {
+/// Where the frame pointer and the stack pointer are most of the time, and where
+/// the stack pointer is right after it was aligned.
+fn frame_registers(func: &Func, abi: Abi, inputs: &[Option<State>]) -> [Option<i64>; 3] {
     let frame = if abi.is_arm64() { usize::from(crate::arm64::location(29)) } else { usize::from(RBP) };
-    [frame, usize::from(RSP)].map(|register| {
+    let aligned = |s: &Stmt| match s {
+        Stmt::Assign(v, Expr::Bin(Bin::And, size, _, m)) if m.as_const().is_some_and(|m| sign_extend(m, *size) < 0) => Some(*v),
+        _ => None,
+    };
+    let first = func.blocks.first().zip(inputs.first().cloned().flatten()).and_then(|(b, mut state)| {
+        state.vars.resize(func.vars.len(), None);
+        b.stmts.iter().find_map(|s| {
+            state.apply(s, func.word);
+            match state[aligned(s)?] {
+                Some(Known::Stack(k)) => Some(k),
+                _ => None,
+            }
+        })
+    });
+    let usual = [frame, usize::from(RSP)].map(|register| {
         let mut seen: BTreeMap<i64, usize> = BTreeMap::new();
         for (b, input) in func.blocks.iter().zip(inputs) {
             let Some(mut state) = input.clone() else { continue };
@@ -159,7 +176,8 @@ fn frame_registers(func: &Func, abi: Abi, inputs: &[Option<State>]) -> [Option<i
             }
         }
         seen.into_iter().max_by_key(|s| s.1).map(|s| s.0)
-    })
+    });
+    [usual[0], usual[1], first]
 }
 
 /// Number of named parameters of a function that accepts more arguments.
@@ -781,7 +799,7 @@ fn lowest_address(func: &Func, inputs: &[Option<State>]) -> i64 {
     lowest
 }
 
-fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> [Option<i64>; 2] {
+fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> [Option<i64>; 3] {
     let word = func.word;
     let count = func.vars.len();
     let got = cx.program.image.got;
@@ -795,7 +813,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
         inputs = known_values(func, abi, lowest_address(func, &inputs), got, guard);
     }
     let described = cx.program.symbols.functions.get(&func.addr).is_some_and(|f| !f.locals.is_empty());
-    let frame = if described { frame_registers(func, abi, &inputs) } else { [None; 2] };
+    let frame = if described { frame_registers(func, abi, &inputs) } else { [None; 3] };
     for b in 0..func.blocks.len() {
         let mut state = inputs[b].clone().unwrap_or_default();
         state.vars.resize(count, None);

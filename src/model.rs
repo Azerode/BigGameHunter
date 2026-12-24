@@ -224,6 +224,14 @@ impl Program {
                 names.entry(addr).or_insert_with(|| f.name.clone());
             }
         }
+        for (addr, name, function) in &self.symbols.publics {
+            if *function && self.image.is_code(*addr) {
+                add(*addr, Found::Symbol);
+                names.entry(*addr).or_insert_with(|| name.clone());
+            } else if !function && self.image.section_at(*addr).is_some_and(|s| !s.exec) {
+                self.objects.entry(*addr).or_insert_with(|| (identifier(name), 0));
+            }
+        }
         for (&addr, v) in &self.symbols.variables {
             self.objects.insert(addr, (v.name.clone(), self.symbols.size(&v.t)));
         }

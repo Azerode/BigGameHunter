@@ -115,6 +115,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     if symbol_table != 0 {
         coff_symbols(&pe, &mut image, symbol_table, symbol_count, string_table);
     }
+    image.build = build(&pe, directory(6)).unwrap_or_default();
     // A damaged table is skipped: the rest of the file is still useful.
     let _ = load_imports(&pe, &mut image, directory(1).0);
     let _ = load_exports(&pe, &mut image, directory(0));
@@ -124,6 +125,14 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         let _ = load_unwind_arm64(&pe, &mut image, directory(3));
     }
     Ok(image)
+}
+
+/// Number that this program shares with its symbols.
+fn build(pe: &Pe, (table, size): (u64, u64)) -> Option<Vec<u8>> {
+    let at = pe.offset(table).ok()?;
+    let entry = (0..(size / 28).min(100)).map(|i| at + i * 28).find(|e| pe.r.u32(e + 12).ok() == Some(2))?;
+    let data = u64::from(pe.r.u32(entry + 24).ok()?);
+    (pe.r.bytes(data, 4).ok()? == b"RSDS").then(|| pe.r.bytes(data + 4, 16).ok().map(<[u8]>::to_vec))?
 }
 
 fn coff_symbols(pe: &Pe, image: &mut Image, table: u64, count: u64, strings: u64) {
