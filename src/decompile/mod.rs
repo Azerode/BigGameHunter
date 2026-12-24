@@ -141,6 +141,8 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
         optimize::merge_blocks(&mut body.func);
         optimize::thread_conditions(&mut body.func);
         optimize::merge_blocks(&mut body.func);
+        optimize::advance_before_test(&mut body.func);
+        optimize::merge_blocks(&mut body.func);
         optimize::duplicate_returns(&mut body.func);
         optimize::merge_blocks(&mut body.func);
         split::avoid_gotos(&mut body.func);
@@ -253,8 +255,13 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         func.vars[v].param = Some(i);
     }
     optimize::optimize(&mut func, &cx.program.image);
-    drop_guessed_arguments(&mut func);
+    let passed_on: Vec<Option<VarId>> = int_registers(abi).iter().map(|r| received.get(r).copied()).collect();
+    drop_guessed_arguments(&mut func, &passed_on);
     optimize::optimize(&mut func, &cx.program.image);
+    // Loops hide some of them until the values around them are gone.
+    if drop_guessed_arguments(&mut func, &passed_on) {
+        optimize::optimize(&mut func, &cx.program.image);
+    }
 
     let used = func.use_counts();
     let live = |v: &VarId| used[*v] > 0;
@@ -561,18 +568,25 @@ fn set_return_values(func: &mut Func, returns: Returns) {
     }
 }
 
-/// Removes guessed arguments that turn out to have no known value.
-fn drop_guessed_arguments(func: &mut Func) {
+/// Removes guessed arguments that turn out to have no known value, or that are
+/// only what the registers held when the function started.
+fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>]) -> bool {
+    let mut changed = false;
     func.for_each_expr_mut(&mut |e| {
         e.visit_mut(&mut |e| {
             if let Expr::Call(c) = e {
-                let first = c.args.iter().skip(c.guessed_from).position(|a| a.any(&mut |a| matches!(a, Expr::Unknown(..))));
+                let first = c.args.iter().enumerate().skip(c.guessed_from).position(|(i, a)| {
+                    let untouched = matches!(a, Expr::Var(v) if passed_on.get(i) == Some(&Some(*v)));
+                    untouched || a.any(&mut |a| matches!(a, Expr::Unknown(..)))
+                });
                 if let Some(n) = first {
                     c.args.truncate(c.guessed_from + n);
+                    changed = true;
                 }
             }
         })
     });
+    changed
 }
 
 fn parameter_places(

@@ -85,10 +85,61 @@ fn read_constants(func: &mut Func, image: &Image) -> bool {
     changed
 }
 
+/// Simplifies an expression. A call whose result turns out to be useless is
+/// returned, because it must still happen.
+fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Option<Expr> {
+    let calls = |e: &Expr| {
+        let mut out = Vec::new();
+        e.visit(&mut |e| {
+            if matches!(e, Expr::Call(_)) {
+                out.push(e.clone());
+            }
+        });
+        out
+    };
+    if !e.has_call() {
+        *changed |= simplify(e, shape);
+        return None;
+    }
+    let old = e.clone();
+    let mut before = calls(e);
+    let now = simplify(e, shape);
+    if calls(e).len() >= before.len() {
+        *changed |= now;
+        return None;
+    }
+    if before.len() == 1 {
+        *changed = true;
+        return before.pop();
+    }
+    *e = old;
+    None
+}
+
 fn simplify_all(func: &mut Func) -> bool {
     let shape = Func { addr: func.addr, blocks: Vec::new(), vars: std::mem::take(&mut func.vars) };
     let mut changed = false;
-    func.for_each_expr_mut(&mut |e| changed |= simplify(e, &shape));
+    for b in &mut func.blocks {
+        for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
+            changed |= simplify(e, &shape);
+        }
+        let mut i = 0;
+        while i < b.stmts.len() {
+            let exprs = b.stmts[i].exprs_mut().into_iter();
+            let calls: Vec<Expr> = exprs.filter_map(|e| simplify_around_call(e, &shape, &mut changed)).collect();
+            i += calls.len() + 1;
+            let at = i - calls.len() - 1;
+            b.stmts.splice(at..at, calls.into_iter().map(Stmt::Eval));
+        }
+        let exprs = b.term.exprs_mut().into_iter();
+        let mut calls: Vec<Expr> = exprs.filter_map(|e| simplify_around_call(e, &shape, &mut changed)).collect();
+        if let Term::Branch(c, yes, no) = &b.term {
+            if yes == no && c.has_call() {
+                calls.push(c.clone());
+            }
+        }
+        b.stmts.extend(calls.into_iter().map(Stmt::Eval));
+    }
     func.vars = shape.vars;
     let mut cut: Vec<(BlockId, BlockId)> = Vec::new();
     for (id, b) in func.blocks.iter_mut().enumerate() {
@@ -1264,6 +1315,77 @@ pub fn sink_updates(func: &mut Func) {
                 func.blocks[to].stmts.insert(0, s);
             }
         }
+    }
+}
+
+/// `if (p + 1 == end) break; p = p + 1;` becomes `p = p + 1; if (p == end) break;`,
+/// which reads as `do ... while`. Runs after SSA form is gone.
+pub fn advance_before_test(func: &mut Func) {
+    let preds = func.predecessors();
+    let live = super::graph::live_in(func);
+    for step in 0..func.blocks.len() {
+        let ([test], [Stmt::Assign(v, next)], Term::Jump(_)) =
+            (&preds[step][..], &func.blocks[step].stmts[..], &func.blocks[step].term)
+        else {
+            continue;
+        };
+        let (test, v, next) = (*test, *v, next.clone());
+        let old = |e: &Expr| *e == Expr::Var(v);
+        let Term::Branch(c, yes, no) = &func.blocks[test].term else { continue };
+        let exit = if *yes == step { *no } else { *yes };
+        if exit == step || next.has_call() || next.reads_memory() || !next.any(&mut |e| old(e)) || !c.any(&mut |e| *e == next) {
+            continue;
+        }
+        // Every use of the old value must be part of the new one.
+        let advance = |e: &Expr| {
+            let mut e = e.clone();
+            // The mark keeps the new value apart from uses of the old one.
+            e.visit_mut(&mut |e| {
+                if *e == next {
+                    *e = Expr::Unknown(1, u64::MAX);
+                }
+            });
+            if e.any(&mut |e| old(e)) {
+                return None;
+            }
+            e.visit_mut(&mut |e| {
+                if *e == Expr::Unknown(1, u64::MAX) {
+                    *e = Expr::Var(v);
+                }
+            });
+            Some(e)
+        };
+        let Some(c) = advance(c) else { continue };
+        let mut after = None;
+        if live[exit].get(v) {
+            // The code after the loop can only follow when it is short.
+            let block = &func.blocks[exit];
+            let assigned = block.stmts.iter().any(|s| matches!(s, Stmt::Assign(x, _) if *x == v));
+            let kept = block.term.targets().iter().any(|&t| live[t].get(v));
+            if preds[exit].len() != 1 || assigned || kept {
+                continue;
+            }
+            let mut block = block.clone();
+            let mut complete = true;
+            for e in block.stmts.iter_mut().flat_map(|s| s.exprs_mut()).chain(block.term.exprs_mut()) {
+                match advance(e) {
+                    Some(new) => *e = new,
+                    None => complete = false,
+                }
+            }
+            if !complete {
+                continue;
+            }
+            after = Some(block);
+        }
+        if let Some(block) = after {
+            func.blocks[exit] = block;
+        }
+        if let Term::Branch(old, ..) = &mut func.blocks[test].term {
+            *old = c;
+        }
+        let s = func.blocks[step].stmts.remove(0);
+        func.blocks[test].stmts.push(s);
     }
 }
 

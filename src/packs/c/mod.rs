@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::ctype::parse_prototype;
-use crate::image::Format;
+use crate::image::{Abi, Format};
 use crate::model::Function;
 use crate::x64::{Operand, RegClass, RCX, RDI, RDX};
 use std::collections::HashMap;
@@ -219,6 +219,23 @@ impl LanguagePack for CPack {
             "__isoc23_strtoul" => ("strtoul", &[]),
             _ => return None,
         })
+    }
+
+    fn extra_arguments(&self, name: &str, known: &[Option<u64>], image: &Image) -> Option<usize> {
+        let value = |i: usize| known.get(i).copied().flatten();
+        // The mode is only given when the call may create a file.
+        let creates = |flags: Option<u64>| {
+            let bits = if image.abi == Abi::Win64 { 0x100 } else { 0x40 | 0x40_0000 };
+            usize::from(flags.is_none_or(|f| f & bits != 0))
+        };
+        match name {
+            "open" => Some(creates(value(1))),
+            "openat" => Some(creates(value(2))),
+            // Reading the flags or the owner takes no argument.
+            "fcntl" => Some(usize::from(!matches!(value(1), Some(1 | 3 | 9)))),
+            "ioctl" => Some(1),
+            _ => None,
+        }
     }
 
     fn size_argument(&self, name: &str, pointer: usize) -> Option<usize> {

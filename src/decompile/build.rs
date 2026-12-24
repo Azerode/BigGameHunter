@@ -572,6 +572,19 @@ fn call_arguments(
     };
     let scan = p.name.as_ref().is_some_and(|n| n.contains("scanf"));
     let types = text.and_then(|t| format_arguments(&t, scan));
+    let known: Vec<Option<u64>> = signature
+        .params
+        .iter()
+        .map(|q| match q.place {
+            Place::Register(r) => match state[r] {
+                Some(Known::Const(v)) => Some(v & mask(q.size)),
+                _ => None,
+            },
+            Place::Stack(_) => None,
+        })
+        .collect();
+    let extra = p.name.as_deref().and_then(|n| cx.program.pack.extra_arguments(n, &known, &cx.program.image));
+    let types = types.or_else(|| extra.map(|n| vec![CType::Int(8, true); n]));
     let guessed = types.is_none();
     let types = types.unwrap_or_else(|| {
         // Without a format, keep the integer registers whose value is known.
@@ -776,6 +789,14 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
         }
         objects.push(StackObject { start, end: stop.max(end) });
     }
+    // `a[i - 3]` is compiled as an access before the array. Nothing is stored
+    // at that place itself, so it belongs to what follows.
+    for start in indexed_bases(func) {
+        let next = starts.iter().chain(slots.keys()).copied().filter(|&k| k > start).min();
+        if let Some(next) = next.filter(|n| !slots.contains_key(&start) && n - start <= MAX_BIAS) {
+            objects.push(StackObject { start, end: next + 1 });
+        }
+    }
     objects.sort_by_key(|o| (o.start, o.end));
     let mut merged: Vec<StackObject> = Vec::new();
     for o in objects {
@@ -824,6 +845,45 @@ fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<u
         .map(|(&k, &v)| ((k / 8 - 1) as usize, v))
         .collect();
     (merged, params)
+}
+
+/// Largest distance between an array and the address its accesses start from.
+const MAX_BIAS: i64 = 64;
+
+/// Stack addresses only used with an index, inside the address of an access.
+fn indexed_bases(func: &Func) -> BTreeSet<i64> {
+    let stack = |e: &Expr, out: &mut Vec<i64>| {
+        e.visit(&mut |e| {
+            if let Expr::Stack(k) = e {
+                out.push(*k);
+            }
+        })
+    };
+    let (mut all, mut indexed) = (Vec::new(), Vec::new());
+    let blocks = func.blocks.iter();
+    for e in blocks.flat_map(|b| b.stmts.iter().flat_map(|s| s.exprs()).chain(b.term.exprs())) {
+        stack(e, &mut all);
+        e.visit(&mut |e| {
+            if let Expr::Load { addr, .. } = e {
+                if let Expr::Bin(Bin::Add, 8, a, b) = &**addr {
+                    indexed.extend([a, b].into_iter().filter_map(|x| if let Expr::Stack(k) = **x { Some(k) } else { None }));
+                }
+            }
+        });
+    }
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Store { addr: Expr::Bin(Bin::Add, 8, a, b), .. } = s {
+            indexed.extend([a, b].into_iter().filter_map(|x| if let Expr::Stack(k) = **x { Some(k) } else { None }));
+        }
+    }
+    let mut others: HashMap<i64, usize> = HashMap::new();
+    all.iter().for_each(|&k| *others.entry(k).or_default() += 1);
+    for k in &indexed {
+        if let Some(n) = others.get_mut(k) {
+            *n -= 1;
+        }
+    }
+    indexed.into_iter().filter(|k| others.get(k) == Some(&0)).collect()
 }
 
 fn collect_slots(func: &Func) -> BTreeMap<i64, Slot> {

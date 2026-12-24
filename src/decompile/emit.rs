@@ -22,6 +22,8 @@ pub struct Summary {
     pub name: String,
     pub level: &'static str,
     pub notes: Vec<String>,
+    /// Jumps that no loop or test could express.
+    pub gotos: usize,
 }
 
 pub struct Output {
@@ -1219,7 +1221,7 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
         let note = "This version could not decompile it; `bgh disasm` shows its machine code".to_string();
         let text = format!("// {name}, at 0x{addr:x}\n// Incomplete: {note}\n");
         files.missing.borrow_mut().insert(addr);
-        functions.push((addr, text, Summary { addr, name, level: "L0", notes: vec![note] }));
+        functions.push((addr, text, Summary { addr, name, level: "L0", notes: vec![note], gotos: 0 }));
     }
     functions.sort_by_key(|f| f.0);
 
@@ -1383,17 +1385,17 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         notes.push("some values could not be determined".to_string());
     }
     let gotos = code.lines().filter(|l| l.trim_start().starts_with("goto ")).count();
-    if gotos > 0 {
-        notes.push(format!("{gotos} jumps have no structured form"));
-    }
     let level = if notes.is_empty() { "L2" } else { "L1" };
     let mut text = format!("// 0x{:x}, found by {}\n", body.addr, source.found.describe());
     if !notes.is_empty() {
         let _ = writeln!(text, "// Incomplete: {}.", notes.join("; "));
     }
+    if gotos > 0 {
+        let _ = writeln!(text, "// Uses goto: no loop or test expresses {gotos} of its jumps.");
+    }
     let gap = if declarations.is_empty() || code.is_empty() { "" } else { "\n" };
     let _ = writeln!(text, "{prototype}\n{{\n{declarations}{gap}{code}}}");
-    let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes };
+    let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes, gotos };
     (prototype, text, summary)
 }
 

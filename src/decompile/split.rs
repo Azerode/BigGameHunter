@@ -3,7 +3,7 @@
 
 use super::graph::{remove_unreachable, Dominators};
 use super::ir::*;
-use super::structure::{count_gotos, structure};
+use super::structure::{choose_exits, count_gotos, structure_with};
 use std::collections::{HashMap, HashSet};
 
 /// Largest piece worth copying, in statements and branches.
@@ -62,7 +62,8 @@ pub fn avoid_gotos(func: &mut Func) {
     if func.blocks.len() > LARGEST_FUNCTION {
         return;
     }
-    let mut best = count_gotos(&structure(func));
+    let exits = choose_exits(func);
+    let mut best = count_gotos(&structure_with(func, &exits));
     let length = |f: &Func| f.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>();
     let mut room = length(func) / 2 + 12;
     let mut attempts = 60_000 / (func.blocks.len() + 20);
@@ -93,7 +94,7 @@ pub fn avoid_gotos(func: &mut Func) {
             let mut new = func.clone();
             copy_piece(&mut new, &blocks, &from);
             remove_unreachable(&mut new);
-            let gotos = count_gotos(&structure(&new));
+            let gotos = count_gotos(&structure_with(&new, &exits));
             if gotos < best {
                 best = gotos;
                 room -= cost;

@@ -7,7 +7,7 @@
 use super::graph::Dominators;
 use super::ir::*;
 use super::simplify::not;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub enum Node {
@@ -51,9 +51,58 @@ struct Builder<'a> {
     /// Blocks written after a loop, or as part of its header.
     deferred: HashSet<BlockId>,
     labels: HashSet<BlockId>,
+    exits: &'a Exits,
 }
 
+/// Where chosen loops end, when the usual choice reads worse. Both blocks are
+/// known by their address, which stays the same when blocks are copied.
+pub type Exits = HashMap<u64, u64>;
+
+/// Structures the function with the loop ends that need the fewest `goto`.
 pub fn structure(func: &Func) -> Vec<Node> {
+    structure_with(func, &choose_exits(func))
+}
+
+/// Tries the other ends of each loop that has several.
+pub fn choose_exits(func: &Func) -> Exits {
+    let mut exits = Exits::new();
+    let mut best = count_gotos(&structure_with(func, &exits));
+    if best == 0 {
+        return exits;
+    }
+    let mut attempts = 40_000 / (func.blocks.len() + 20);
+    let loops = Builder::new(func, &exits).loops;
+    for (h, body) in loops.iter().enumerate() {
+        let Some(body) = body else { continue };
+        let mut ends: Vec<BlockId> =
+            body.iter().flat_map(|&b| func.blocks[b].term.targets()).filter(|t| !body.contains(t)).collect();
+        ends.sort_unstable();
+        ends.dedup();
+        if ends.len() < 2 {
+            continue;
+        }
+        for t in ends {
+            if attempts == 0 || best == 0 {
+                return exits;
+            }
+            attempts -= 1;
+            let head = func.blocks[h].addr;
+            let old = exits.insert(head, func.blocks[t].addr);
+            let gotos = count_gotos(&structure_with(func, &exits));
+            if gotos < best {
+                best = gotos;
+            } else if let Some(old) = old {
+                exits.insert(head, old);
+            } else {
+                exits.remove(&head);
+            }
+        }
+    }
+    exits
+}
+
+impl<'a> Builder<'a> {
+    fn new(func: &'a Func, exits: &'a Exits) -> Builder<'a> {
     let dom = Dominators::new(func);
     let count = func.blocks.len();
     let preds = func.predecessors();
@@ -83,7 +132,7 @@ pub fn structure(func: &Func) -> Vec<Node> {
             Some(body)
         })
         .collect();
-    let mut builder = Builder {
+    Builder {
         func,
         dom,
         forward,
@@ -92,7 +141,14 @@ pub fn structure(func: &Func) -> Vec<Node> {
         emitted: vec![false; count],
         deferred: HashSet::new(),
         labels: HashSet::new(),
-    };
+        exits,
+    }
+    }
+}
+
+pub fn structure_with(func: &Func, exits: &Exits) -> Vec<Node> {
+    let count = func.blocks.len();
+    let mut builder = Builder::new(func, exits);
     let place = Place { on_break: None, on_continue: None };
     let mut nodes = builder.tree(0, None, place);
     // Every block has a place, but a jump target must never be lost.
@@ -246,6 +302,12 @@ impl Builder<'_> {
 
     /// The block where execution continues after the loop.
     fn loop_exit(&self, h: BlockId, body: &HashSet<BlockId>) -> Option<BlockId> {
+        if let Some(&end) = self.exits.get(&self.func.blocks[h].addr) {
+            let mut targets = body.iter().flat_map(|&b| self.func.blocks[b].term.targets());
+            if let Some(t) = targets.find(|&t| !body.contains(&t) && self.func.blocks[t].addr == end) {
+                return Some(t);
+            }
+        }
         let outside = |b: BlockId| self.func.blocks[b].term.targets().into_iter().find(|t| !body.contains(t));
         if matches!(self.func.blocks[h].term, Term::Branch(..)) {
             if let Some(t) = outside(h) {

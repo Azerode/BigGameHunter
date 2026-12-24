@@ -320,6 +320,22 @@ impl<'a> Lifter<'a> {
                 let bit = self.temp(bit);
                 self.flags(FlagOp::Bit, size, bit.clone(), Expr::int(0, size), bit);
             }
+            "bts" | "btr" | "btc" if !matches!((op(0), op(1)), (Operand::Mem(_), Operand::Reg(_))) => {
+                let a = self.read(&op(0), size);
+                let a = self.temp(a);
+                let b = self.read(&op(1), size);
+                let b = self.temp(Expr::bin(Bin::And, size, b, Expr::int(u64::from(size) * 8 - 1, size)));
+                let bit = Expr::bin(Bin::And, size, Expr::bin(Bin::Shr, size, a.clone(), b.clone()), Expr::int(1, size));
+                let bit = self.temp(bit);
+                let one = Expr::bin(Bin::Shl, size, Expr::int(1, size), b);
+                let result = match i.name {
+                    "bts" => Expr::bin(Bin::Or, size, a, one),
+                    "btc" => Expr::bin(Bin::Xor, size, a, one),
+                    _ => Expr::bin(Bin::And, size, a, Expr::un(Un::Not, size, one)),
+                };
+                self.write(&op(0), result);
+                self.flags(FlagOp::Bit, size, bit.clone(), Expr::int(0, size), bit);
+            }
             "set" => {
                 let c = self.cond(i.cond.unwrap_or(0));
                 self.write(&op(0), c);

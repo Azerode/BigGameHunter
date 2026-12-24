@@ -315,7 +315,13 @@ impl Program {
         while let Some(start) = queue.pop() {
             let mut at = start;
             while !f.code.contains_key(&at) {
-                if f.code.len() >= MAX_FUNCTION_INSTRUCTIONS || (at != addr && starts.contains_key(&at)) {
+                if at != addr && starts.contains_key(&at) {
+                    // A call as the last instruction never returns.
+                    let last = f.code.range(..at).rev().map(|c| c.1.name).find(|n| *n != "nop");
+                    f.damaged |= last != Some("call");
+                    break;
+                }
+                if f.code.len() >= MAX_FUNCTION_INSTRUCTIONS {
                     f.damaged = true;
                     break;
                 }

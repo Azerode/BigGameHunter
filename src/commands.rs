@@ -308,6 +308,7 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
                     ("address", Json::address(f.addr)),
                     ("level", Json::text(f.level)),
                     ("notes", Json::list(&f.notes, Json::text)),
+                    ("gotos", Json::Number(f.gotos as u64)),
                 ])
             }),
         ),
@@ -319,7 +320,9 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
     } else {
         let rest = total - complete;
         let others = if rest > 0 { format!(" {rest} are incomplete; {REPORT} says why.") } else { String::new() };
-        format!("{total} functions written.{others}\n")
+        let jumps = output.functions.iter().filter(|f| f.gotos > 0).count();
+        let jumps = if jumps > 0 { format!(" {jumps} use goto.") } else { String::new() };
+        format!("{total} functions written.{jumps}{others}\n")
     };
     files.push((REPORT.to_string(), report + "\n"));
     Answer { text, files, error: None }
