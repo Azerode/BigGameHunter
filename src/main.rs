@@ -1,10 +1,168 @@
-fn main() {
-    let bytes = std::fs::read(std::env::args().nth(1).unwrap()).unwrap();
-    let run = move || {
-        let p = bgh::model::Program::analyse(bgh::image::Image::load(&bytes).unwrap());
-        for f in bgh::decompile::decompile(&p, None).files {
-            println!("{}", f.text);
+//! The `bgh` command.
+
+mod commands;
+mod json;
+mod sandbox;
+
+use sandbox::Limits;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const HELP: &str = "\
+BigGameHunter turns compiled programs into C that people can read.
+
+Usage:
+  bgh identify FILE                 format, architecture, sections and language
+  bgh functions FILE                every function found, and how it was found
+  bgh disasm FILE --function NAME   machine code of one function
+  bgh decompile FILE --out DIR      write the C source into DIR
+  bgh packs list                    supported languages
+
+Options:
+  --function NAME     only this function, by name or by address (0x401000)
+  --all               also show functions added by the compiler
+  --out DIR           where `decompile` writes; without it, C goes to the screen
+  --force             replace files already in DIR
+  --json              answer in JSON
+  --time-limit N      stop the analysis after N seconds (default 300)
+  --memory-limit N    stop the analysis above N megabytes (default 4096)
+  --no-isolation      do not restrict the analysis process; for trusted files only
+  --help, --version
+
+The file is only read, never run.
+";
+
+struct Options {
+    /// What the worker is asked to do.
+    request: Vec<String>,
+    file: Option<PathBuf>,
+    out: Option<PathBuf>,
+    force: bool,
+    limits: Limits,
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some(sandbox::WORKER) {
+        return commands::worker(args.skip(1));
+    }
+    let args: Vec<String> = args.collect();
+    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h" || a == "help") {
+        print(HELP);
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--version") {
+        print(concat!("bgh ", env!("CARGO_PKG_VERSION"), "\n"));
+        return ExitCode::SUCCESS;
+    }
+    match parse(args).and_then(run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("bgh: {}", printable(&e));
+            ExitCode::FAILURE
         }
+    }
+}
+
+fn parse(args: Vec<String>) -> Result<Options, String> {
+    let mut positional = Vec::new();
+    let mut flags = Vec::new();
+    let mut options = Options {
+        request: Vec::new(),
+        file: None,
+        out: None,
+        force: false,
+        limits: Limits { seconds: 300, megabytes: 4096, isolated: true },
     };
-    std::thread::Builder::new().stack_size(1 << 28).spawn(run).unwrap().join().unwrap();
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        let mut value = || args.next().ok_or(format!("{a} needs a value"));
+        let number = |v: String| match v.parse::<u32>() {
+            Ok(n) if n > 0 => Ok(u64::from(n)),
+            _ => Err(format!("`{v}` is not a valid number")),
+        };
+        match a.as_str() {
+            "--json" | "--all" => flags.push(a),
+            "--function" => {
+                let name = value()?;
+                flags.extend([a, name]);
+            }
+            "--out" => options.out = Some(value()?.into()),
+            "--force" => options.force = true,
+            "--time-limit" => options.limits.seconds = number(value()?)?,
+            "--memory-limit" => options.limits.megabytes = number(value()?)?,
+            "--no-isolation" => options.limits.isolated = false,
+            _ if a.starts_with("--") => return Err(format!("unknown option {a}. See `bgh --help`")),
+            _ => positional.push(a),
+        }
+    }
+    let words: Vec<&str> = positional.iter().map(String::as_str).collect();
+    let command = match words[..] {
+        ["packs", "list"] => "packs",
+        [c @ ("identify" | "functions" | "disasm" | "decompile"), file] => {
+            options.file = Some(file.into());
+            c
+        }
+        ["identify" | "functions" | "disasm" | "decompile"] => return Err("which file? See `bgh --help`".into()),
+        _ => return Err("command not understood. See `bgh --help`".into()),
+    };
+    if options.out.is_some() && command != "decompile" {
+        return Err("--out only applies to `decompile`".into());
+    }
+    options.request.push(command.to_string());
+    options.request.extend(flags);
+    Ok(options)
+}
+
+fn run(options: Options) -> Result<(), String> {
+    let input = match &options.file {
+        Some(file) => std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?,
+        None => Vec::new(),
+    };
+    let answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
+    if let Some(e) = answer.error {
+        return Err(e);
+    }
+    match &options.out {
+        Some(dir) => {
+            save(dir, &answer.files, options.force)?;
+            print(&printable(&answer.text));
+        }
+        None if answer.files.is_empty() || options.request.iter().any(|a| a == "--json") => print(&printable(&answer.text)),
+        None => {
+            for (_, text) in answer.files.iter().filter(|f| f.0 != commands::REPORT) {
+                print(&printable(text));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn save(dir: &Path, files: &[(String, String)], force: bool) -> Result<(), String> {
+    // The answer comes from the restricted process, so its names are not trusted.
+    if let Some((name, _)) = files.iter().find(|(n, _)| !commands::FILES.contains(&n.as_str())) {
+        return Err(format!("the analysis process answered with an unexpected file name: {name}"));
+    }
+    if !force {
+        if let Some((name, _)) = files.iter().find(|(n, _)| dir.join(n).exists()) {
+            return Err(format!("{} already exists. Use --force to replace it", dir.join(name).display()));
+        }
+    }
+    let failed = |e| format!("cannot write into {}: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Names come from the file under study, so they must not control the terminal.
+fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { '?' } else { c }).collect()
+}
+
+/// Ignores a reader that closed early, as in `bgh functions FILE | head`.
+fn print(text: &str) {
+    drop(std::io::stdout().lock().write_all(text.as_bytes()));
 }

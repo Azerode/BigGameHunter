@@ -148,7 +148,7 @@ fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<T>
                 results.lock().unwrap_or_else(|e| e.into_inner()).push((i, value));
             };
             // Deeply nested code needs a large stack.
-            let started = std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(scope, run);
+            let started = std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(scope, run);
             if started.is_err() {
                 run();
             }
