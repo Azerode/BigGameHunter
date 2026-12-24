@@ -5,7 +5,7 @@
 
 use super::ir::*;
 use super::pairs::{high_half, Half};
-use crate::image::Image;
+use crate::image::{Format, Image};
 use crate::x64::*;
 
 pub struct Lifter<'a> {
@@ -92,6 +92,12 @@ impl<'a> Lifter<'a> {
     }
 
     pub(super) fn address(&self, m: &Mem) -> Expr {
+        if m.segment.is_some() {
+            let plain = Mem { segment: None, rip: false, ..*m };
+            let offset = if m.base.is_none() && m.index.is_none() { self.word(m.disp as u64) } else { self.address(&plain) };
+            let thread = Expr::Thread(self.func.word);
+            return if offset.is_const(0) { thread } else { self.after(thread, offset) };
+        }
         if m.rip {
             return Expr::Addr(m.disp as u64);
         }
@@ -150,8 +156,18 @@ impl<'a> Lifter<'a> {
         match o {
             Operand::Reg(r) => self.read_reg(r),
             Operand::Mem(m) if m.segment.is_some() => {
-                let guard = m.disp == if self.func.word == 8 { 0x28 } else { 0x14 } && m.base.is_none() && m.index.is_none();
-                Expr::Unknown(m.size, if guard { STACK_GUARD } else { 0 })
+                let word = self.func.word;
+                let windows = self.program.is_some_and(|p| p.format == Format::Pe);
+                let fixed = m.base.is_none() && m.index.is_none() && m.size == word;
+                // The data starts with its own address, or has it at a known place.
+                let itself = if !windows { 0 } else if word == 8 { 0x30 } else { 0x18 };
+                if fixed && m.disp == itself {
+                    Expr::Thread(word)
+                } else if fixed && !windows && m.disp == if word == 8 { 0x28 } else { 0x14 } {
+                    Expr::Unknown(word, STACK_GUARD)
+                } else {
+                    Expr::load(self.address(m), m.size)
+                }
             }
             Operand::Mem(m) => Expr::load(self.address(m), m.size),
             Operand::Imm(v) => self.constant(*v, size),
@@ -242,6 +258,7 @@ impl<'a> Lifter<'a> {
             }
             "lea" => {
                 if let Operand::Mem(m) = op(1) {
+                    let m = Mem { segment: None, ..m };
                     let a = Expr::cast(Cast::Trunc, self.func.word, size, self.address(&m));
                     self.write(&op(0), a);
                 }

@@ -5,7 +5,7 @@
 //! conventions the called function does it.
 
 use super::Context;
-use super::build::Known;
+use super::build::{Known, called_import};
 use super::ir::*;
 use crate::image::{Abi, Format};
 use crate::model::Function;
@@ -22,10 +22,23 @@ pub struct Cleanup {
     pub limit: Option<usize>,
 }
 
-/// Bytes a function removes from the stack when it returns.
-fn removed_by(f: &Function) -> i64 {
-    let ends = f.instructions().filter(|i| i.name == "ret");
-    ends.filter_map(|i| if let Some(Operand::Imm(n)) = i.operands.first() { Some(*n) } else { None }).max().unwrap_or(0)
+/// Bytes a function removes from the stack when it returns, when it tells.
+fn removed_by(cx: &Context, f: &Function, depth: u32) -> Option<i64> {
+    if let Some(import) = &f.forwards {
+        return windows_function(import);
+    }
+    let bytes = |i: &Insn| if let Some(Operand::Imm(n)) = i.operands.first() { *n } else { 0 };
+    if let Some(n) = f.instructions().filter(|i| i.name == "ret").map(bytes).max() {
+        return Some(n);
+    }
+    // The function ends in another one, which returns to the caller.
+    let mut jumps = f.instructions().filter(|i| i.name == "jmp" && !f.switches.contains_key(&i.addr));
+    let last = jumps.find(|i| i.target().is_none_or(|t| !f.code.contains_key(&t)))?;
+    match last.target() {
+        Some(t) if depth > 0 => removed_by(cx, cx.program.functions.get(&t)?, depth - 1),
+        Some(_) => None,
+        None => windows_function(&called_import(cx, last)?),
+    }
 }
 
 fn stack_change(i: &Insn) -> Option<i64> {
@@ -55,15 +68,18 @@ fn windows_function(name: &str) -> Option<i64> {
     table.get(name).or_else(both).copied()
 }
 
-/// Bytes a call through a pointer removes on Linux, where only stdcall
-/// functions do so: the caller then takes the room back, or removes nothing
-/// but the padding it added before the arguments.
-fn taken_back(source: &Function, call: &Insn, next: Option<&Insn>) -> i64 {
+/// Bytes an unknown function removes, told by what the caller does next: it
+/// takes the room back, or removes nothing but the padding it added before the
+/// arguments. `exact` asks for a proof that the room was that of the arguments.
+fn taken_back(source: &Function, call: &Insn, exact: bool) -> i64 {
     // Sum of the changes that follow, `pop` included, up to the next use.
-    let (mut change, mut at) = (0, next);
+    let (mut change, mut at) = (0, source.code.get(&call.end()));
     while let Some(i) = at.filter(|i| !i.stops() && !matches!(i.name, "j" | "call" | "push")) {
         change += stack_change(i).unwrap_or(if i.name == "pop" { 4 } else { 0 });
         at = source.code.get(&i.end()).filter(|i| change >= 0 && !source.leaders.contains(&i.addr));
+    }
+    if change == 0 || change < -256 || change % 4 != 0 {
+        return 0;
     }
     let (mut pushed, mut stored, mut start) = (0, 0, call.addr);
     for (&addr, i) in source.code.range(..call.addr).rev() {
@@ -71,7 +87,10 @@ fn taken_back(source: &Function, call: &Insn, next: Option<&Insn>) -> i64 {
             break;
         }
         if let Some(n) = stack_change(i) {
-            return if pushed > 0 && n < 0 && n == -change { pushed } else { 0 };
+            // Room a previous call took is taken back before the arguments.
+            if exact || pushed > 0 {
+                return if pushed > 0 && n < 0 && n == -change { pushed } else { 0 };
+            }
         }
         match (i.name, i.operands.first()) {
             ("push", _) => pushed += 4,
@@ -86,17 +105,17 @@ fn taken_back(source: &Function, call: &Insn, next: Option<&Insn>) -> i64 {
         }
         start = addr;
     }
-    0
+    if !exact && pushed == 0 && stored > 0 && change < 0 { -change } else { 0 }
 }
 
+/// Finds what a call removes from the stack.
 pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>, import: Option<&str>) -> Cleanup {
     let image = &cx.program.image;
     if image.abi != Abi::X86 {
         return Cleanup::default();
     }
     let own = target.and_then(|t| cx.program.functions.get(&t)).filter(|f| f.forwards.is_none());
-    if let Some(f) = own {
-        let removed = removed_by(f);
+    if let Some(removed) = own.and_then(|f| removed_by(cx, f, 4)) {
         return Cleanup { removed, limit: (removed > 0).then_some(removed as usize / 4) };
     }
     // What the code right after the call removes belongs to this call.
@@ -104,7 +123,7 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     let after = next.and_then(stack_change).filter(|n| (1..1 << 12).contains(n));
     let caller = Cleanup { removed: 0, limit: after.map(|n| n as usize / 4) };
     if image.format != Format::Pe {
-        let removed = if import.is_none() && target.is_none() { taken_back(source, call, next) } else { 0 };
+        let removed = if import.is_none() && target.is_none() { taken_back(source, call, true) } else { 0 };
         return if removed > 0 { Cleanup { removed, limit: Some(removed as usize / 4) } } else { caller };
     }
     if let Some(name) = import {
@@ -122,6 +141,10 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
         }
     }
     // GCC takes back the room the called function removed.
+    let removed = taken_back(source, call, false);
+    if removed > 0 {
+        return Cleanup { removed, limit: Some(removed as usize / 4) };
+    }
     if let Some(n) = next.and_then(stack_change).filter(|n| (-256..0).contains(n) && n % 4 == 0) {
         return Cleanup { removed: -n, limit: Some(-n as usize / 4) };
     }

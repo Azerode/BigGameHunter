@@ -169,6 +169,8 @@ pub enum Expr {
     /// A value the decompiler could not determine. The tag is the address of
     /// the call that destroyed a register, `STACK_GUARD`, or 0.
     Unknown(u8, u64),
+    /// Address of the data that the system keeps for the current thread.
+    Thread(u8),
 }
 
 /// Added to the tag of a call: what it left in `edx`, which holds the upper
@@ -453,7 +455,7 @@ impl Func {
 
     pub fn size_of(&self, e: &Expr) -> u8 {
         match e {
-            Expr::Const(_, s) | Expr::Float(_, s) | Expr::Unknown(s, _) => *s,
+            Expr::Const(_, s) | Expr::Float(_, s) | Expr::Unknown(s, _) | Expr::Thread(s) => *s,
             Expr::Addr(_) | Expr::Stack(_) => self.word,
             Expr::Var(v) => self.vars[*v].size,
             Expr::Load { size, .. } => *size,

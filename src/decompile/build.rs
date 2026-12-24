@@ -152,12 +152,12 @@ struct PendingCall {
 }
 
 /// Whether execution continues after a call.
-fn returns(cx: &Context, source: &Function, insn: &Insn, target: Option<u64>) -> bool {
+fn returns(cx: &Context, insn: &Insn, target: Option<u64>) -> bool {
     let function = target.and_then(|t| cx.program.functions.get(&t));
     let import = match function {
         Some(f) if f.forwards.is_none() => return f.returns && !cx.program.pack.never_returns(&f.name),
         Some(f) => f.forwards.clone(),
-        None => called_import(cx, source, insn),
+        None => called_import(cx, insn),
     };
     !import.is_some_and(|n| cx.program.pack.never_returns(&n))
 }
@@ -236,7 +236,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 }
             }
             let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
-                let (callee, signature, name) = resolve_callee(cx, source, insn, target, pointer);
+                let (callee, signature, name) = resolve_callee(cx, insn, target, pointer);
                 let cleanup = stackargs::cleanup(cx, source, insn, target, name.as_deref());
                 let on_x87 = depths.results.contains(&insn.addr);
                 let prepared = if signature.is_none() && abi != Abi::X86 {
@@ -337,7 +337,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 }
                 Flow::Call(target, pointer) => {
                     call(&mut lifter, target, pointer, false);
-                    if !source.code.contains_key(&next) || !returns(cx, source, insn, target) {
+                    if !source.code.contains_key(&next) || !returns(cx, insn, target) {
                         break;
                     }
                 }
@@ -388,46 +388,16 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     pending
 }
 
-/// The import a call reaches, directly or through a register that only ever
-/// holds that import.
-pub fn called_import(cx: &Context, source: &Function, insn: &Insn) -> Option<String> {
-    let slot = |o: Option<&Operand>| match o {
-        Some(Operand::Mem(m)) if m.rip => cx.program.import_at(m.disp as u64),
-        _ => None,
-    };
-    if let Some(import) = slot(insn.operands.first()) {
-        return Some(import.to_string());
+/// The import a call reaches, directly or through a copy of its pointer.
+pub fn called_import(cx: &Context, insn: &Insn) -> Option<String> {
+    match insn.operands.first() {
+        Some(Operand::Mem(m)) if m.rip => cx.program.import_at(m.disp as u64).map(str::to_string),
+        _ => cx.imports.get(&insn.addr).cloned(),
     }
-    let Some(Operand::Reg(r)) = insn.operands.first() else { return None };
-    let writes = |i: &Insn| {
-        matches!(i.operands.first(), Some(Operand::Reg(x)) if x.num == r.num && x.class == r.class)
-            && !matches!(i.name, "push" | "pop" | "call" | "jmp" | "cmp" | "test")
-    };
-    // The last value set just before the call.
-    let mut next = insn.addr;
-    for (&addr, i) in source.code.range(..insn.addr).rev() {
-        if i.end() != next || source.leaders.contains(&next) || i.name == "call" {
-            break;
-        }
-        if writes(i) {
-            return slot(i.operands.get(1)).filter(|_| i.name == "mov").map(str::to_string);
-        }
-        next = addr;
-    }
-    let mut found = None;
-    for i in source.instructions().filter(|i| writes(i)) {
-        let import = slot(i.operands.get(1)).filter(|_| i.name == "mov")?;
-        if found.as_ref().is_some_and(|f| f != import) {
-            return None;
-        }
-        found = Some(import.to_string());
-    }
-    found
 }
 
 fn resolve_callee(
     cx: &Context,
-    source: &Function,
     insn: &Insn,
     target: Option<u64>,
     pointer: Option<Expr>,
@@ -457,7 +427,7 @@ fn resolve_callee(
         }
         return (Callee::Address(t), None, None);
     }
-    if let Some(name) = called_import(cx, source, insn) {
+    if let Some(name) = called_import(cx, insn) {
         return (Callee::Import(name.clone()), cx.library(&name), Some(name));
     }
     let pointer = pointer.unwrap_or(Expr::Unknown(cx.program.image.abi.word(), 0));

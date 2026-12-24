@@ -308,10 +308,10 @@ impl LanguagePack for CPack {
             usize::from(flags.is_none_or(|f| f & bits != 0))
         };
         match name {
-            "open" => Some(creates(value(1))),
-            "openat" => Some(creates(value(2))),
+            "open" | "open64" => Some(creates(value(1))),
+            "openat" | "openat64" => Some(creates(value(2))),
             // Reading the flags or the owner takes no argument.
-            "fcntl" => Some(usize::from(!matches!(value(1), Some(1 | 3 | 9)))),
+            "fcntl" | "fcntl64" => Some(usize::from(!matches!(value(1), Some(1 | 3 | 9)))),
             "ioctl" => Some(1),
             _ => None,
         }

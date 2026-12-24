@@ -86,7 +86,7 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
             let target = i.target();
             let leaves = i.name == "jmp" && !target.is_some_and(|t| source.code.contains_key(&t));
             if i.name == "call" || leaves && !source.switches.contains_key(&i.addr) {
-                let result = cx.float_result(source, i, target).unwrap_or_else(|| takes_result(source, i, depth));
+                let result = cx.float_result(i, target).unwrap_or_else(|| takes_result(source, i, depth));
                 if result {
                     out.results.insert(at);
                     depth = (depth + 1).min(8);

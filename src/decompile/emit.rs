@@ -5,7 +5,7 @@ use super::structure::{structure, Node};
 use super::types::{infer_all, split, Shared, Typed};
 use super::{Body, Context};
 use crate::ctype::CType;
-use crate::image::Image;
+use crate::image::{Format, Image};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -553,6 +553,16 @@ impl Printer<'_> {
             }
             Expr::Call(c) => self.call(c),
             Expr::Unknown(size, _) => self.doubt(*size),
+            Expr::Thread(_) => {
+                let name = match self.files.cx.program.image.format {
+                    Format::Pe => "NtCurrentTeb",
+                    Format::Elf => "__builtin_thread_pointer",
+                };
+                if name == "NtCurrentTeb" {
+                    self.mention_library(name);
+                }
+                Text::new(format!("{name}()"), POSTFIX, CType::Void.pointer())
+            }
             Expr::Cond(..) | Expr::Flags { .. } => self.doubt(1),
         }
     }

@@ -130,7 +130,7 @@ fn parse_type(text: &str, abi: Abi) -> Option<CType> {
         "size_t" => CType::Int(abi.word(), false),
         "clock_t" => CType::Int(long, true),
         "time_t" if abi == Abi::X86 => CType::Int(4, true),
-        "long long" | "time_t" => CType::Int(8, true),
+        "long long" | "time_t" | "off64_t" => CType::Int(8, true),
         "unsigned long long" => CType::Int(8, false),
         "float" => CType::Float(4),
         "double" => CType::Float(8),

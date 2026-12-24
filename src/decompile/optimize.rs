@@ -172,7 +172,7 @@ fn simplify_all(func: &mut Func) -> bool {
 /// Expressions that are as readable as a variable, so they replace it everywhere.
 fn is_trivial(e: &Expr) -> bool {
     match e {
-        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) => true,
+        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) | Expr::Thread(_) => true,
         Expr::Flags { .. } => true,
         // Tests of the x87 status word only make sense as a whole.
         e if e.nodes() < 40 && e.any(&mut |x| matches!(x, Expr::Bin(Bin::FStatus, ..))) => true,
@@ -561,7 +561,7 @@ fn propagate(func: &mut Func) -> bool {
 fn is_atom(e: &Expr) -> bool {
     matches!(
         e,
-        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..)
+        Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) | Expr::Thread(_)
     )
 }
 

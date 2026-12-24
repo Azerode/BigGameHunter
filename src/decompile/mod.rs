@@ -10,6 +10,7 @@
 mod build;
 mod emit;
 mod graph;
+mod imports;
 pub mod ir;
 mod lift;
 mod optimize;
@@ -43,6 +44,8 @@ pub struct Context<'a> {
     changes: BTreeMap<u64, u64>,
     /// Functions that leave their result on the x87 stack, or not, once known.
     x87_results: BTreeMap<u64, bool>,
+    /// Imports called through a copy of their pointer, by address of the call.
+    imports: BTreeMap<u64, String>,
 }
 
 impl Context<'_> {
@@ -52,13 +55,13 @@ impl Context<'_> {
     }
 
     /// Whether a call leaves a result on the x87 stack, when it is known.
-    fn float_result(&self, source: &Function, call: &Insn, target: Option<u64>) -> Option<bool> {
+    fn float_result(&self, call: &Insn, target: Option<u64>) -> Option<bool> {
         let import = match target {
             Some(t) => match self.x87_results.get(&t) {
                 Some(&known) => return Some(known),
                 None => self.program.functions.get(&t).and_then(|f| f.forwards.clone()),
             },
-            None => build::called_import(self, source, call),
+            None => build::called_import(self, call),
         };
         Some(self.program.pack.prototype(&import?, &self.program.image)?.result.is_float())
     }
@@ -120,7 +123,8 @@ struct Leaves {
 pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
     let order = callees_first(program, only);
     let changes = build::changed_registers(program, &order);
-    let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new() };
+    let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), imports: BTreeMap::new() };
+    cx.imports = order.iter().flat_map(|a| imports::through_pointers(&cx, &program.functions[a])).collect();
     if program.image.abi == Abi::X86 {
         for addr in &order {
             let returns = x87::depths(&program.functions[addr], &cx).returns;
