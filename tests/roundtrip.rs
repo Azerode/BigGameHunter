@@ -54,7 +54,11 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
             let text = std::fs::read_to_string(out.join("program.c")).unwrap();
             for sign in ["goto ", "unknown value", "// Incomplete"] {
                 if text.contains(sign) {
-                    return Err(format!("the C contains `{sign}`"));
+                    let mut around = String::new();
+                    for part in text.split("\n\n").filter(|p| p.contains(sign)) {
+                        around.extend(part.lines().take(12).flat_map(|l| ["\n    ", l]));
+                    }
+                    return Err(format!("the C contains `{sign}`:{around}"));
                 }
             }
             let again = dir.join(format!("{name}-again.exe"));

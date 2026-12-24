@@ -14,11 +14,14 @@ fn bgh(args: &[&str]) -> (bool, String, String) {
 }
 
 fn build(test: &str, program: &str, flags: &[&str]) -> Option<PathBuf> {
-    let cc = common::compiler()?;
+    Some(build_with(common::compiler()?, test, program, flags))
+}
+
+fn build_with(cc: &str, test: &str, program: &str, flags: &[&str]) -> PathBuf {
     let source = common::programs().into_iter().find(|p| p.ends_with(program)).unwrap();
     let out = common::scratch(test).join("program.exe");
     common::compile(cc, flags, &source, &out).unwrap();
-    Some(out)
+    out
 }
 
 #[test]
@@ -87,14 +90,20 @@ fn limits_stop_the_analysis() {
 
 #[test]
 fn stripped_programs_keep_their_functions() {
-    let Some(full) = build("full", "calls.c", &["-O0"]) else { return };
-    let stripped = build("stripped", "calls.c", &["-O0", "-s"]).unwrap();
+    let compilers = [common::compiler(), Some("x86_64-w64-mingw32-gcc").filter(|c| common::installed(c))];
+    for cc in compilers.into_iter().flatten() {
+        let full = build_with(cc, "full", "calls.c", &["-O0"]);
+        compare_stripped(&full, &build_with(cc, "stripped", "calls.c", &["-O0", "-s"]));
+    }
+}
+
+fn compare_stripped(full: &Path, stripped: &Path) {
     let functions = |path: &Path| {
         let program = Program::analyse(Image::load(&std::fs::read(path).unwrap()).unwrap());
         program.own_functions().map(|f| (f.addr, f.name.clone())).collect::<Vec<_>>()
     };
-    let found = functions(&stripped);
-    for (addr, name) in functions(&full) {
+    let found = functions(stripped);
+    for (addr, name) in functions(full) {
         assert!(found.iter().any(|f| f.0 == addr), "{name} at 0x{addr:x} was not found");
     }
     assert!(found.iter().any(|f| f.1 == "main"), "main was not recognised");

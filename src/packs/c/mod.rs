@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::ctype::parse_prototype;
-use crate::image::{Abi, Format};
-use crate::x64::{Operand, RDI};
+use crate::image::Format;
+use crate::model::Function;
+use crate::x64::{Operand, RegClass, RCX, RDI, RDX};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -51,7 +52,7 @@ const RUNTIME: &[&str] = &[
     "_ValidateImageBase", "_gnu_exception_handler", "_pei386_runtime_relocator", "my_lconv_init", "_lock_file",
     "_unlock_file", "fesetenv", "wcrtomb", "mbrtowc", "wcsrtombs", "mbsrtowcs", "mbrlen", "sqrt", "pow", "fabs",
     "_initialize_onexit_table", "_register_onexit_function", "_execute_onexit_table", "_amsg_exit", "_onexit",
-    "mingw_onexit", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
+    "mingw_onexit", "__wgetmainargs", "at_quick_exit", "tzset", "_tzset", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
     "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms",
     "rvOK", "sulp", "bigcomp", "decrease_scientific", "__strtold", "__strtodg", "optimize_alloc", "release_ptrs", "resize_wbuf", "cleanup_return", "in_ch", "back_ch", "__strtof", "get_va_nth", "strtod", "strtof", "log", "exp",
 ];
@@ -66,6 +67,54 @@ const RUNTIME_PREFIXES: &[&str] = &[
     "__ms_", "___", "dtoa_", "gnu_exception", "__C_specific", "__daemon", "__FrameHandler", "__stdio_common",
     "_dyn_tls", "tls_", "__do_", "__cxa", "__gmon",
 ];
+
+/// Windows start-up code of MinGW and Visual C++ ends with
+/// `result = main(argc, argv, envp)`, near the entry point.
+fn windows_start(program: &Program, entry: u64) -> Vec<(u64, String)> {
+    if program.image.library {
+        return Vec::new();
+    }
+    let mut level = vec![entry];
+    for _ in 0..3 {
+        for f in level.iter().filter_map(|a| program.functions.get(a)) {
+            if let Some(main) = main_call(f) {
+                let mut out = vec![(entry, "mainCRTStartup".to_string()), (main, "main".to_string())];
+                if f.addr != entry {
+                    out.push((f.addr, "__tmainCRTStartup".to_string()));
+                }
+                return out;
+            }
+        }
+        level = level.iter().filter_map(|a| program.functions.get(a)).flat_map(|f| f.calls()).collect();
+    }
+    Vec::new()
+}
+
+/// A call with a 32-bit number and two pointers, all loaded just before.
+fn main_call(f: &Function) -> Option<u64> {
+    const R8: u8 = 8;
+    const R9: u8 = 9;
+    let mut arguments: Vec<(u8, u8)> = Vec::new();
+    for insn in f.instructions() {
+        if insn.name == "call" {
+            arguments.sort_unstable();
+            arguments.dedup();
+            if arguments == [(RCX, 4), (RDX, 8), (R8, 8)] {
+                if let Some(target) = insn.target() {
+                    return Some(target);
+                }
+            }
+            arguments.clear();
+        } else if let Some(Operand::Reg(r)) = insn.operands.first() {
+            if r.class == RegClass::Gp && [RCX, RDX, R8, R9].contains(&r.num) && !matches!(insn.name, "cmp" | "test") {
+                let loaded = insn.name == "mov" && !matches!(insn.operands.get(1), Some(Operand::Imm(_)));
+                arguments.retain(|a| a.0 != r.num);
+                arguments.push((r.num, if loaded { r.size } else { 0 }));
+            }
+        }
+    }
+    None
+}
 
 impl CPack {
     fn declaration(&self, name: &str) -> Option<(&'static str, &'static str)> {
@@ -218,9 +267,11 @@ impl LanguagePack for CPack {
                 out.push((addr, "___chkstk_ms".to_string()));
             }
         }
-        let Some(entry) = image.entry.filter(|_| image.format == Format::Elf && image.abi == Abi::SysV) else {
+        let Some(entry) = image.entry else { return out };
+        if image.format == Format::Pe {
+            out.extend(windows_start(program, entry));
             return out;
-        };
+        }
         let Some(start) = program.functions.get(&entry) else { return out };
         out.push((entry, "_start".to_string()));
         // glibc start-up code passes `main` as the first argument of __libc_start_main.
