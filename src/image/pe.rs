@@ -103,9 +103,15 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         unwind: Vec::new(),
         got: None,
         pointers: BTreeSet::new(),
+        debug: BTreeMap::new(),
+        build: Vec::new(),
         dotnet: directory(14).0 != 0,
     };
 
+    // The program itself never uses these.
+    let (symbols, sections) = std::mem::take(&mut image.sections).into_iter().partition(|s| s.name.starts_with(".debug_"));
+    image.sections = sections;
+    image.debug = symbols.into_iter().map(|s: Section| (s.name, s.data)).collect();
     if symbol_table != 0 {
         coff_symbols(&pe, &mut image, symbol_table, symbol_count, string_table);
     }

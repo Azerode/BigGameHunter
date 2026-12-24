@@ -4,6 +4,7 @@ use super::ir::*;
 use super::signature::Returns;
 use super::{Body, Context};
 use crate::ctype::CType;
+use crate::symbols::Part;
 use std::collections::BTreeMap;
 
 /// Types that functions agree on.
@@ -61,6 +62,9 @@ pub fn split<'a>(e: &'a Expr, is_pointer: &dyn Fn(&Expr) -> bool) -> Parts<'a> {
             Expr::Bin(Bin::Mul, 4 | 8, a, b) if b.as_const().is_some() => {
                 walk(a, scale.wrapping_mul(b.as_const().unwrap_or(1)), parts);
             }
+            Expr::Bin(Bin::Shl, 4 | 8, a, b) if b.as_const().is_some_and(|n| n < 32) => {
+                walk(a, scale.wrapping_mul(1 << b.as_const().unwrap_or(0)), parts);
+            }
             _ => parts.terms.push((e, scale)),
         }
     }
@@ -102,6 +106,8 @@ struct Evidence {
 }
 
 struct Inference<'a> {
+    /// Only uses what the symbols describe.
+    certain: bool,
     body: &'a Body,
     cx: &'a Context<'a>,
     shared: &'a Shared,
@@ -118,6 +124,35 @@ pub fn element(size: u8, float: bool) -> CType {
     }
 }
 
+/// Type of a described place in memory: the stack, a global variable, or what a
+/// pointer leads to. `value` is the size and kind of what is read there; without
+/// it, the result is the type of the address.
+fn part_type(cx: &Context, t: &CType, parts: &Parts, delta: i64, value: Option<(u8, bool)>) -> Option<CType> {
+    let symbols = &cx.program.symbols;
+    let unit = symbols.size(t);
+    if unit == 0 {
+        return None;
+    }
+    let offset = parts.offset.wrapping_add(delta);
+    let open = symbols.is_open(t) && offset >= unit as i64;
+    let scales: Vec<u64> = parts.terms.iter().map(|x| x.1).filter(|s| open || s % unit != 0).collect();
+    let offset = if open { offset } else { offset.rem_euclid(unit as i64) } as u64;
+    if value.is_none() && offset == 0 && scales.is_empty() {
+        return Some(t.clone().pointer());
+    }
+    let (_, found) = symbols.path(t, offset, &scales, value.map_or(Part::Address, |v| Part::Value(v.0, v.1)))?;
+    Some(match (value, found) {
+        (Some(_), t) => t,
+        (None, CType::Array(t, _)) => t.pointer(),
+        (None, t) => t.pointer(),
+    })
+}
+
+/// One element of a variable, which is all of it unless it is an array.
+pub fn element_of(t: &CType) -> &CType {
+    if let CType::Array(t, _) = t { t } else { t }
+}
+
 fn is_plain(t: &CType) -> bool {
     matches!(t, CType::Int(..) | CType::Char | CType::Float(_) | CType::Void)
 }
@@ -127,8 +162,54 @@ impl Inference<'_> {
         self.body.object_index(k)
     }
 
+    /// Element of the described memory an address leads to, and the distance
+    /// from its start.
+    fn described(&self, base: &Expr) -> Option<(CType, i64)> {
+        match base {
+            Expr::Stack(k) => {
+                let i = self.object_at(*k)?;
+                let l = self.body.local_object(i)?;
+                Some((element_of(&l.t).clone(), k - l.start))
+            }
+            Expr::Addr(a) => {
+                let start = self.cx.program.object_containing(*a)?;
+                let v = self.cx.program.symbols.variables.get(&start)?;
+                Some((element_of(&v.t).clone(), (a - start) as i64))
+            }
+            _ => match self.type_of(base)? {
+                CType::Pointer(t) if matches!(*t, CType::Record(_) | CType::Array(..)) => Some((*t, 0)),
+                _ => None,
+            },
+        }
+    }
+
     /// Type of an expression, when something more than its size is known.
     fn type_of(&self, e: &Expr) -> Option<CType> {
+        match e {
+            Expr::Load { addr, size, float } if self.cx.symbols() => {
+                let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
+                let parts = split(addr, &known);
+                match parts.base.and_then(|b| self.described(b)) {
+                    Some((t, delta)) => part_type(self.cx, &t, &parts, delta, Some((*size, *float))),
+                    None => self.loaded(addr, *size, *float),
+                }
+            }
+            Expr::Load { addr, size, float } => self.loaded(addr, *size, *float),
+            Expr::Stack(_) | Expr::Addr(_) | Expr::Bin(Bin::Add | Bin::Sub, ..)
+                if self.cx.symbols() && self.body.func.size_of(e) == self.body.func.word =>
+            {
+                let known = |x: &Expr| !std::ptr::eq(x, e) && self.type_of(x).is_some_and(|t| t.is_pointer());
+                let parts = split(e, &known);
+                match parts.base.and_then(|b| self.described(b)) {
+                    Some((t, delta)) => part_type(self.cx, &t, &parts, delta, None),
+                    None => self.guessed(e),
+                }
+            }
+            _ => self.guessed(e),
+        }
+    }
+
+    fn guessed(&self, e: &Expr) -> Option<CType> {
         match e {
             Expr::Var(v) => {
                 let var = &self.vars[*v];
@@ -150,26 +231,30 @@ impl Inference<'_> {
                 Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
                 Callee::Pointer(_) => None,
             },
-            Expr::Load { addr, size, float: false } if *size == self.body.func.word => {
-                let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
-                let parts = split(addr, &known);
-                let base = parts.base?;
-                if let Expr::Addr(a) = base {
-                    let name = self.cx.program.objects.get(a).map(|o| o.0.as_str()).unwrap_or_default();
-                    if let Some((_, t)) = self.cx.program.pack.library_object(name) {
-                        return Some(t);
-                    }
-                }
-                match self.type_of(base)? {
-                    CType::Pointer(inner) if inner.is_pointer() => Some(*inner),
-                    _ => None,
-                }
-            }
             Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
                 let a = self.type_of(a).filter(|t| t.is_pointer());
                 a.or_else(|| self.type_of(b).filter(|t| t.is_pointer()))
             }
             Expr::Select(_, a, b, _) => self.type_of(a).or_else(|| self.type_of(b)),
+            _ => None,
+        }
+    }
+
+    fn loaded(&self, addr: &Expr, size: u8, float: bool) -> Option<CType> {
+        if float || size != self.body.func.word {
+            return None;
+        }
+        let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
+        let parts = split(addr, &known);
+        let base = parts.base?;
+        if let Expr::Addr(a) = base {
+            let name = self.cx.program.objects.get(a).map(|o| o.0.as_str()).unwrap_or_default();
+            if let Some((_, t)) = self.cx.program.pack.library_object(name) {
+                return Some(t);
+            }
+        }
+        match self.type_of(base)? {
+            CType::Pointer(inner) if inner.is_pointer() => Some(*inner),
             _ => None,
         }
     }
@@ -198,7 +283,7 @@ impl Inference<'_> {
             }
             Expr::Stack(k) => {
                 if let (Some(i), CType::Pointer(inner)) = (self.object_at(*k), t) {
-                    if **inner != CType::Void {
+                    if **inner != CType::Void && self.body.local_object(i).is_none() {
                         self.objects[i].pointer.get_or_insert_with(|| (**inner).clone());
                         if **inner == CType::Char {
                             self.objects[i].pointer = Some(CType::Char);
@@ -217,9 +302,12 @@ impl Inference<'_> {
     }
 
     fn access(&mut self, addr: &Expr, size: u8, float: bool, value: Option<CType>) {
+        if self.certain {
+            return;
+        }
         let known = |_: &Expr| false;
         if let Some(Expr::Stack(k)) = split(addr, &known).base {
-            if let Some(i) = self.object_at(*k) {
+            if let Some(i) = self.object_at(*k).filter(|i| self.body.local_object(*i).is_none()) {
                 if !self.object_sizes[i].contains(&(size, float)) {
                     self.object_sizes[i].push((size, float));
                 }
@@ -317,6 +405,8 @@ impl Inference<'_> {
 
     fn round(&mut self) {
         let body = self.body;
+        let described = self.cx.program.described(body.addr).and_then(|f| f.result.clone());
+        let result = described.filter(|t| t.is_pointer());
         for b in &body.func.blocks {
             for s in &b.stmts {
                 s.exprs().into_iter().for_each(|e| self.walk(e));
@@ -338,11 +428,22 @@ impl Inference<'_> {
                     Stmt::Store { addr, size, float, value } => {
                         let t = self.type_of(value);
                         self.access(addr, *size, *float || self.body.func_is_float(value), t);
+                        if self.cx.symbols() {
+                            let place = Expr::Load { addr: Box::new(addr.clone()), size: *size, float: *float };
+                            let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
+                            let described = split(addr, &known).base.is_some_and(|b| self.described(b).is_some());
+                            if let Some(t) = self.type_of(&place).filter(|t| described && t.is_pointer()) {
+                                self.set_declared(value, &t);
+                            }
+                        }
                     }
                     _ => {}
                 }
             }
             b.term.exprs().into_iter().for_each(|e| self.walk(e));
+            if let (Term::Return(v), Some(t)) = (&b.term, &result) {
+                v.iter().take(1).for_each(|e| self.set_declared(e, t));
+            }
         }
     }
 }
@@ -381,16 +482,35 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         vars: vec![Evidence::default(); count],
         objects: vec![Evidence::default(); body.objects.len()],
         object_sizes: vec![Vec::new(); body.objects.len()],
+        certain: cx.symbols(),
     };
-    let role = cx.program.pack.role(&cx.program.functions[&body.addr].name, &cx.program.image);
+    let role = cx.declaration(body.addr);
+    let described = cx.program.described(body.addr).is_some();
+    let same = |v: VarId, t: &CType| {
+        let var = &body.func.vars[v];
+        var.size == t.size(body.func.word) && var.float == t.is_float()
+    };
     for (i, v) in body.param_vars.iter().enumerate() {
         let Some(v) = *v else { continue };
         if let Some(t) = role.as_ref().and_then(|p| p.params.get(i)) {
             state.set_declared(&Expr::Var(v), t);
-            if t.is_pointer() {
+            if t.is_pointer() || described && same(v, t) {
                 state.vars[v].declared = Some(t.clone());
             }
         }
+    }
+    for (v, var) in body.func.vars.iter().enumerate() {
+        let (Origin::StackSlot(k) | Origin::Named(k)) = var.origin else { continue };
+        if let Some(l) = body.local_at(k).filter(|l| same(v, &l.t)) {
+            state.vars[v].declared.get_or_insert_with(|| l.t.clone());
+        }
+    }
+    // What the symbols say comes before guesses.
+    for _ in 0..if state.certain { 3 } else { 0 } {
+        state.round();
+    }
+    if std::mem::take(&mut state.certain) {
+        state.vars.iter_mut().for_each(|v| v.signed = 0);
     }
     for _ in 0..4 {
         let before = state.vars.clone();
@@ -430,6 +550,9 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         .collect();
     let objects = (0..body.objects.len())
         .map(|i| {
+            if let Some(l) = body.local_object(i) {
+                return element_of(&l.t).clone();
+            }
             let length = body.objects[i].end - body.objects[i].start;
             let t = match (&state.object_sizes[i][..], &state.objects[i].pointer) {
                 (_, Some(CType::Char)) => CType::Char,
@@ -448,6 +571,9 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         .collect();
     let mut typed = Typed { vars, objects, result: CType::Void };
     typed.result = result_type(&state, body, role.map(|p| p.result));
+    if cx.signatures.get(&body.addr).is_some_and(|s| s.prototype.is_some()) {
+        return typed;
+    }
     if let CType::Int(size, signed) = &mut typed.result {
         // The result has the sign of what is returned.
         let mut kinds = body.func.blocks.iter().filter_map(|b| match &b.term {
@@ -492,7 +618,7 @@ pub fn infer_all(bodies: &[Body], cx: &Context) -> (Vec<Typed>, Shared) {
         for body in bodies {
             let t = infer(body, cx, &shared);
             for (i, p) in body.params.iter().enumerate() {
-                let role = cx.program.pack.role(&cx.program.functions[&body.addr].name, &cx.program.image);
+                let role = cx.declaration(body.addr);
                 let role = role.and_then(|r| r.params.get(i).cloned());
                 let kind = match body.param_vars.get(i).copied().flatten() {
                     Some(v) => t.vars[v].clone(),
@@ -515,7 +641,8 @@ fn simple_type(e: &Expr, typed: &Typed, body: &Body, cx: &Context) -> Option<CTy
         Expr::Var(v) => Some(typed.vars[*v].clone()),
         Expr::Stack(k) => {
             let i = body.object_index(*k)?;
-            Some(typed.objects[i].clone().pointer())
+            let start = body.local_object(i).is_none_or(|l| l.start == *k);
+            start.then(|| typed.objects[i].clone().pointer())
         }
         Expr::Addr(a) => super::emit::string_at(&cx.program.image, *a).map(|_| CType::Char.pointer()),
         _ => None,

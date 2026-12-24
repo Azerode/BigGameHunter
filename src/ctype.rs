@@ -14,6 +14,10 @@ pub enum CType {
     Named(String),
     /// Pointer to a function.
     Function,
+    /// A structure or union described by the symbols of the program.
+    Record(String),
+    /// Elements and their number, inside a structure or as a variable.
+    Array(Box<CType>, u64),
 }
 
 impl CType {
@@ -28,8 +32,8 @@ impl CType {
             CType::Int(s, _) | CType::Float(s) => *s,
             CType::Char => 1,
             CType::Pointer(_) | CType::Function => word,
-            // The content of a type known only by name is not known.
-            CType::Named(_) => 0,
+            // `Symbols::size` knows these.
+            CType::Named(_) | CType::Record(_) | CType::Array(..) => 0,
         }
     }
 
@@ -47,6 +51,15 @@ impl CType {
 
     /// Writes a declaration of `name`, or the bare type when `name` is empty.
     pub fn declare(&self, name: &str) -> String {
+        if let CType::Array(t, n) = self {
+            return t.declare(&format!("{name}[{n}]"));
+        }
+        if let CType::Pointer(t) = self {
+            if t.is_array() {
+                let star = if matches!(**t, CType::Array(..)) { format!("(*{name})") } else { format!("*{name}") };
+                return t.declare(&star);
+            }
+        }
         let (base, mut stars) = self.split();
         if matches!(self, CType::Function) {
             return format!("void (*{name})()");
@@ -55,6 +68,15 @@ impl CType {
             stars.insert(0, ' ');
         }
         format!("{base}{stars}{name}")
+    }
+
+    /// An array, or a pointer that leads to one.
+    fn is_array(&self) -> bool {
+        match self {
+            CType::Array(..) => true,
+            CType::Pointer(t) => t.is_array(),
+            _ => false,
+        }
     }
 
     fn split(&self) -> (String, String) {
@@ -68,8 +90,9 @@ impl CType {
             CType::Int(s, false) => (format!("uint{}_t", u32::from(*s) * 8), String::new()),
             CType::Float(4) => simple("float"),
             CType::Float(_) => simple("double"),
-            CType::Named(n) => simple(n),
+            CType::Named(n) | CType::Record(n) => simple(n),
             CType::Function => simple("void *"),
+            CType::Array(t, _) => t.clone().pointer().split(),
             CType::Pointer(inner) => {
                 let (base, stars) = inner.split();
                 (base, stars + "*")

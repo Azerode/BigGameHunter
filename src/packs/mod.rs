@@ -6,6 +6,7 @@ mod c;
 use crate::ctype::{CType, Prototype};
 use crate::image::Image;
 use crate::model::Program;
+use crate::symbols::LibraryType;
 
 /// Version of the `LanguagePack` contract.
 pub const CONTRACT: &str = "1.0";
@@ -56,6 +57,9 @@ pub trait LanguagePack: Sync {
 
     /// Header and type of a variable defined by the standard library.
     fn library_object(&self, name: &str) -> Option<(&'static str, CType)>;
+
+    /// A structure that a library header declares, by its name in the symbols.
+    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType>;
 
     /// Functions added by the compiler or the runtime, hidden by default.
     fn is_runtime(&self, name: &str) -> bool;

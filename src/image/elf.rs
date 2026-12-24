@@ -145,6 +145,8 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         unwind: Vec::new(),
         got: None,
         pointers: BTreeSet::new(),
+        debug: BTreeMap::new(),
+        build: Vec::new(),
         dotnet: false,
     };
 
@@ -169,6 +171,9 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         load_dynamic(&elf, &mut image, &dynamic);
     }
     image.unwind = eh_frame(&image);
+    if let Some(note) = image.sections.iter().find(|s| s.name == ".note.gnu.build-id") {
+        image.build = note.data.get(16..).unwrap_or(&[]).to_vec();
+    }
     Ok(image)
 }
 
@@ -202,6 +207,12 @@ fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u6
                 image.symbols.extend(raw.iter().filter_map(RawSymbol::defined));
             }
         }
+        if flags & SHF_ALLOC == 0 && len > 0 && kind != SHT_NOBITS {
+            let name = r.name(name_table.saturating_add(u64::from(name)));
+            if let Some(data) = r.bytes(file_offset, len).ok().and_then(|d| symbol_section(&name, d, flags, elf.wide)) {
+                image.debug.insert(name.replacen(".zdebug", ".debug", 1), data);
+            }
+        }
         if flags & SHF_ALLOC == 0 || len == 0 {
             continue;
         }
@@ -217,6 +228,30 @@ fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u6
     }
     // Thread-local data has addresses that overlap ordinary sections.
     image.sections.retain(|s| s.name != ".tbss");
+}
+
+/// Content of a section with symbols, decompressed.
+fn symbol_section(name: &str, data: &[u8], flags: u64, wide: bool) -> Option<Vec<u8>> {
+    const SHF_COMPRESSED: u64 = 0x800;
+    let old = name.starts_with(".zdebug_");
+    if !old && !name.starts_with(".debug_") {
+        return None;
+    }
+    let r = Reader(data);
+    let (size, start) = if old {
+        (r.bytes(4, 8).ok()?.iter().fold(0, |v, b| v << 8 | u64::from(*b)), 12)
+    } else if flags & SHF_COMPRESSED != 0 {
+        // Only `zlib` is known here.
+        if r.u32(0) != Ok(1) {
+            return None;
+        }
+        if wide { (r.u64(8).ok()?, 24) } else { (r.uint(4, 4).ok()?, 12) }
+    } else {
+        return Some(data.to_vec());
+    };
+    // This format never shrinks data more than about a thousand times.
+    let limit = size.min(data.len() as u64 * 1100) as usize;
+    crate::symbols::zlib(data.get(start..)?, limit)
 }
 
 fn load_dynamic(elf: &Elf, image: &mut Image, dynamic: &Segment) {

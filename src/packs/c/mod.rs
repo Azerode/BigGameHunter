@@ -5,6 +5,7 @@ use crate::arm64::{self, Addresses, Op};
 use crate::ctype::parse_prototype;
 use crate::image::{Abi, Format};
 use crate::model::Function;
+use crate::symbols::LibraryType;
 use crate::x64::{Insn, Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
@@ -378,6 +379,38 @@ impl LanguagePack for CPack {
             "program_invocation_name" | "program_invocation_short_name" => ("errno.h", CType::Char.pointer()),
             _ => return None,
         })
+    }
+
+    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType> {
+        let hidden = |header, name| Some(LibraryType { header, hidden: Some(name) });
+        let header = match name {
+            "struct _IO_FILE" | "struct _iobuf" | "FILE" => return hidden("stdio.h", "FILE"),
+            "struct __dirstream" | "DIR" => return hidden("dirent.h", "DIR"),
+            "struct tm" => "time.h",
+            // Windows headers declare the others in their own way.
+            _ if image.format == Format::Pe => return None,
+            "div_t" | "ldiv_t" | "lldiv_t" => "stdlib.h",
+            "struct timespec" => "time.h",
+            "struct timeval" | "struct timezone" => "sys/time.h",
+            "struct stat" => "sys/stat.h",
+            "struct dirent" => "dirent.h",
+            "struct sockaddr" => "sys/socket.h",
+            "struct sockaddr_in" | "struct in_addr" => "netinet/in.h",
+            "struct addrinfo" | "struct hostent" => "netdb.h",
+            "struct passwd" => "pwd.h",
+            "struct group" => "grp.h",
+            "struct termios" => "termios.h",
+            "struct winsize" => "sys/ioctl.h",
+            "struct rusage" | "struct rlimit" => "sys/resource.h",
+            "struct option" => "getopt.h",
+            "struct utsname" => "sys/utsname.h",
+            "struct pollfd" => "poll.h",
+            "struct iovec" => "sys/uio.h",
+            "struct lconv" => "locale.h",
+            "struct sigaction" | "__sigset_t" => "signal.h",
+            _ => return None,
+        };
+        Some(LibraryType { header, hidden: None })
     }
 
     fn is_runtime(&self, name: &str) -> bool {

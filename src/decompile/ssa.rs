@@ -226,7 +226,7 @@ pub fn destruct(func: &mut Func) {
         }
     }
     for (v, var) in func.vars.iter().enumerate() {
-        related[v] |= matches!(var.origin, Origin::StackSlot(_));
+        related[v] |= matches!(var.origin, Origin::StackSlot(_) | Origin::Named(_));
     }
     let mut conflicts: BTreeMap<VarId, BTreeSet<VarId>> = BTreeMap::new();
     let mut conflict = |a: VarId, b: VarId| {
@@ -310,7 +310,7 @@ pub fn destruct(func: &mut Func) {
     let mut slots: BTreeMap<i64, Vec<VarId>> = BTreeMap::new();
     let used = func.use_counts();
     for (v, var) in func.vars.iter().enumerate() {
-        if let Origin::StackSlot(k) = var.origin {
+        if let Origin::StackSlot(k) | Origin::Named(k) = var.origin {
             if defined[v] || used[v] > 0 {
                 slots.entry(k).or_default().push(v);
             }
@@ -329,7 +329,7 @@ pub fn destruct(func: &mut Func) {
     for v in 0..func.vars.len() {
         let rank = match (func.vars[v].param, func.vars[v].origin) {
             (Some(_), _) => 0,
-            (_, Origin::StackSlot(_)) => 1,
+            (_, Origin::StackSlot(_) | Origin::Named(_)) => 1,
             (_, Origin::Register(_)) => 2,
             _ => 3,
         };

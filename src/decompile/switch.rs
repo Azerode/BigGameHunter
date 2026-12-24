@@ -7,7 +7,7 @@ use crate::arm64::{self, Op, Source};
 use crate::image::{Abi, Image};
 use crate::model::SwitchTable;
 use crate::x64::{Insn, Operand};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CASES: u64 = 4096;
 
@@ -74,7 +74,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         return None;
     }
 
-    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new() };
+    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new() };
     for _ in 0..LOCATIONS {
         func.new_var(func.word, Origin::Temp);
     }

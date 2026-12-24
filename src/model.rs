@@ -4,7 +4,9 @@
 use crate::arm64;
 use crate::decompile::switch;
 use crate::image::{Abi, Arch, Image, SymbolKind};
+use crate::ctype::{CType, Prototype};
 use crate::packs::{self, Detection, LanguagePack};
+use crate::symbols::{FunctionSymbols, Symbols};
 use crate::x64::{decode, Insn, Operand, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -109,6 +111,7 @@ pub struct Program {
     pub image: Image,
     pub pack: &'static dyn LanguagePack,
     pub detection: Detection,
+    pub symbols: Symbols,
     pub functions: BTreeMap<u64, Function>,
     /// Names of global variables, with their size when known.
     pub objects: BTreeMap<u64, (String, u64)>,
@@ -125,8 +128,11 @@ impl Program {
         let (pack, detection) = packs::select(&image);
         let symbol_names = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
         let unwind_ends = image.unwind.iter().copied().collect();
+        let mut symbols = Symbols::load(&image);
+        symbols.rename(&|name| pack.library_type(name, &image));
         let mut program = Program {
             image,
+            symbols,
             pack,
             detection,
             functions: BTreeMap::new(),
@@ -211,6 +217,15 @@ impl Program {
                     _ => {}
                 }
             }
+        }
+        for (&addr, f) in &self.symbols.functions {
+            if self.image.is_code(addr) {
+                add(addr, Found::Symbol);
+                names.entry(addr).or_insert_with(|| f.name.clone());
+            }
+        }
+        for (&addr, v) in &self.symbols.variables {
+            self.objects.insert(addr, (v.name.clone(), self.symbols.size(&v.t)));
         }
         let starts_of_objects: Vec<u64> = self.objects.keys().copied().collect();
         for (i, &start) in starts_of_objects.iter().enumerate() {
@@ -482,6 +497,28 @@ impl Program {
             }
             f.name = name;
         }
+    }
+
+    /// What the symbols say about a function, when they describe it as it is.
+    pub fn described(&self, addr: u64) -> Option<&FunctionSymbols> {
+        // Compilers give such names to copies that take other parameters.
+        let name = self.symbol_names.get(&addr).map_or("", String::as_str);
+        let copy = [".constprop", ".isra", ".part", ".cold"].iter().any(|s| name.contains(s));
+        self.symbols.functions.get(&addr).filter(|f| !f.changed && !copy)
+    }
+
+    /// Declaration of a function, from the symbols or from the role that its
+    /// name gives it.
+    pub fn declaration(&self, addr: u64) -> Option<Prototype> {
+        let name = &self.functions.get(&addr)?.name;
+        let whole = |t: &CType| !matches!(t, CType::Record(_) | CType::Array(..) | CType::Named(_));
+        let f = self.described(addr).filter(|f| f.params.iter().all(|p| whole(&p.t)));
+        let declared = f.and_then(|f| {
+            let result = f.result.clone().filter(whole)?;
+            let params = f.params.iter().map(|p| p.t.clone()).collect();
+            Some(Prototype { name: name.clone(), result, params, variadic: f.variadic })
+        });
+        declared.or_else(|| self.pack.role(name, &self.image))
     }
 
     /// Functions worth showing: not import stubs, not runtime support code.

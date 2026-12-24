@@ -1166,7 +1166,7 @@ mod tests {
 
     fn func() -> Func {
         let var = Var { size: 4, float: false, origin: Origin::Temp, param: None };
-        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4] }
+        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4], named: BTreeSet::new(), widths: BTreeMap::new() }
     }
 
     fn check(mut e: Expr, expected: Expr) {

@@ -2,6 +2,7 @@
 
 use super::graph::Dominators;
 use super::ir::*;
+use super::stackargs::after;
 use super::simplify::{as_mask, lane, simplify};
 use super::switch;
 use crate::image::Image;
@@ -24,8 +25,64 @@ pub fn optimize(func: &mut Func, image: &Image) {
     clean(func, image);
     retype_floats(func);
     clean(func, image);
+    if func.word == 4 {
+        join_stores(func);
+        clean(func, image);
+    }
     recover_switches(func);
     clean(func, image);
+}
+
+/// Joins the stores of the two halves of one value, in 32-bit programs.
+fn join_stores(func: &mut Func) {
+    let mut known: BTreeMap<VarId, Expr> = BTreeMap::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, e) = s {
+            if !e.reads_memory() && !e.has_call() && e.nodes() < 12 {
+                known.insert(*v, e.clone());
+            }
+        }
+    }
+    let value = |e: &Expr| match e {
+        Expr::Var(v) => known.get(v).cloned().unwrap_or_else(|| e.clone()),
+        e => e.clone(),
+    };
+    let low = |e: &Expr| match value(e) {
+        Expr::Cast(Cast::Trunc, 8, 4, x) => Some(*x),
+        _ => None,
+    };
+    let high = |e: &Expr| match low(e)? {
+        Expr::Bin(Bin::Shr, 8, x, c) if c.is_const(32) => Some(*x),
+        _ => None,
+    };
+    for b in &mut func.blocks {
+        let mut i = 0;
+        while i < b.stmts.len() {
+            let next = (i + 1..b.stmts.len()).find(|&j| !matches!(&b.stmts[j], Stmt::Assign(_, e) if !e.reads_memory() && !e.has_call()));
+            let joined = next.and_then(|j| {
+                let (Stmt::Store { addr: a, size: 4, value: x, .. }, Stmt::Store { addr: c, size: 4, value: y, .. }) = (&b.stmts[i], &b.stmts[j]) else {
+                    return None;
+                };
+                let (addr, whole) = if after(a, c) {
+                    (a, low(x).filter(|w| high(y).as_ref() == Some(w))?)
+                } else if after(c, a) {
+                    (c, low(y).filter(|w| high(x).as_ref() == Some(w))?)
+                } else {
+                    return None;
+                };
+                Some((j, match whole {
+                    Expr::Cast(Cast::FloatToBits, 8, _, x) => Stmt::Store { addr: addr.clone(), size: 8, float: true, value: *x },
+                    whole => Stmt::Store { addr: addr.clone(), size: 8, float: false, value: whole },
+                }))
+            });
+            if let Some((j, s)) = joined {
+                b.stmts[j] = s;
+                b.stmts.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
 }
 
 fn clean(func: &mut Func, image: &Image) {
@@ -117,7 +174,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars) };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new() };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -522,6 +579,20 @@ fn propagate(func: &mut Func) -> bool {
     }
     if value.is_empty() {
         return false;
+    }
+    // A value that was only kept in a variable of the source gets its name.
+    for (v, e) in value.iter().filter(|_| !func.named.is_empty()) {
+        let (Origin::StackSlot(k) | Origin::Named(k), Expr::Var(w)) = (func.vars[*v].origin, e) else { continue };
+        let mut w = w;
+        for _ in 0..16 {
+            let Some(Expr::Var(next)) = value.get(w) else { break };
+            w = next;
+        }
+        let (old, new) = (&func.vars[*v], &func.vars[*w]);
+        let free = new.param.is_none() && matches!(new.origin, Origin::Register(_) | Origin::Temp);
+        if func.named.contains(&k) && free && (old.size, old.float) == (new.size, new.float) {
+            func.vars[*w].origin = Origin::Named(k);
+        }
     }
     // Follow chains of copies.
     let replace = |e: &mut Expr, atoms_only: bool| {
@@ -967,6 +1038,9 @@ fn drop_leftovers(func: &mut Func) {
 fn narrow(func: &mut Func) {
     let count = func.vars.len();
     let mut needed: Vec<u8> = vec![0; count];
+    for (&v, &width) in &func.widths {
+        needed[v] = width;
+    }
     fn uses(e: &Expr, width: u8, needed: &mut [u8]) {
         match e {
             Expr::Var(v) => needed[*v] = needed[*v].max(width),
@@ -1465,7 +1539,7 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone() };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new() };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;
