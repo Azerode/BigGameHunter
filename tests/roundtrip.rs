@@ -62,7 +62,9 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], windows: bool) {
                 }
             }
             let again = dir.join(format!("{name}-again.exe"));
-            common::compile(native, &["-fwrapv", "-fno-strict-aliasing"], &out.join("program.c"), &again)?;
+            // GCC 14 refuses function pointers of another type, which earlier versions accept.
+            let flags = ["-std=gnu17", "-fpermissive", "-fwrapv", "-fno-strict-aliasing"];
+            common::compile(native, &flags, &out.join("program.c"), &again)?;
             let got = run(&again, false)?;
             if got == expected { Ok(()) } else { Err(format!("expected:\n{expected}\ngot:\n{got}")) }
         })();
