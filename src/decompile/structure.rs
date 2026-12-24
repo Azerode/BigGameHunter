@@ -308,6 +308,10 @@ impl Builder<'_> {
         let end = tail.as_ref().map_or(h, |t| t.0);
         let inside = Place { on_break: exit, on_continue: Some(end) };
         let mut nodes = self.with_merges(h, Some(end), inside);
+        if tail.is_some() {
+            // An inner loop can also lead to the end of this one.
+            nodes.push(Node::Label(end));
+        }
         // A jump to the start of the loop from an unusual place needs a label.
         let mut out = vec![Node::Label(h)];
         let leaves_at = |n: Option<&Node>| match n {

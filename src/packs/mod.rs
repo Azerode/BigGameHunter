@@ -40,6 +40,10 @@ pub trait LanguagePack: Sync {
     /// Shorter way to write a library call with constant arguments.
     fn rename_call(&self, name: &str, args: &[u64]) -> Option<&'static str>;
 
+    /// Plain version of a library function with extra checks: its name, and the
+    /// positions of the arguments to leave out.
+    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])>;
+
     /// Header that declares a standard library function.
     fn header(&self, name: &str) -> Option<&'static str>;
 

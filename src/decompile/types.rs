@@ -543,7 +543,7 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
                 usage.sizes.push(a);
             }
         }
-        usage.indexed |= indexed;
+        usage.indexed |= indexed || at != start;
         if let Some(t) = t {
             usage.element.get_or_insert(t);
         }

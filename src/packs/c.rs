@@ -40,6 +40,8 @@ const LIBRARY: &[(&str, &[&str])] = &[
             "long ftell(FILE *)",
             "void rewind(FILE *)",
             "int remove(const char *)",
+            "int ungetc(int, FILE *)",
+            "int getc(FILE *)",
             "int rename(const char *, const char *)",
             "void perror(const char *)",
         ],
@@ -172,7 +174,8 @@ const RUNTIME: &[&str] = &[
     "_unlock_file", "fesetenv", "wcrtomb", "mbrtowc", "wcsrtombs", "mbsrtowcs", "mbrlen", "sqrt", "pow", "fabs",
     "_initialize_onexit_table", "_register_onexit_function", "_execute_onexit_table", "_amsg_exit", "_onexit",
     "mingw_onexit", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
-    "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms", "strtod", "strtof", "log", "exp",
+    "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms",
+    "rvOK", "sulp", "bigcomp", "decrease_scientific", "__strtold", "__strtodg", "optimize_alloc", "release_ptrs", "resize_wbuf", "cleanup_return", "in_ch", "back_ch", "__strtof", "get_va_nth", "strtod", "strtof", "log", "exp",
 ];
 
 const RUNTIME_PREFIXES: &[&str] = &[
@@ -236,6 +239,24 @@ impl LanguagePack for CPack {
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
         // MinGW wraps the printf family in functions with a prefix.
         let plain = name.strip_prefix("__mingw_").unwrap_or(name);
+        let hardened = match name {
+            "__printf_chk" => "int __printf_chk(int, const char *, ...)",
+            "__fprintf_chk" => "int __fprintf_chk(FILE *, int, const char *, ...)",
+            "__sprintf_chk" => "int __sprintf_chk(char *, int, size_t, const char *, ...)",
+            "__snprintf_chk" => "int __snprintf_chk(char *, size_t, int, size_t, const char *, ...)",
+            "__strcpy_chk" => "char *__strcpy_chk(char *, const char *, size_t)",
+            "__strncpy_chk" => "char *__strncpy_chk(char *, const char *, size_t, size_t)",
+            "__strcat_chk" => "char *__strcat_chk(char *, const char *, size_t)",
+            "__strncat_chk" => "char *__strncat_chk(char *, const char *, size_t, size_t)",
+            "__memcpy_chk" => "void *__memcpy_chk(void *, const void *, size_t, size_t)",
+            "__memmove_chk" => "void *__memmove_chk(void *, const void *, size_t, size_t)",
+            "__memset_chk" => "void *__memset_chk(void *, int, size_t, size_t)",
+            _ => "",
+        };
+        if !hardened.is_empty() {
+            return parse_prototype(hardened, image.abi);
+        }
+        let plain = self.unchecked(plain).map_or(plain, |u| u.0);
         let (_, text) = self.declaration(plain)?;
         let mut p = parse_prototype(text, image.abi)?;
         p.name = plain.to_string();
@@ -260,6 +281,28 @@ impl LanguagePack for CPack {
         }
     }
 
+    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])> {
+        Some(match name {
+            "__printf_chk" => ("printf", &[0]),
+            "__fprintf_chk" => ("fprintf", &[1]),
+            "__sprintf_chk" => ("sprintf", &[1, 2]),
+            "__snprintf_chk" => ("snprintf", &[2, 3]),
+            "__strcpy_chk" => ("strcpy", &[2]),
+            "__strncpy_chk" => ("strncpy", &[3]),
+            "__strcat_chk" => ("strcat", &[2]),
+            "__strncat_chk" => ("strncat", &[3]),
+            "__memcpy_chk" => ("memcpy", &[3]),
+            "__memmove_chk" => ("memmove", &[3]),
+            "__memset_chk" => ("memset", &[3]),
+            "__isoc99_scanf" | "__isoc23_scanf" => ("scanf", &[]),
+            "__isoc99_sscanf" | "__isoc23_sscanf" => ("sscanf", &[]),
+            "__isoc99_fscanf" | "__isoc23_fscanf" => ("fscanf", &[]),
+            "__isoc23_strtol" => ("strtol", &[]),
+            "__isoc23_strtoul" => ("strtoul", &[]),
+            _ => return None,
+        })
+    }
+
     fn header(&self, name: &str) -> Option<&'static str> {
         self.declaration(name).map(|d| d.0)
     }
@@ -272,7 +315,8 @@ impl LanguagePack for CPack {
     }
 
     fn is_runtime(&self, name: &str) -> bool {
-        RUNTIME.contains(&name) || RUNTIME_PREFIXES.iter().any(|p| name.starts_with(p))
+        let name = name.split("_constprop_").next().unwrap_or(name);
+        name.ends_with("_D2A") || RUNTIME.contains(&name) || RUNTIME_PREFIXES.iter().any(|p| name.starts_with(p))
     }
 
     fn is_invisible(&self, name: &str) -> bool {

@@ -116,6 +116,8 @@ pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
         optimize::sink_updates(&mut body.func);
         ssa::destruct(&mut body.func);
         optimize::merge_blocks(&mut body.func);
+        optimize::thread_conditions(&mut body.func);
+        optimize::merge_blocks(&mut body.func);
         optimize::duplicate_returns(&mut body.func);
         optimize::merge_blocks(&mut body.func);
         body

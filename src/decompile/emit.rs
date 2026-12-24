@@ -6,7 +6,7 @@ use super::types::{infer_all, split, Shared, Typed};
 use super::{Body, Context};
 use crate::ctype::CType;
 use crate::image::Image;
-use crate::model::Function;
+use crate::model::{Function, IMPORTED};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
@@ -549,6 +549,12 @@ impl Printer<'_> {
             self.mention(f);
             return Text::new(f.name.clone(), ATOM, CType::Function);
         }
+        if let Some(import) = program.image.imports.get(&(a & !IMPORTED)).filter(|_| a & IMPORTED != 0) {
+            if program.pack.library_object(&import.name).is_none() {
+                self.mention_library(&import.name);
+                return Text::new(crate::model::identifier(&import.name), ATOM, CType::Function);
+            }
+        }
         let named = program.object_containing(a).is_some();
         if !named {
             if let Some(text) = string_at(&program.image, a) {
@@ -633,6 +639,16 @@ impl Printer<'_> {
             t.exact = size >= 4;
             t
         };
+        // Bit operations on two values of the same type stay within that type.
+        let bitwise = |s: &str, p: u8, x: Text, y: Text| {
+            let y = match y.constant {
+                Some(c) if size < 4 && !x.t.is_signed() => literal(c, size, false),
+                _ => y,
+            };
+            let (kind, stays) = (x.t.clone(), x.t.is_signed() == y.t.is_signed());
+            let t = arithmetic(s, p, x, y);
+            if size < 4 && stays { Text { exact: true, t: kind, ..t } } else { t }
+        };
         match op {
             Bin::Add => arithmetic("+", 10, self.sized_int(a, size), self.sized_int(b, size)),
             Bin::Sub => arithmetic("-", 10, self.sized_int(a, size), self.sized_int(b, size)),
@@ -654,7 +670,7 @@ impl Printer<'_> {
                     }
                     _ => self.sized_int(b, size),
                 };
-                arithmetic(s, p, self.sized_int(a, size), y)
+                bitwise(s, p, self.sized_int(a, size), y)
             }
             Bin::UDiv | Bin::URem | Bin::SDiv | Bin::SRem => {
                 let signed = matches!(op, Bin::SDiv | Bin::SRem);
@@ -1487,7 +1503,9 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         .iter()
         .filter(|(a, usage)| {
             let is_text = usage.sizes.is_empty() && !program.objects.contains_key(a) && string_at(image, **a).is_some();
-            image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
+            let external = program.objects.get(a).filter(|_| **a & IMPORTED != 0);
+            let variable = external.is_some_and(|o| program.pack.library_object(&o.0).is_some());
+            variable || image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
         })
         .map(|(a, u)| (*a, u.clone()))
         .collect();
@@ -1498,15 +1516,15 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         if out.contains_key(&addr) {
             continue;
         }
-        let Some(section) = image.section_at(addr) else { continue };
         let named = program.objects.get(&addr);
+        let section_end = image.section_at(addr).map_or(addr + 8, |s| s.addr + s.size);
         let mut size = named.map(|n| n.1).unwrap_or(0);
         if size == 0 {
             let next = [
                 wanted.keys().next().copied(),
                 out.range(addr + 1..).next().map(|x| *x.0),
                 program.objects.range(addr + 1..).next().map(|x| *x.0),
-                Some(section.addr + section.size),
+                Some(section_end),
             ];
             let end = next.into_iter().flatten().filter(|&n| n > addr).min().unwrap_or(addr + 8);
             let single = u64::from(usage.sizes.iter().map(|s| s.0).max().unwrap_or(8));

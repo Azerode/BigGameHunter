@@ -5,6 +5,7 @@ use super::ir::*;
 use super::simplify::simplify;
 use super::switch;
 use crate::image::Image;
+use crate::model::IMPORTED;
 use std::collections::HashMap;
 
 /// Expressions larger than this keep an intermediate variable.
@@ -40,7 +41,12 @@ fn read_constants(func: &mut Func, image: &Image) -> bool {
         e.visit_mut(&mut |e| {
             let Expr::Load { addr, size, float } = e else { return };
             let Expr::Addr(a) = **addr else { return };
-            if !is_fixed(addr, image) || image.imports.contains_key(&a) {
+            if image.imports.contains_key(&a) && *size == 8 {
+                *e = Expr::Addr(a | IMPORTED);
+                changed = true;
+                return;
+            }
+            if !is_fixed(addr, image) {
                 return;
             }
             let Some(v) = image.read_uint(a, u64::from(*size)) else { return };
@@ -600,9 +606,11 @@ fn narrow(func: &mut Func) {
 
 fn recover_switches(func: &mut Func) {
     // Table jumps: replace the target address by the index.
-    for b in &mut func.blocks {
+    let mut tables: Vec<BlockId> = Vec::new();
+    for (id, b) in func.blocks.iter_mut().enumerate() {
         if let Term::Switch(e, cases, _) = &mut b.term {
             if let Some(mut index) = switch::index(e) {
+                tables.push(id);
                 while let Expr::Cast(Cast::Zext | Cast::Sext, _, _, x) = index {
                     index = *x;
                 }
@@ -623,10 +631,10 @@ fn recover_switches(func: &mut Func) {
     // The range check before a table jump becomes the default case.
     let preds = func.predecessors();
     for b in 0..func.blocks.len() {
-        let Term::Branch(_, yes, no) = func.blocks[b].term else { continue };
+        let Term::Branch(Expr::Bin(Bin::ULt | Bin::ULe, ..), yes, no) = func.blocks[b].term else { continue };
         for (inner, default) in [(no, yes), (yes, no)] {
             let block = &func.blocks[inner];
-            if preds[inner].len() != 1 || !block.stmts.is_empty() || !block.phis.is_empty() || inner == default {
+            if !tables.contains(&inner) || preds[inner].len() != 1 || !block.stmts.is_empty() || !block.phis.is_empty() || inner == default {
                 continue;
             }
             if let Term::Switch(e, cases, _) = &block.term {
@@ -671,11 +679,12 @@ fn comparison_switches(func: &mut Func) {
         if !matches!(op, Bin::Eq | Bin::Ne | Bin::SLt | Bin::SLe | Bin::ULt | Bin::ULe) {
             return None;
         }
+        let c_side = &**c;
         match (&**x, &**c) {
             (Expr::Var(_) | Expr::Cast(..), Expr::Const(c, _)) if x.nodes() <= 2 => {
                 Some((*op, (**x).clone(), *size, *c, *yes, *no))
             }
-            (Expr::Const(c, _), Expr::Var(_)) => {
+            (Expr::Const(c, _), Expr::Var(_) | Expr::Cast(..)) if c_side.nodes() <= 2 => {
                 // c < x is the opposite of x <= c.
                 let (op, yes, no) = match op {
                     Bin::SLt => (Bin::SLe, no, yes),
@@ -684,7 +693,6 @@ fn comparison_switches(func: &mut Func) {
                     Bin::ULe => (Bin::ULt, no, yes),
                     _ => (*op, yes, no),
                 };
-                x.nodes();
                 match &func.blocks[b].term {
                     Term::Branch(Expr::Bin(_, _, _, v), ..) => Some((op, (**v).clone(), *size, *c, *yes, *no)),
                     _ => None,
@@ -709,6 +717,17 @@ fn comparison_switches(func: &mut Func) {
         while let Some((from, b, lo, hi, holes)) = stack.pop() {
             if lo > hi {
                 continue;
+            }
+            // Look through blocks that only jump.
+            let mut b = b;
+            while let Block { stmts, phis, term: Term::Jump(t), .. } = &func.blocks[b] {
+                if !stmts.is_empty() || !phis.is_empty() || !func.blocks[*t].phis.is_empty() || *t == b {
+                    break;
+                }
+                b = *t;
+                if b == root {
+                    break;
+                }
             }
             let usable = !inner.contains(&b) && (b == root || (preds[b].len() == 1 && func.blocks[b].stmts.is_empty() && func.blocks[b].phis.is_empty()));
             let step = test(func, b).filter(|t| usable && t.1 == subject && t.2 == size);
@@ -754,9 +773,6 @@ fn comparison_switches(func: &mut Func) {
                 }
             }
         }
-        if equalities < 3 || inner.len() < 3 {
-            continue;
-        }
         let small = |l: &(BlockId, BlockId, i128, i128, Vec<i128>)| l.3 - l.2 < 16;
         let mut default = None;
         let mut fine = true;
@@ -783,6 +799,10 @@ fn comparison_switches(func: &mut Func) {
                     cases.push((v as i64, l.1));
                 }
             }
+        }
+        // A few comparisons in a row can also be plain `if` statements.
+        if equalities < 3 && (equalities < 2 || inner.len() < 4 || cases.len() < 3) || inner.len() < 3 {
+            continue;
         }
         cases.sort_unstable();
         for l in &leaves {
@@ -877,6 +897,58 @@ pub fn duplicate_returns(func: &mut Func) {
         }
         super::graph::remove_unreachable(func);
     }
+}
+
+/// Follows a condition through a variable that only carries it to a later
+/// test: `t = 0; if (a) t = b; if (t) ...`. Runs after SSA form is gone.
+pub fn thread_conditions(func: &mut Func) {
+    let counts = func.use_counts();
+    for b in 0..func.blocks.len() {
+        if !func.blocks[b].stmts.is_empty() {
+            continue;
+        }
+        let Term::Branch(c, yes, no) = func.blocks[b].term.clone() else { continue };
+        let mut used = Vec::new();
+        c.visit(&mut |e| {
+            if let Expr::Var(v) = e {
+                used.push(*v);
+            }
+        });
+        let [v] = used[..] else { continue };
+        // A flag of the source program stays; only compiler temporaries go.
+        let source_variable = func.vars[v].param.is_some() || matches!(func.vars[v].origin, Origin::StackSlot(_));
+        if counts[v] != 1 || source_variable || yes == b || no == b {
+            continue;
+        }
+        let shape = Func { addr: func.addr, blocks: Vec::new(), vars: func.vars.clone() };
+        for p in 0..func.blocks.len() {
+            if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
+                continue;
+            }
+            let last = func.blocks[p].stmts.iter().rposition(|s| matches!(s, Stmt::Assign(x, _) if *x == v));
+            let Some(i) = last else { continue };
+            let Stmt::Assign(_, value) = &func.blocks[p].stmts[i] else { continue };
+            let alone = i + 1 == func.blocks[p].stmts.len();
+            if !(alone || value.as_const().is_some()) {
+                continue;
+            }
+            let mut test = c.clone();
+            let value = value.clone();
+            test.visit_mut(&mut |e| {
+                if *e == Expr::Var(v) {
+                    *e = value.clone();
+                }
+            });
+            simplify(&mut test, &shape);
+            func.blocks[p].stmts.remove(i);
+            func.blocks[p].term = match test.as_const() {
+                Some(0) => Term::Jump(no),
+                Some(_) => Term::Jump(yes),
+                None => Term::Branch(test, yes, no),
+            };
+        }
+    }
+    super::graph::remove_unreachable(func);
 }
 
 /// Joins blocks and conditions. Runs after SSA form is gone.

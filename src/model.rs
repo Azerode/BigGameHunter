@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 const MAX_FUNCTION_INSTRUCTIONS: usize = 100_000;
 const MAX_INSTRUCTIONS: usize = 4_000_000;
 
+/// Set in made-up addresses that stand for imported variables and functions.
+/// The other bits are the address of the import table entry.
+pub const IMPORTED: u64 = 1 << 63;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Found {
     Entry,
@@ -76,6 +80,8 @@ pub struct Program {
     pub functions: BTreeMap<u64, Function>,
     /// Names of global variables, with their size when known.
     pub objects: BTreeMap<u64, (String, u64)>,
+    /// Estimated size of variables whose symbol gives none.
+    extents: HashMap<u64, u64>,
     symbol_names: HashMap<u64, String>,
     unwind_ends: HashMap<u64, u64>,
 }
@@ -91,9 +97,13 @@ impl Program {
             detection,
             functions: BTreeMap::new(),
             objects: BTreeMap::new(),
+            extents: HashMap::new(),
             symbol_names,
             unwind_ends,
         };
+        for (&slot, import) in &program.image.imports {
+            program.objects.insert(slot | IMPORTED, (identifier(&import.name), 8));
+        }
         program.discover();
         program
     }
@@ -133,6 +143,14 @@ impl Program {
                     }
                     _ => {}
                 }
+            }
+        }
+        let starts_of_objects: Vec<u64> = self.objects.keys().copied().collect();
+        for (i, &start) in starts_of_objects.iter().enumerate() {
+            if let Some(section) = self.image.section_at(start) {
+                let limit = section.addr + section.size;
+                let next = starts_of_objects.get(i + 1).copied().unwrap_or(limit);
+                self.extents.insert(start, next.min(limit) - start);
             }
         }
         if let Some(entry) = self.image.entry {
@@ -325,10 +343,21 @@ impl Program {
         self.functions.values().filter(|f| f.forwards.is_none() && !self.pack.is_runtime(&f.name))
     }
 
+    /// Name of the function whose address is stored in an import table entry,
+    /// or in the equivalent entry of a statically linked library.
+    pub fn import_at(&self, slot: u64) -> Option<&str> {
+        let import = self.image.imports.get(&slot).map(|i| i.name.as_str());
+        import.or_else(|| self.symbol_names.get(&slot)?.strip_prefix("__imp_"))
+    }
+
     /// Start of the named variable that contains an address.
     pub fn object_containing(&self, addr: u64) -> Option<u64> {
+        if addr & IMPORTED != 0 {
+            return self.objects.contains_key(&addr).then_some(addr);
+        }
         let (&start, (_, size)) = self.objects.range(..=addr).next_back()?;
-        (addr == start || addr - start < *size).then_some(start)
+        let size = if *size > 0 { *size } else { self.extents.get(&start).copied().unwrap_or(0) };
+        (addr == start || addr - start < size).then_some(start)
     }
 
     pub fn find(&self, name: &str) -> Option<&Function> {

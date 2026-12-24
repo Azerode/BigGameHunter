@@ -319,6 +319,10 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
                     return Some(Expr::int(0, size));
                 }
             }
+            // A mask that removes nothing.
+            if b.as_const().is_some_and(|c| known_bits(a, f) & !c & mask(size) == 0) {
+                return Some(a.clone());
+            }
             // (x | y) & c where one side has no bit in c.
             if let (Expr::Bin(Or, _, x, y), Some(c)) = (a, b.as_const()) {
                 for (keep, other) in [(x, y), (y, x)] {
@@ -397,6 +401,11 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
                     return Some(r);
                 }
             }
+            if let Some(c) = a.as_const() {
+                if let Some(Expr::Bin(op, size, x, c)) = compare_extended(op, b, c, size) {
+                    return Some(Expr::Bin(op, size, c, x));
+                }
+            }
             if op == ULt && a.is_const(0) {
                 return Some(Expr::bin(Ne, size, b.clone(), a.clone()));
             }
@@ -465,6 +474,7 @@ fn known_bits(e: &Expr, f: &Func) -> u64 {
         Expr::Bin(Bin::Shl, size, a, b) if b.as_const().is_some_and(|c| c < 64) => {
             (known_bits(a, f) << b.as_const().unwrap_or(0)) & mask(*size)
         }
+        Expr::Select(_, a, b, _) => known_bits(a, f) | known_bits(b, f),
         e if is_boolean(e) => 1,
         e => mask(f.size_of(e)),
     }

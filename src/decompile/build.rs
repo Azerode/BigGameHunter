@@ -196,11 +196,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
 /// holds that import.
 fn called_import(cx: &Context, source: &Function, insn: &Insn) -> Option<String> {
     let slot = |o: Option<&Operand>| match o {
-        Some(Operand::Mem(m)) if m.rip => cx.program.image.imports.get(&(m.disp as u64)),
+        Some(Operand::Mem(m)) if m.rip => cx.program.import_at(m.disp as u64),
         _ => None,
     };
     if let Some(import) = slot(insn.operands.first()) {
-        return Some(import.name.clone());
+        return Some(import.to_string());
     }
     let Some(Operand::Reg(r)) = insn.operands.first() else { return None };
     let mut found = None;
@@ -210,10 +210,10 @@ fn called_import(cx: &Context, source: &Function, insn: &Insn) -> Option<String>
             continue;
         }
         let import = slot(i.operands.get(1)).filter(|_| i.name == "mov")?;
-        if found.as_ref().is_some_and(|f| *f != import.name) {
+        if found.as_ref().is_some_and(|f| f != import) {
             return None;
         }
-        found = Some(import.name.clone());
+        found = Some(import.to_string());
     }
     found
 }
@@ -375,7 +375,7 @@ fn substitute(e: &mut Expr, state: &[Option<Known>]) {
     });
 }
 
-fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &mut PendingCall, state: &[Option<Known>]) {
+fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, state: &[Option<Known>]) {
     let argument = |place: Place, size: u8, float: bool| match place {
         Place::Register(r) => {
             let bits = Expr::cast(Cast::Trunc, 8, size, Expr::Var(r));
@@ -387,6 +387,29 @@ fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &mut PendingCall, 
             if float { Expr::cast(Cast::BitsToFloat, size, size, bits) } else { bits }
         }
     };
+    call_arguments(cx, abi, call, p, state, &argument);
+    let hardened = p.name.as_deref().and_then(|n| cx.program.pack.unchecked(n));
+    if let Some((name, extra)) = hardened {
+        for &i in extra.iter().rev() {
+            if i >= call.args.len() {
+                continue;
+            }
+            call.args.remove(i);
+            call.types.remove(i);
+            call.guessed_from = call.guessed_from.saturating_sub(1);
+        }
+        call.callee = Callee::Import(name.to_string());
+    }
+}
+
+fn call_arguments(
+    cx: &Context,
+    abi: Abi,
+    call: &mut Call,
+    p: &PendingCall,
+    state: &[Option<Known>],
+    argument: &dyn Fn(Place, u8, bool) -> Expr,
+) {
     let Some(signature) = &p.signature else {
         call.args = int_registers(abi)[..p.prepared].iter().map(|&r| Expr::Var(r)).collect();
         call.guessed_from = 0;
@@ -498,10 +521,14 @@ fn entry_register(e: &Expr) -> Option<usize> {
 /// them in the order of the source declaration.
 fn save_order(func: &Func, abi: Abi) -> Vec<(usize, u8)> {
     let mut out = Vec::new();
+    let mut changed: HashSet<VarId> = HashSet::new();
     for s in &func.blocks[0].stmts {
+        if let Stmt::Assign(v, _) = s {
+            changed.insert(*v);
+        }
         match s {
             Stmt::Store { addr: Expr::Stack(_), value, size, .. } => {
-                if let Some(r) = entry_register(value) {
+                if let Some(r) = entry_register(value).filter(|r| !changed.contains(r)) {
                     let argument = int_registers(abi).contains(&r) || float_registers(abi).contains(&r);
                     if argument && !out.iter().any(|o: &(usize, u8)| o.0 == r) {
                         out.push((r, *size));
@@ -688,7 +715,7 @@ fn collect_slots(func: &Func) -> BTreeMap<i64, Slot> {
                         slot.scalar = true;
                     }
                     // Saved registers and parameters.
-                    if id == 0 && (entry_register(value).is_some() || matches!(value, Expr::Var(v) if saved.contains(v))) {
+                    if id == 0 && (entry_register(value).is_some_and(|r| !changed.contains(&r)) || matches!(value, Expr::Var(v) if saved.contains(v))) {
                         slot.scalar = true;
                     }
                 }
