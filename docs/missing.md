@@ -2,13 +2,16 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 24 December 2026, with ARM64.
+Last update: 24 December 2026, with debugging symbols.
 
 ## Reading programs
 
-- [ ] Names, types and structures from debugging symbols: PDB and DWARF (next)
-- [ ] Recognition of library code included in a program, so that it is named and hidden
-- [ ] Structures: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`
+- [ ] Recognition of library code included in a program, so that it is named and hidden (next)
+- [ ] Structures of programs without symbols: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`
+- [ ] Names of the local variables that an optimised program keeps in registers. Symbols give the others
+- [ ] Enumerations by name: symbols describe them, but they appear as integers
+- [ ] Parameters of functions called through a pointer: `func1(a, b)` works, but the pointer is declared without them
+- [ ] Symbols split into `.dwo` or `dwz` files, and symbols downloaded from servers
 - [ ] Named constants, such as `GENERIC_READ` instead of `0x80000000`
 - [ ] Types of the parameters of most Windows functions. Only about 50 are declared; the others show their name and arguments
 - [ ] Detection of the compiler, and of packed or obfuscated files
@@ -42,7 +45,9 @@ Last update: 24 December 2026, with ARM64.
 ## Known weaknesses
 
 - [ ] On Windows, the analysis process is not cut off from files and the network
-- [ ] Programs built with Microsoft compilers are hardly tested: three small ones were read, and their source was not available to compare
+- [ ] Programs built with Microsoft compilers were read but never recompiled and compared, for want of the compiler: three small ones, and eight builds of zlib with their symbols
+- [ ] Assignments of whole structures appear as several moves, each of a few bytes
+- [ ] A type declared several times under the same name with different contents keeps only the largest one in PDB files
 - [ ] About 3 to 4% of the functions of optimised programs have a value or an instruction that is not recovered (1% on ARM64 Linux). They say so
 - [ ] 9 to 17% of the functions of optimised programs still use `goto`
 - [ ] Vectorised loops are correct but long
