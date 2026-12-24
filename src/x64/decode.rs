@@ -1,0 +1,806 @@
+use super::*;
+
+const ARITH: [&str; 8] = ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"];
+const SHIFTS: [&str; 8] = ["rol", "ror", "rcl", "rcr", "shl", "shr", "shl", "sar"];
+
+struct Decoder<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    addr: u64,
+    rex: u8,
+    opsize: bool,
+    repeat: Repeat,
+    lock: bool,
+    segment: Option<u8>,
+    /// Filled by `modrm`.
+    mode: u8,
+    reg: u8,
+    rm: Rm,
+    /// Memory operands relative to the instruction pointer, resolved at the end.
+    rip: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Rm {
+    Reg(u8),
+    Mem(Mem),
+}
+
+/// Decodes one instruction. Returns `None` for invalid or truncated bytes.
+pub fn decode(bytes: &[u8], addr: u64) -> Option<Insn> {
+    let mut d = Decoder {
+        bytes: &bytes[..bytes.len().min(15)],
+        pos: 0,
+        addr,
+        rex: 0,
+        opsize: false,
+        repeat: Repeat::None,
+        lock: false,
+        segment: None,
+        mode: 0,
+        reg: 0,
+        rm: Rm::Reg(0),
+        rip: false,
+    };
+    let mut insn = d.instruction()?;
+    insn.len = d.pos as u8;
+    if d.rip {
+        let end = insn.end();
+        for operand in &mut insn.operands {
+            if let Operand::Mem(m) = operand {
+                if m.rip {
+                    m.disp = end.wrapping_add(m.disp as u64) as i64;
+                }
+            }
+        }
+    }
+    Some(insn)
+}
+
+impl Decoder<'_> {
+    fn u8(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    /// Reads a sign-extended little-endian integer.
+    fn int(&mut self, size: u8) -> Option<i64> {
+        let mut value = 0u64;
+        for i in 0..size {
+            value |= u64::from(self.u8()?) << (8 * i);
+        }
+        let shift = 64 - 8 * u32::from(size);
+        Some(((value << shift) as i64) >> shift)
+    }
+
+    fn wide(&self) -> bool {
+        self.rex & 8 != 0
+    }
+
+    fn size(&self) -> u8 {
+        if self.wide() {
+            8
+        } else if self.opsize {
+            2
+        } else {
+            4
+        }
+    }
+
+    /// Size for instructions such as `push` that default to 64 bits.
+    fn size64(&self) -> u8 {
+        if self.opsize { 2 } else { 8 }
+    }
+
+    fn gp(&self, num: u8, size: u8) -> Operand {
+        if size == 1 && self.rex == 0 && (4..8).contains(&num) {
+            return Operand::Reg(Reg { class: RegClass::GpHigh, num: num - 4, size: 1 });
+        }
+        Operand::Reg(Reg { class: RegClass::Gp, num, size })
+    }
+
+    fn vector(num: u8) -> Operand {
+        Operand::Reg(Reg { class: RegClass::Vector, num, size: 16 })
+    }
+
+    /// Register number from the low bits of the opcode.
+    fn low_reg(&self, opcode: u8) -> u8 {
+        (opcode & 7) | (self.rex & 1) << 3
+    }
+
+    fn modrm(&mut self) -> Option<()> {
+        let b = self.u8()?;
+        self.mode = b >> 6;
+        self.reg = (b >> 3 & 7) | (self.rex & 4) << 1;
+        let low = b & 7;
+        if self.mode == 3 {
+            self.rm = Rm::Reg(low | (self.rex & 1) << 3);
+            return Some(());
+        }
+        let mut mem =
+            Mem { segment: self.segment, base: None, index: None, scale: 1, disp: 0, rip: false, size: 0 };
+        let mut base = low;
+        if low == 4 {
+            let sib = self.u8()?;
+            let index = (sib >> 3 & 7) | (self.rex & 2) << 2;
+            if index != 4 {
+                mem.index = Some(index);
+                mem.scale = 1 << (sib >> 6);
+            }
+            base = sib & 7;
+        }
+        if base == 5 && self.mode == 0 {
+            mem.disp = self.int(4)?;
+            if low != 4 {
+                mem.rip = true;
+                self.rip = true;
+            }
+        } else {
+            mem.base = Some(base | (self.rex & 1) << 3);
+            mem.disp = match self.mode {
+                1 => self.int(1)?,
+                2 => self.int(4)?,
+                _ => 0,
+            };
+        }
+        self.rm = Rm::Mem(mem);
+        Some(())
+    }
+
+    fn rm(&self, size: u8) -> Operand {
+        match self.rm {
+            Rm::Reg(n) => self.gp(n, size),
+            Rm::Mem(m) => Operand::Mem(Mem { size, ..m }),
+        }
+    }
+
+    fn rm_vector(&self, size: u8) -> Operand {
+        match self.rm {
+            Rm::Reg(n) => Self::vector(n),
+            Rm::Mem(m) => Operand::Mem(Mem { size, ..m }),
+        }
+    }
+
+    fn insn(&self, name: &'static str, size: u8, operands: Vec<Operand>) -> Insn {
+        Insn {
+            addr: self.addr,
+            len: 0,
+            name,
+            cond: None,
+            size,
+            repeat: Repeat::None,
+            lock: self.lock,
+            operands,
+        }
+    }
+
+    fn branch(&mut self, name: &'static str, cond: Option<u8>, size: u8) -> Option<Insn> {
+        let offset = self.int(size)?;
+        let target = self.addr.wrapping_add(self.pos as u64).wrapping_add(offset as u64);
+        let mut insn = self.insn(name, 8, vec![Operand::Target(target)]);
+        insn.cond = cond;
+        Some(insn)
+    }
+
+    fn string(&self, name: &'static str, opcode: u8) -> Insn {
+        let mut insn = self.insn(name, if opcode & 1 == 0 { 1 } else { self.size() }, Vec::new());
+        insn.repeat = self.repeat;
+        insn
+    }
+
+    fn instruction(&mut self) -> Option<Insn> {
+        loop {
+            match self.peek()? {
+                0x66 => self.opsize = true,
+                0xf2 => self.repeat = Repeat::Repne,
+                0xf3 => self.repeat = Repeat::Rep,
+                0xf0 => self.lock = true,
+                0x64 => self.segment = Some(4),
+                0x65 => self.segment = Some(5),
+                0x26 | 0x2e | 0x36 | 0x3e => {}
+                // 32-bit addressing is not generated by compilers for x64 code.
+                0x67 => {}
+                _ => break,
+            }
+            self.pos += 1;
+        }
+        if self.peek()? & 0xf0 == 0x40 {
+            self.rex = self.u8()?;
+        }
+        let op = self.u8()?;
+        let byte = |odd: u8, size: u8| if odd & 1 == 0 { 1 } else { size };
+        let size = byte(op, self.size());
+        // Immediates are at most 32 bits, sign-extended.
+        let imm_size = size.min(4);
+        Some(match op {
+            0x00..=0x3f if op & 7 < 6 => {
+                let name = ARITH[(op >> 3) as usize];
+                if op & 7 >= 4 {
+                    let imm = self.int(imm_size)?;
+                    return Some(self.insn(name, size, vec![self.gp(RAX, size), Operand::Imm(imm)]));
+                }
+                self.modrm()?;
+                let (rm, reg) = (self.rm(size), self.gp(self.reg, size));
+                self.insn(name, size, if op & 2 == 0 { vec![rm, reg] } else { vec![reg, rm] })
+            }
+            0x0f => return self.two_byte(),
+            0x50..=0x57 => self.insn("push", self.size64(), vec![self.gp(self.low_reg(op), self.size64())]),
+            0x58..=0x5f => self.insn("pop", self.size64(), vec![self.gp(self.low_reg(op), self.size64())]),
+            0x62 => return self.vector_extension(op),
+            0x63 => {
+                self.modrm()?;
+                let size = self.size();
+                self.insn("movsxd", size, vec![self.gp(self.reg, size), self.rm(4)])
+            }
+            0x68 | 0x6a => {
+                let imm = self.int(if op == 0x68 { 4 } else { 1 })?;
+                self.insn("push", self.size64(), vec![Operand::Imm(imm)])
+            }
+            0x69 | 0x6b => {
+                self.modrm()?;
+                let size = self.size();
+                let imm = self.int(if op == 0x6b { 1 } else { size.min(4) })?;
+                self.insn("imul", size, vec![self.gp(self.reg, size), self.rm(size), Operand::Imm(imm)])
+            }
+            0x6c | 0x6d => self.string("ins", op),
+            0x6e | 0x6f => self.string("outs", op),
+            0x70..=0x7f => return self.branch("j", Some(op & 15), 1),
+            0x80 | 0x81 | 0x83 => {
+                self.modrm()?;
+                let imm = self.int(if op == 0x81 { imm_size } else { 1 })?;
+                let name = ARITH[(self.reg & 7) as usize];
+                self.insn(name, size, vec![self.rm(size), Operand::Imm(imm)])
+            }
+            0x84..=0x8b => {
+                self.modrm()?;
+                let name = ["test", "xchg", "mov", "mov"][((op - 0x84) >> 1) as usize];
+                let (rm, reg) = (self.rm(size), self.gp(self.reg, size));
+                self.insn(name, size, if op >= 0x8a { vec![reg, rm] } else { vec![rm, reg] })
+            }
+            0x8c | 0x8e => {
+                self.modrm()?;
+                let segment = Operand::Reg(Reg { class: RegClass::Segment, num: self.reg & 7, size: 2 });
+                let rm = self.rm(2);
+                self.insn("mov", 2, if op == 0x8c { vec![rm, segment] } else { vec![segment, rm] })
+            }
+            0x8d => {
+                self.modrm()?;
+                let Rm::Mem(m) = self.rm else { return None };
+                let size = self.size();
+                let mem = Operand::Mem(Mem { size: 0, segment: None, ..m });
+                self.insn("lea", size, vec![self.gp(self.reg, size), mem])
+            }
+            0x8f => {
+                self.modrm()?;
+                self.insn("pop", self.size64(), vec![self.rm(self.size64())])
+            }
+            0x90 if self.rex & 1 == 0 => {
+                self.insn(if self.repeat == Repeat::Rep { "pause" } else { "nop" }, 4, vec![])
+            }
+            0x90..=0x97 => {
+                let size = self.size();
+                self.insn("xchg", size, vec![self.gp(self.low_reg(op), size), self.gp(RAX, size)])
+            }
+            0x98 => self.insn(match self.size() { 8 => "cdqe", 4 => "cwde", _ => "cbw" }, self.size(), vec![]),
+            0x99 => self.insn(match self.size() { 8 => "cqo", 4 => "cdq", _ => "cwd" }, self.size(), vec![]),
+            0x9b => self.insn("fwait", 4, vec![]),
+            0x9c => self.insn("pushfq", 8, vec![]),
+            0x9d => self.insn("popfq", 8, vec![]),
+            0x9e => self.insn("sahf", 1, vec![]),
+            0x9f => self.insn("lahf", 1, vec![]),
+            0xa0..=0xa3 => {
+                let disp = self.int(8)?;
+                let segment = self.segment;
+                let mem = Mem { segment, base: None, index: None, scale: 1, disp, rip: false, size };
+                let (reg, mem) = (self.gp(RAX, size), Operand::Mem(mem));
+                self.insn("movabs", size, if op < 0xa2 { vec![reg, mem] } else { vec![mem, reg] })
+            }
+            0xa4 | 0xa5 => self.string("movs", op),
+            0xa6 | 0xa7 => self.string("cmps", op),
+            0xa8 | 0xa9 => {
+                let imm = self.int(imm_size)?;
+                self.insn("test", size, vec![self.gp(RAX, size), Operand::Imm(imm)])
+            }
+            0xaa | 0xab => self.string("stos", op),
+            0xac | 0xad => self.string("lods", op),
+            0xae | 0xaf => self.string("scas", op),
+            0xb0..=0xb7 => {
+                let imm = self.int(1)?;
+                self.insn("mov", 1, vec![self.gp(self.low_reg(op), 1), Operand::Imm(imm)])
+            }
+            0xb8..=0xbf => {
+                let size = self.size();
+                let imm = self.int(size)?;
+                let name = if size == 8 { "movabs" } else { "mov" };
+                self.insn(name, size, vec![self.gp(self.low_reg(op), size), Operand::Imm(imm)])
+            }
+            0xc0 | 0xc1 | 0xd0..=0xd3 => {
+                self.modrm()?;
+                let count = match op {
+                    0xc0 | 0xc1 => Operand::Imm(self.int(1)? & 0xff),
+                    0xd0 | 0xd1 => Operand::Imm(1),
+                    _ => Operand::Reg(Reg { class: RegClass::Gp, num: RCX, size: 1 }),
+                };
+                self.insn(SHIFTS[(self.reg & 7) as usize], size, vec![self.rm(size), count])
+            }
+            0xc2 => {
+                let imm = self.int(2)? & 0xffff;
+                self.insn("ret", 8, vec![Operand::Imm(imm)])
+            }
+            0xc3 => self.insn("ret", 8, vec![]),
+            0xc4 | 0xc5 => return self.vector_extension(op),
+            0xc6 | 0xc7 => {
+                self.modrm()?;
+                if self.reg & 7 != 0 {
+                    return None;
+                }
+                let imm = self.int(imm_size)?;
+                self.insn("mov", size, vec![self.rm(size), Operand::Imm(imm)])
+            }
+            0xc8 => {
+                let (frame, level) = (self.int(2)? & 0xffff, self.int(1)?);
+                self.insn("enter", 8, vec![Operand::Imm(frame), Operand::Imm(level)])
+            }
+            0xc9 => self.insn("leave", 8, vec![]),
+            0xcc => self.insn("int3", 1, vec![]),
+            0xcd => {
+                let imm = self.int(1)?;
+                self.insn("int", 1, vec![Operand::Imm(imm)])
+            }
+            0xcf => self.insn("iret", 8, vec![]),
+            0xd7 => self.insn("xlat", 1, vec![]),
+            0xd8..=0xdf => return self.x87(op),
+            0xe0..=0xe3 => {
+                return self.branch(["loopne", "loope", "loop", "jrcxz"][(op & 3) as usize], None, 1)
+            }
+            0xe4..=0xe7 => {
+                let imm = self.int(1)?;
+                self.insn(if op < 0xe6 { "in" } else { "out" }, size, vec![Operand::Imm(imm)])
+            }
+            0xec..=0xef => self.insn(if op < 0xee { "in" } else { "out" }, size, vec![]),
+            0xe8 => return self.branch("call", None, 4),
+            0xe9 => return self.branch("jmp", None, 4),
+            0xeb => return self.branch("jmp", None, 1),
+            0xf1 => self.insn("int1", 1, vec![]),
+            0xf4 => self.insn("hlt", 1, vec![]),
+            0xf5 => self.insn("cmc", 1, vec![]),
+            0xf6 | 0xf7 => {
+                self.modrm()?;
+                let which = self.reg & 7;
+                if which < 2 {
+                    let imm = self.int(imm_size)?;
+                    return Some(self.insn("test", size, vec![self.rm(size), Operand::Imm(imm)]));
+                }
+                let name = ["", "", "not", "neg", "mul", "imul", "div", "idiv"][which as usize];
+                self.insn(name, size, vec![self.rm(size)])
+            }
+            0xf8..=0xfd => self.insn(["clc", "stc", "cli", "sti", "cld", "std"][(op - 0xf8) as usize], 1, vec![]),
+            0xfe | 0xff => {
+                self.modrm()?;
+                match self.reg & 7 {
+                    0 => self.insn("inc", size, vec![self.rm(size)]),
+                    1 => self.insn("dec", size, vec![self.rm(size)]),
+                    2 if op == 0xff => self.insn("call", 8, vec![self.rm(8)]),
+                    4 if op == 0xff => self.insn("jmp", 8, vec![self.rm(8)]),
+                    6 if op == 0xff => self.insn("push", self.size64(), vec![self.rm(self.size64())]),
+                    3 | 5 if op == 0xff => self.insn("far", 8, vec![self.rm(0)]),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Picks one of four values by mandatory prefix: none, 66, F3, F2.
+    fn by_prefix<T: Copy>(&self, choices: [T; 4]) -> T {
+        choices[match (self.repeat, self.opsize) {
+            (Repeat::Rep, _) => 2,
+            (Repeat::Repne, _) => 3,
+            (Repeat::None, true) => 1,
+            (Repeat::None, false) => 0,
+        }]
+    }
+
+    fn sse(&self, name: &'static str, size: u8, store: bool) -> Insn {
+        let (reg, rm) = (Self::vector(self.reg), self.rm_vector(size));
+        self.insn(name, size, if store { vec![rm, reg] } else { vec![reg, rm] })
+    }
+
+    /// Integer vector instruction: MMX registers without the 66 prefix.
+    fn packed(&self, name: &'static str) -> Insn {
+        if self.opsize || self.repeat != Repeat::None {
+            return self.sse(name, 16, false);
+        }
+        let mmx = |num: u8| Operand::Reg(Reg { class: RegClass::Mmx, num: num & 7, size: 8 });
+        let rm = match self.rm {
+            Rm::Reg(n) => mmx(n),
+            Rm::Mem(m) => Operand::Mem(Mem { size: 8, ..m }),
+        };
+        self.insn(name, 8, vec![mmx(self.reg), rm])
+    }
+
+    fn two_byte(&mut self) -> Option<Insn> {
+        let op = self.u8()?;
+        let size = self.size();
+        let byte_size = if op & 1 == 0 { 1 } else { size };
+        match op {
+            0x05 => return Some(self.insn("syscall", 8, vec![])),
+            0x06 | 0x08 | 0x09 | 0x30..=0x37 | 0x77 | 0xa2 | 0xaa => {
+                let name = match op {
+                    0x06 => "clts",
+                    0x08 => "invd",
+                    0x09 => "wbinvd",
+                    0x30 => "wrmsr",
+                    0x31 => "rdtsc",
+                    0x32 => "rdmsr",
+                    0x33 => "rdpmc",
+                    0x77 => "emms",
+                    0xa2 => "cpuid",
+                    _ => return None,
+                };
+                return Some(self.insn(name, 4, vec![]));
+            }
+            0x0b => return Some(self.insn("ud2", 4, vec![])),
+            0x38 | 0x3a => {
+                self.u8()?;
+                self.modrm()?;
+                if op == 0x3a {
+                    self.int(1)?;
+                }
+                return Some(self.packed(if op == 0x38 { "sse_0f38" } else { "sse_0f3a" }));
+            }
+            0x80..=0x8f => return self.branch("j", Some(op & 15), 4),
+            0xa0 | 0xa8 | 0xa1 | 0xa9 => {
+                let num = if op < 0xa8 { 4 } else { 5 };
+                let segment = Operand::Reg(Reg { class: RegClass::Segment, num, size: 2 });
+                return Some(self.insn(if op & 1 == 0 { "push" } else { "pop" }, 8, vec![segment]));
+            }
+            0xc8..=0xcf => return Some(self.insn("bswap", size, vec![self.gp(self.low_reg(op), size)])),
+            0x04 | 0x07 | 0x0a | 0x0c | 0x0e | 0x0f | 0x24..=0x27 | 0x39 | 0x3b..=0x3f | 0xa6 | 0xa7 => {
+                return None
+            }
+            _ => {}
+        }
+        self.modrm()?;
+        let gp_reg = self.gp(self.reg, size);
+        let conditional = |mut insn: Insn| {
+            insn.cond = Some(op & 15);
+            insn
+        };
+        Some(match op {
+            0x00..=0x03 => self.insn("system", 8, vec![self.rm(0)]),
+            0x0d => self.insn("prefetch", 1, vec![self.rm(1)]),
+            0x10 | 0x11 => {
+                let (name, size) = self.by_prefix([("movups", 16), ("movupd", 16), ("movss", 4), ("movsd", 8)]);
+                self.sse(name, size, op == 0x11)
+            }
+            0x12 | 0x13 | 0x16 | 0x17 => {
+                let register = matches!(self.rm, Rm::Reg(_));
+                let name = match (op & 4 != 0, self.repeat, self.opsize) {
+                    (false, Repeat::Repne, _) => "movddup",
+                    (false, Repeat::Rep, _) => "movsldup",
+                    (true, Repeat::Rep, _) => "movshdup",
+                    (false, _, true) => "movlpd",
+                    (true, _, true) => "movhpd",
+                    (false, ..) => if register { "movhlps" } else { "movlps" },
+                    (true, ..) => if register { "movlhps" } else { "movhps" },
+                };
+                let size = if self.repeat == Repeat::Rep { 16 } else { 8 };
+                self.sse(name, size, op & 1 == 1)
+            }
+            0x14 => self.sse(self.by_prefix(["unpcklps", "unpcklpd", "?", "?"]), 16, false),
+            0x15 => self.sse(self.by_prefix(["unpckhps", "unpckhpd", "?", "?"]), 16, false),
+            0x18 => self.insn("prefetch", 1, vec![self.rm(1)]),
+            0x1e if self.repeat == Repeat::Rep && self.mode == 3 && self.bytes[self.pos - 1] == 0xfa => {
+                self.insn("endbr64", 8, vec![])
+            }
+            0x19..=0x1f => self.insn("nop", size, vec![self.rm(size)]),
+            0x20..=0x23 => {
+                let class = if op & 1 == 0 { RegClass::Control } else { RegClass::Debug };
+                let special = Operand::Reg(Reg { class, num: self.reg, size: 8 });
+                let rm = self.rm(8);
+                self.insn("mov", 8, if op < 0x22 { vec![rm, special] } else { vec![special, rm] })
+            }
+            0x28 | 0x29 => self.sse(self.by_prefix(["movaps", "movapd", "?", "?"]), 16, op == 0x29),
+            0x2a => {
+                let name = self.by_prefix(["cvtpi2ps", "cvtpi2pd", "cvtsi2ss", "cvtsi2sd"]);
+                let size = if self.repeat == Repeat::None { 8 } else if self.wide() { 8 } else { 4 };
+                self.insn(name, size, vec![Self::vector(self.reg), self.rm(size)])
+            }
+            0x2b => self.sse(self.by_prefix(["movntps", "movntpd", "?", "?"]), 16, true),
+            0x2c | 0x2d => {
+                let truncating = op == 0x2c;
+                let (name, from) = self.by_prefix(if truncating {
+                    [("cvttps2pi", 8), ("cvttpd2pi", 16), ("cvttss2si", 4), ("cvttsd2si", 8)]
+                } else {
+                    [("cvtps2pi", 8), ("cvtpd2pi", 16), ("cvtss2si", 4), ("cvtsd2si", 8)]
+                });
+                let size = if self.wide() { 8 } else { 4 };
+                self.insn(name, size, vec![self.gp(self.reg, size), self.rm_vector(from)])
+            }
+            0x2e | 0x2f => {
+                let names = if op == 0x2e { ["ucomiss", "ucomisd"] } else { ["comiss", "comisd"] };
+                let double = self.opsize;
+                self.sse(names[usize::from(double)], if double { 8 } else { 4 }, false)
+            }
+            0x40..=0x4f => conditional(self.insn("cmov", size, vec![gp_reg, self.rm(size)])),
+            0x50 => {
+                let name = self.by_prefix(["movmskps", "movmskpd", "?", "?"]);
+                self.insn(name, 4, vec![self.gp(self.reg, 4), self.rm_vector(16)])
+            }
+            0x51..=0x59 | 0x5c..=0x5f => {
+                let size = self.by_prefix([16, 16, 4, 8]);
+                let name = match op {
+                    0x51 => self.by_prefix(["sqrtps", "sqrtpd", "sqrtss", "sqrtsd"]),
+                    0x52 => self.by_prefix(["rsqrtps", "?", "rsqrtss", "?"]),
+                    0x53 => self.by_prefix(["rcpps", "?", "rcpss", "?"]),
+                    0x54 => self.by_prefix(["andps", "andpd", "?", "?"]),
+                    0x55 => self.by_prefix(["andnps", "andnpd", "?", "?"]),
+                    0x56 => self.by_prefix(["orps", "orpd", "?", "?"]),
+                    0x57 => self.by_prefix(["xorps", "xorpd", "?", "?"]),
+                    0x58 => self.by_prefix(["addps", "addpd", "addss", "addsd"]),
+                    0x59 => self.by_prefix(["mulps", "mulpd", "mulss", "mulsd"]),
+                    0x5c => self.by_prefix(["subps", "subpd", "subss", "subsd"]),
+                    0x5d => self.by_prefix(["minps", "minpd", "minss", "minsd"]),
+                    0x5e => self.by_prefix(["divps", "divpd", "divss", "divsd"]),
+                    _ => self.by_prefix(["maxps", "maxpd", "maxss", "maxsd"]),
+                };
+                self.sse(name, size, false)
+            }
+            0x5a => {
+                let (name, size) =
+                    self.by_prefix([("cvtps2pd", 8), ("cvtpd2ps", 16), ("cvtss2sd", 4), ("cvtsd2ss", 8)]);
+                self.sse(name, size, false)
+            }
+            0x5b => self.sse(self.by_prefix(["cvtdq2ps", "cvtps2dq", "cvttps2dq", "?"]), 16, false),
+            0x6e | 0x7e if self.repeat == Repeat::Rep => self.sse("movq", 8, false),
+            0x6e | 0x7e => {
+                let size = if self.wide() { 8 } else { 4 };
+                let vector = if self.opsize {
+                    Self::vector(self.reg)
+                } else {
+                    Operand::Reg(Reg { class: RegClass::Mmx, num: self.reg & 7, size: 8 })
+                };
+                let rm = self.rm(size);
+                let name = if size == 8 { "movq" } else { "movd" };
+                self.insn(name, size, if op == 0x6e { vec![vector, rm] } else { vec![rm, vector] })
+            }
+            0x6f | 0x7f if self.opsize || self.repeat != Repeat::None => {
+                self.sse(self.by_prefix(["movq", "movdqa", "movdqu", "?"]), 16, op == 0x7f)
+            }
+            0x70..=0x73 => {
+                let imm = Operand::Imm(self.int(1)?);
+                let mut insn = if op == 0x70 {
+                    self.packed(self.by_prefix(["pshufw", "pshufd", "pshufhw", "pshuflw"]))
+                } else {
+                    let name = match (op, self.reg & 7) {
+                        (0x71, 2) => "psrlw",
+                        (0x71, 4) => "psraw",
+                        (0x71, 6) => "psllw",
+                        (0x72, 2) => "psrld",
+                        (0x72, 4) => "psrad",
+                        (0x72, 6) => "pslld",
+                        (0x73, 2) => "psrlq",
+                        (0x73, 3) => "psrldq",
+                        (0x73, 6) => "psllq",
+                        (0x73, 7) => "pslldq",
+                        _ => return None,
+                    };
+                    self.insn(name, 1, vec![self.rm_vector(16)])
+                };
+                insn.size = 1;
+                insn.operands.push(imm);
+                insn
+            }
+            0x90..=0x9f => conditional(self.insn("set", 1, vec![self.rm(1)])),
+            0xa3 => self.insn("bt", size, vec![self.rm(size), gp_reg]),
+            0xab => self.insn("bts", size, vec![self.rm(size), gp_reg]),
+            0xb3 => self.insn("btr", size, vec![self.rm(size), gp_reg]),
+            0xbb => self.insn("btc", size, vec![self.rm(size), gp_reg]),
+            0xa4 | 0xac => {
+                let imm = self.int(1)? & 0xff;
+                let name = if op == 0xa4 { "shld" } else { "shrd" };
+                self.insn(name, size, vec![self.rm(size), gp_reg, Operand::Imm(imm)])
+            }
+            0xa5 | 0xad => {
+                let count = Operand::Reg(Reg { class: RegClass::Gp, num: RCX, size: 1 });
+                self.insn(if op == 0xa5 { "shld" } else { "shrd" }, size, vec![self.rm(size), gp_reg, count])
+            }
+            0xae => {
+                let fence = ["lfence", "mfence", "sfence"];
+                match (self.mode, self.reg & 7) {
+                    (3, n @ 5..=7) => self.insn(fence[(n - 5) as usize], 4, vec![]),
+                    (3, _) => self.insn("fsgsbase", 8, vec![self.rm(8)]),
+                    (_, 2) => self.insn("ldmxcsr", 4, vec![self.rm(4)]),
+                    (_, 3) => self.insn("stmxcsr", 4, vec![self.rm(4)]),
+                    _ => self.insn("fxstate", 8, vec![self.rm(0)]),
+                }
+            }
+            0xaf => self.insn("imul", size, vec![gp_reg, self.rm(size)]),
+            0xb0 | 0xb1 => {
+                self.insn("cmpxchg", byte_size, vec![self.rm(byte_size), self.gp(self.reg, byte_size)])
+            }
+            0xb6 | 0xb7 => self.insn("movzx", size, vec![gp_reg, self.rm(if op == 0xb6 { 1 } else { 2 })]),
+            0xbe | 0xbf => self.insn("movsx", size, vec![gp_reg, self.rm(if op == 0xbe { 1 } else { 2 })]),
+            0xb8 if self.repeat == Repeat::Rep => self.insn("popcnt", size, vec![gp_reg, self.rm(size)]),
+            0xba => {
+                let imm = self.int(1)? & 0xff;
+                let name = *["bt", "bts", "btr", "btc"].get(((self.reg & 7).checked_sub(4)?) as usize)?;
+                self.insn(name, size, vec![self.rm(size), Operand::Imm(imm)])
+            }
+            0xbc => {
+                let name = if self.repeat == Repeat::Rep { "tzcnt" } else { "bsf" };
+                self.insn(name, size, vec![gp_reg, self.rm(size)])
+            }
+            0xbd => {
+                let name = if self.repeat == Repeat::Rep { "lzcnt" } else { "bsr" };
+                self.insn(name, size, vec![gp_reg, self.rm(size)])
+            }
+            0xc0 | 0xc1 => {
+                self.insn("xadd", byte_size, vec![self.rm(byte_size), self.gp(self.reg, byte_size)])
+            }
+            0xc2 => {
+                self.int(1)?;
+                self.sse(self.by_prefix(["cmpps", "cmppd", "cmpss", "cmpsd"]), self.by_prefix([16, 16, 4, 8]), false)
+            }
+            0xc3 => self.insn("movnti", size, vec![self.rm(size), gp_reg]),
+            0xc4..=0xc6 => {
+                let imm = Operand::Imm(self.int(1)?);
+                let mut insn = self.packed(["pinsrw", "pextrw", "shufp"][(op - 0xc4) as usize]);
+                insn.operands.push(imm);
+                insn
+            }
+            0xc7 => {
+                let name = match (self.mode, self.reg & 7) {
+                    (3, 6) => "rdrand",
+                    (3, 7) => "rdseed",
+                    (3, _) => return None,
+                    (_, 1) => "cmpxchg8b",
+                    _ => "xsave",
+                };
+                self.insn(name, size, vec![self.rm(if self.mode == 3 { size } else { 0 })])
+            }
+            0xd6 if self.opsize => self.sse("movq", 8, true),
+            0xd7 => self.insn("pmovmskb", 4, vec![self.gp(self.reg, 4), self.rm_vector(16)]),
+            0xe6 => self.sse(self.by_prefix(["?", "cvttpd2dq", "cvtdq2pd", "cvtpd2dq"]), 16, false),
+            0xe7 => self.sse("movntdq", 16, true),
+            _ => self.packed(packed_name(op)?),
+        })
+    }
+
+    /// Finds the length of AVX instructions, which are not interpreted.
+    fn vector_extension(&mut self, op: u8) -> Option<Insn> {
+        let map = match op {
+            0xc5 => {
+                self.u8()?;
+                1
+            }
+            0xc4 => {
+                let map = self.u8()? & 0x1f;
+                self.u8()?;
+                map
+            }
+            _ => {
+                let map = self.u8()? & 7;
+                self.u8()?;
+                self.u8()?;
+                map
+            }
+        };
+        let opcode = self.u8()?;
+        if map == 1 && opcode == 0x77 {
+            return Some(self.insn("vzeroupper", 16, vec![]));
+        }
+        self.modrm()?;
+        if map == 3 || (map == 1 && matches!(opcode, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6)) {
+            self.int(1)?;
+        }
+        Some(self.insn("avx", 16, vec![]))
+    }
+
+    fn x87(&mut self, op: u8) -> Option<Insn> {
+        self.modrm()?;
+        let which = (self.reg & 7) as usize;
+        if let Rm::Reg(n) = self.rm {
+            let st = Operand::Reg(Reg { class: RegClass::X87, num: n & 7, size: 10 });
+            return Some(self.insn("x87", 10, vec![st]));
+        }
+        let arithmetic = ["fadd", "fmul", "fcom", "fcomp", "fsub", "fsubr", "fdiv", "fdivr"];
+        let (name, size) = match (op, which) {
+            (0xd8, _) => (arithmetic[which], 4),
+            (0xdc, _) => (arithmetic[which], 8),
+            (0xda, _) => (arithmetic[which], 4),
+            (0xde, _) => (arithmetic[which], 2),
+            (0xd9, 0) => ("fld", 4),
+            (0xd9, 2) => ("fst", 4),
+            (0xd9, 3) => ("fstp", 4),
+            (0xd9, 5) => ("fldcw", 2),
+            (0xd9, 7) => ("fnstcw", 2),
+            (0xdd, 0) => ("fld", 8),
+            (0xdd, 2) => ("fst", 8),
+            (0xdd, 3) => ("fstp", 8),
+            (0xdb, 0) => ("fild", 4),
+            (0xdb, 5) => ("fld", 10),
+            (0xdb, 7) => ("fstp", 10),
+            (0xdf, 0) => ("fild", 2),
+            (0xdf, 5) => ("fild", 8),
+            (0xdf, 7) => ("fistp", 8),
+            _ => ("x87", 0),
+        };
+        Some(self.insn(name, size, vec![self.rm(size)]))
+    }
+}
+
+fn packed_name(op: u8) -> Option<&'static str> {
+    Some(match op {
+        0x60 => "punpcklbw",
+        0x61 => "punpcklwd",
+        0x62 => "punpckldq",
+        0x63 => "packsswb",
+        0x64 => "pcmpgtb",
+        0x65 => "pcmpgtw",
+        0x66 => "pcmpgtd",
+        0x67 => "packuswb",
+        0x68 => "punpckhbw",
+        0x69 => "punpckhwd",
+        0x6a => "punpckhdq",
+        0x6b => "packssdw",
+        0x6c => "punpcklqdq",
+        0x6d => "punpckhqdq",
+        0x6f | 0x7f => "movq",
+        0x74 => "pcmpeqb",
+        0x75 => "pcmpeqw",
+        0x76 => "pcmpeqd",
+        0x7c => "haddp",
+        0x7d => "hsubp",
+        0xd0 => "addsubp",
+        0xd1 => "psrlw",
+        0xd2 => "psrld",
+        0xd3 => "psrlq",
+        0xd4 => "paddq",
+        0xd5 => "pmullw",
+        0xd8 => "psubusb",
+        0xd9 => "psubusw",
+        0xda => "pminub",
+        0xdb => "pand",
+        0xdc => "paddusb",
+        0xdd => "paddusw",
+        0xde => "pmaxub",
+        0xdf => "pandn",
+        0xe0 => "pavgb",
+        0xe1 => "psraw",
+        0xe2 => "psrad",
+        0xe3 => "pavgw",
+        0xe4 => "pmulhuw",
+        0xe5 => "pmulhw",
+        0xe8 => "psubsb",
+        0xe9 => "psubsw",
+        0xea => "pminsw",
+        0xeb => "por",
+        0xec => "paddsb",
+        0xed => "paddsw",
+        0xee => "pmaxsw",
+        0xef => "pxor",
+        0xf0 => "lddqu",
+        0xf1 => "psllw",
+        0xf2 => "pslld",
+        0xf3 => "psllq",
+        0xf4 => "pmuludq",
+        0xf5 => "pmaddwd",
+        0xf6 => "psadbw",
+        0xf7 => "maskmovdqu",
+        0xf8 => "psubb",
+        0xf9 => "psubw",
+        0xfa => "psubd",
+        0xfb => "psubq",
+        0xfc => "paddb",
+        0xfd => "paddw",
+        0xfe => "paddd",
+        _ => return None,
+    })
+}

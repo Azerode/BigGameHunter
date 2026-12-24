@@ -1,0 +1,585 @@
+//! Gives each variable the C type that its uses suggest.
+
+use super::ir::*;
+use super::signature::Returns;
+use super::{Body, Context};
+use crate::ctype::CType;
+use std::collections::{BTreeMap, HashMap};
+
+/// Types that functions agree on.
+#[derive(Default)]
+pub struct Shared {
+    pub params: HashMap<(u64, usize), CType>,
+    pub results: HashMap<u64, CType>,
+    /// Pointer types that callers pass, used when a function shows nothing.
+    hints: HashMap<(u64, usize), CType>,
+    /// Element type of global data.
+    pub globals: BTreeMap<u64, Usage>,
+}
+
+/// How a piece of global memory is used.
+#[derive(Default, Clone, Debug)]
+pub struct Usage {
+    pub sizes: Vec<(u8, bool)>,
+    pub element: Option<CType>,
+    /// Its address is used, or it is accessed with an index.
+    pub indexed: bool,
+}
+
+pub struct Typed {
+    pub vars: Vec<CType>,
+    /// Element type of each stack object.
+    pub objects: Vec<CType>,
+    pub result: CType,
+}
+
+/// An address split into a base, a constant and scaled terms.
+pub struct Parts<'a> {
+    pub base: Option<&'a Expr>,
+    pub offset: i64,
+    pub terms: Vec<(&'a Expr, u64)>,
+}
+
+/// Splits an address. `is_pointer` recognises the term that is the base.
+pub fn split<'a>(e: &'a Expr, is_pointer: &dyn Fn(&Expr) -> bool) -> Parts<'a> {
+    let mut parts = Parts { base: None, offset: 0, terms: Vec::new() };
+    fn walk<'a>(e: &'a Expr, scale: u64, parts: &mut Parts<'a>) {
+        match e {
+            Expr::Const(c, _) => parts.offset = parts.offset.wrapping_add(c.wrapping_mul(scale) as i64),
+            Expr::Bin(Bin::Add, 8, a, b) => {
+                walk(a, scale, parts);
+                walk(b, scale, parts);
+            }
+            Expr::Bin(Bin::Sub, 8, a, b) if b.as_const().is_some() => {
+                walk(a, scale, parts);
+                walk(b, scale.wrapping_neg(), parts);
+            }
+            Expr::Bin(Bin::Mul, 8, a, b) if b.as_const().is_some() => {
+                walk(a, scale.wrapping_mul(b.as_const().unwrap_or(1)), parts);
+            }
+            _ => parts.terms.push((e, scale)),
+        }
+    }
+    walk(e, 1, &mut parts);
+    let fixed = |e: &Expr| matches!(e, Expr::Stack(_) | Expr::Addr(_));
+    let find = |parts: &Parts, test: &dyn Fn(&Expr) -> bool| parts.terms.iter().position(|t| t.1 == 1 && test(t.0));
+    let at = find(&parts, &fixed).or_else(|| find(&parts, is_pointer));
+    if let Some(i) = at {
+        parts.base = Some(parts.terms.remove(i).0);
+    }
+    parts
+}
+
+/// The variable that must be the base of an address, if one stands out.
+fn base_variable(e: &Expr, vars: &[Evidence]) -> Option<VarId> {
+    let known = |e: &Expr| matches!(e, Expr::Var(v) if vars[*v].pointer.is_some());
+    let parts = split(e, &known);
+    match parts.base {
+        Some(Expr::Var(v)) => return Some(*v),
+        Some(_) => return None,
+        None => {}
+    }
+    let mut candidates = parts.terms.iter().filter(|t| t.1 == 1 && matches!(t.0, Expr::Var(_)));
+    match (candidates.next(), candidates.next()) {
+        (Some((Expr::Var(v), _)), None) => Some(*v),
+        _ => None,
+    }
+}
+
+#[derive(Default, Clone, PartialEq)]
+struct Evidence {
+    /// Element type when the variable is a pointer.
+    pointer: Option<CType>,
+    /// Set when accesses through the pointer have different sizes.
+    mixed: bool,
+    /// Type from a declared function, which wins over guesses.
+    declared: Option<CType>,
+    signed: i32,
+}
+
+struct Inference<'a> {
+    body: &'a Body,
+    cx: &'a Context<'a>,
+    shared: &'a Shared,
+    vars: Vec<Evidence>,
+    objects: Vec<Evidence>,
+    object_sizes: Vec<Vec<(u8, bool)>>,
+}
+
+pub fn element(size: u8, float: bool) -> CType {
+    if float { CType::Float(size) } else { CType::Int(size, true) }
+}
+
+fn is_plain(t: &CType) -> bool {
+    matches!(t, CType::Int(..) | CType::Char | CType::Float(_) | CType::Void)
+}
+
+impl Inference<'_> {
+    fn object_at(&self, k: i64) -> Option<usize> {
+        self.body.objects.iter().position(|o| k >= o.start && k < o.end)
+    }
+
+    /// Type of an expression, when something more than its size is known.
+    fn type_of(&self, e: &Expr) -> Option<CType> {
+        match e {
+            Expr::Var(v) => {
+                let var = &self.vars[*v];
+                var.declared.clone().or_else(|| var.pointer.clone().map(CType::pointer))
+            }
+            Expr::Addr(a) => {
+                let program = self.cx.program;
+                if program.functions.contains_key(a) {
+                    return Some(CType::Function);
+                }
+                super::emit::string_at(&program.image, *a).map(|_| CType::Char.pointer())
+            }
+            Expr::Stack(k) => {
+                let i = self.object_at(*k)?;
+                self.objects[i].pointer.clone().map(CType::pointer)
+            }
+            Expr::Call(c) => match &c.callee {
+                Callee::Address(a) => self.shared.results.get(a).cloned(),
+                Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
+                Callee::Pointer(_) => None,
+            },
+            Expr::Load { addr, size: 8, float: false } => {
+                let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
+                let parts = split(addr, &known);
+                let base = parts.base?;
+                if let Expr::Addr(a) = base {
+                    let name = self.cx.program.objects.get(a).map(|o| o.0.as_str()).unwrap_or_default();
+                    if self.cx.program.pack.library_object(name).is_some() {
+                        return Some(CType::Named("FILE".to_string()).pointer());
+                    }
+                }
+                match self.type_of(base)? {
+                    CType::Pointer(inner) if inner.is_pointer() => Some(*inner),
+                    _ => None,
+                }
+            }
+            Expr::Bin(Bin::Add | Bin::Sub, 8, a, b) => {
+                let a = self.type_of(a).filter(|t| t.is_pointer());
+                a.or_else(|| self.type_of(b).filter(|t| t.is_pointer()))
+            }
+            Expr::Select(_, a, b, _) => self.type_of(a).or_else(|| self.type_of(b)),
+            _ => None,
+        }
+    }
+
+    fn set_declared(&mut self, e: &Expr, t: &CType) {
+        match e {
+            Expr::Var(v) if self.body.func.vars[*v].size == t.size() && self.body.func.vars[*v].float == t.is_float() => {
+                let var = &mut self.vars[*v];
+                match t {
+                    CType::Pointer(inner) if **inner != CType::Void => {
+                        // `char` says more than an integer guess of the same size.
+                        let better = var.pointer.as_ref().is_none_or(|p| is_plain(p) && (!is_plain(inner) || **inner == CType::Char && p.size() == 1));
+                        if better && var.declared.is_none() {
+                            var.pointer = Some((**inner).clone());
+                        }
+                        if !is_plain(inner) && var.declared.is_none() {
+                            var.declared = Some(t.clone());
+                        }
+                    }
+                    CType::Pointer(_) => {}
+                    CType::Function => var.declared = Some(t.clone()),
+                    CType::Int(_, signed) => var.signed += if *signed { 1 } else { -1 },
+                    CType::Char => var.signed += 1,
+                    _ => {}
+                }
+            }
+            Expr::Stack(k) => {
+                if let (Some(i), CType::Pointer(inner)) = (self.object_at(*k), t) {
+                    if **inner != CType::Void {
+                        self.objects[i].pointer.get_or_insert_with(|| (**inner).clone());
+                        if **inner == CType::Char {
+                            self.objects[i].pointer = Some(CType::Char);
+                        }
+                    }
+                }
+            }
+            Expr::Bin(Bin::Add, 8, a, b) if t.is_pointer() => {
+                // Only the base can be the pointer.
+                if self.type_of(a).is_some_and(|t| t.is_pointer()) || !matches!(**a, Expr::Cast(..)) && b.as_const().is_some() {
+                    self.set_declared(a, t);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn access(&mut self, addr: &Expr, size: u8, float: bool, value: Option<CType>) {
+        let known = |_: &Expr| false;
+        if let Some(Expr::Stack(k)) = split(addr, &known).base {
+            if let Some(i) = self.object_at(*k) {
+                if !self.object_sizes[i].contains(&(size, float)) {
+                    self.object_sizes[i].push((size, float));
+                }
+                if let Some(t) = value.filter(|t| t.is_pointer()) {
+                    self.objects[i].pointer = Some(t);
+                }
+            }
+            return;
+        }
+        let Some(v) = base_variable(addr, &self.vars) else { return };
+        if self.body.func.vars[v].size != 8 || self.vars[v].declared.as_ref().is_some_and(|t| !t.is_pointer()) {
+            return;
+        }
+        let new = value.filter(|t| t.is_pointer() && size == 8).unwrap_or_else(|| element(size, float));
+        let var = &mut self.vars[v];
+        match &var.pointer {
+            None => var.pointer = Some(new),
+            Some(old) if old.size() != size || old.is_float() != float => {
+                var.mixed = true;
+            }
+            Some(old) if is_plain(old) && !is_plain(&new) => var.pointer = Some(new),
+            _ => {}
+        }
+    }
+
+    fn sign(&mut self, e: &Expr, signed: bool, weight: i32) {
+        match e {
+            Expr::Var(v) => self.vars[*v].signed += if signed { weight } else { -weight },
+            Expr::Load { addr, size, float: false } if *size < 8 => {
+                // Bytes read through a pointer: text or raw data.
+                if let Some(v) = base_variable(addr, &self.vars) {
+                    if let Some(t) = &mut self.vars[v].pointer {
+                        if let CType::Int(s, old) = t {
+                            if *s == *size && !signed {
+                                *old = false;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk(&mut self, e: &Expr) {
+        match e {
+            Expr::Load { addr, size, float } => self.access(addr, *size, *float, None),
+            Expr::Bin(op, _, a, b) => {
+                let signed = match op {
+                    Bin::SLt | Bin::SLe | Bin::SDiv | Bin::SRem => Some(true),
+                    Bin::ULt | Bin::ULe | Bin::UDiv | Bin::URem => Some(false),
+                    _ => None,
+                };
+                if let Some(s) = signed {
+                    self.sign(a, s, 4);
+                    self.sign(b, s, 4);
+                }
+                match op {
+                    Bin::Sar => self.sign(a, true, 4),
+                    Bin::Shr => self.sign(a, false, 4),
+                    Bin::Eq | Bin::Ne => {
+                        let (x, y) = (self.type_of(a), self.type_of(b));
+                        if let Some(t) = x.filter(|t| t.is_pointer()) {
+                            self.set_declared(b, &t);
+                        } else if let Some(t) = y.filter(|t| t.is_pointer()) {
+                            self.set_declared(a, &t);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Expr::Cast(Cast::Sext | Cast::SIntToFloat, from, _, x) => {
+                self.sign(x, true, if *from < 4 { 8 } else { 2 });
+            }
+            Expr::Cast(Cast::Zext, from, _, x) => self.sign(x, false, if *from < 4 { 8 } else { 1 }),
+            Expr::Call(c) => {
+                for (i, a) in c.args.iter().enumerate() {
+                    let known = match (&c.callee, c.types.get(i)) {
+                        (_, Some(t)) => Some(t.clone()),
+                        (Callee::Address(f), _) => self.shared.params.get(&(*f, i)).cloned(),
+                        _ => None,
+                    };
+                    if let Some(t) = known {
+                        self.set_declared(a, &t);
+                    }
+                }
+                if let Callee::Pointer(p) = &c.callee {
+                    self.set_declared(p, &CType::Function);
+                }
+            }
+            _ => {}
+        }
+        e.children().into_iter().for_each(|c| self.walk(c));
+    }
+
+    fn round(&mut self) {
+        let body = self.body;
+        for b in &body.func.blocks {
+            for s in &b.stmts {
+                s.exprs().into_iter().for_each(|e| self.walk(e));
+                match s {
+                    Stmt::Assign(v, e) => {
+                        if let Some(t) = self.type_of(e) {
+                            self.set_declared(&Expr::Var(*v), &t);
+                        }
+                        if let Some(t) = self.type_of(&Expr::Var(*v)) {
+                            self.set_declared(e, &t);
+                        }
+                        // A pointer read from memory makes that memory hold pointers.
+                        if let (Expr::Load { addr, size: 8, .. }, Some(t)) = (e, self.type_of(&Expr::Var(*v))) {
+                            self.access(addr, 8, false, Some(t));
+                        }
+                    }
+                    Stmt::Store { addr, size, float, value } => {
+                        let t = self.type_of(value);
+                        self.access(addr, *size, *float || self.body.func_is_float(value), t);
+                    }
+                    _ => {}
+                }
+            }
+            b.term.exprs().into_iter().for_each(|e| self.walk(e));
+        }
+    }
+}
+
+impl Body {
+    /// True for expressions that produce a floating point value.
+    pub fn func_is_float(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Float(..) => true,
+            Expr::Var(v) => self.func.vars[*v].float,
+            Expr::Load { float, .. } => *float,
+            Expr::Un(op, ..) => matches!(op, Un::FNeg | Un::FAbs | Un::FSqrt),
+            Expr::Bin(op, ..) => op.is_float() && !op.is_compare(),
+            Expr::Cast(kind, _, _, _) => {
+                matches!(kind, Cast::BitsToFloat | Cast::FloatToFloat | Cast::SIntToFloat | Cast::UIntToFloat)
+            }
+            Expr::Select(_, a, _, _) => self.func_is_float(a),
+            Expr::Call(c) => c.float,
+            _ => false,
+        }
+    }
+}
+
+pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
+    let count = body.func.vars.len();
+    let mut state = Inference {
+        body,
+        cx,
+        shared,
+        vars: vec![Evidence::default(); count],
+        objects: vec![Evidence::default(); body.objects.len()],
+        object_sizes: vec![Vec::new(); body.objects.len()],
+    };
+    let role = cx.program.pack.role(&cx.program.functions[&body.addr].name, &cx.program.image);
+    for (i, v) in body.param_vars.iter().enumerate() {
+        let Some(v) = *v else { continue };
+        if let Some(t) = role.as_ref().and_then(|p| p.params.get(i)) {
+            state.set_declared(&Expr::Var(v), t);
+            if t.is_pointer() {
+                state.vars[v].declared = Some(t.clone());
+            }
+        }
+    }
+    for _ in 0..4 {
+        let before = state.vars.clone();
+        state.round();
+        let same = |(a, b): (&Evidence, &Evidence)| a.pointer == b.pointer && a.declared == b.declared;
+        if before.iter().zip(&state.vars).all(same) {
+            break;
+        }
+    }
+    for (i, v) in body.param_vars.iter().enumerate() {
+        let Some(v) = *v else { continue };
+        if state.vars[v].pointer.is_none() && state.vars[v].declared.is_none() {
+            if let Some(t) = shared.hints.get(&(body.addr, i)) {
+                state.set_declared(&Expr::Var(v), &t.clone());
+            }
+        }
+    }
+    let vars = (0..count)
+        .map(|v| {
+            let (var, e) = (&body.func.vars[v], &state.vars[v]);
+            if var.float {
+                return CType::Float(var.size);
+            }
+            if let Some(t) = &e.declared {
+                return t.clone();
+            }
+            if let (Some(t), 8) = (&e.pointer, var.size) {
+                return if e.mixed { CType::Int(1, false) } else { t.clone() }.pointer();
+            }
+            match var.size {
+                1 if e.signed > 0 => CType::Char,
+                1 => CType::Int(1, false),
+                s => CType::Int(s, e.signed >= 0),
+            }
+        })
+        .collect();
+    let objects = (0..body.objects.len())
+        .map(|i| {
+            let length = body.objects[i].end - body.objects[i].start;
+            let t = match (&state.object_sizes[i][..], &state.objects[i].pointer) {
+                (_, Some(CType::Char)) => CType::Char,
+                ([], Some(t)) => t.clone(),
+                ([(size, float)], t) => match t {
+                    Some(t) if t.size() == *size && t.is_float() == *float => t.clone(),
+                    _ if *size == 1 => CType::Char,
+                    _ => element(*size, *float),
+                },
+                ([], None) => CType::Int(1, false),
+                (_, Some(t)) if state.object_sizes[i].contains(&(t.size(), t.is_float())) => t.clone(),
+                _ => CType::Int(1, false),
+            };
+            if t.size() == 0 || length % i64::from(t.size()) != 0 { CType::Int(1, false) } else { t }
+        })
+        .collect();
+    let mut typed = Typed { vars, objects, result: CType::Void };
+    typed.result = result_type(&state, body, role.map(|p| p.result));
+    typed
+}
+
+fn result_type(state: &Inference, body: &Body, role: Option<CType>) -> CType {
+    match body.returns {
+        Returns::Nothing | Returns::Unknown => CType::Void,
+        Returns::Float(s) => CType::Float(s),
+        Returns::Int(size) => {
+            if let Some(t) = role.filter(|t| t.size() == size) {
+                return t;
+            }
+            let values = body.func.blocks.iter().filter_map(|b| match &b.term {
+                Term::Return(v) => v.first(),
+                _ => None,
+            });
+            let pointer = values.filter_map(|e| state.type_of(e)).find(|t| t.is_pointer() && size == 8);
+            let mixed = |t: &CType| matches!(t, CType::Function);
+            pointer.filter(|t| !mixed(t)).unwrap_or(CType::Int(size, true))
+        }
+    }
+}
+
+/// Runs the inference over the whole program until callers and callees agree.
+pub fn infer_all(bodies: &[Body], cx: &Context) -> (Vec<Typed>, Shared) {
+    let mut shared = Shared::default();
+    let mut typed: Vec<Typed> = Vec::new();
+    for _ in 0..3 {
+        typed.clear();
+        for body in bodies {
+            let t = infer(body, cx, &shared);
+            for (i, p) in body.params.iter().enumerate() {
+                let role = cx.program.pack.role(&cx.program.functions[&body.addr].name, &cx.program.image);
+                let role = role.and_then(|r| r.params.get(i).cloned());
+                let kind = match body.param_vars.get(i).copied().flatten() {
+                    Some(v) => t.vars[v].clone(),
+                    None if p.float => CType::Float(p.size),
+                    None => role.filter(|r| r.size() == p.size).unwrap_or(CType::Int(p.size, true)),
+                };
+                shared.params.insert((body.addr, i), kind);
+            }
+            shared.results.insert(body.addr, t.result.clone());
+            typed.push(t);
+        }
+        collect_hints(bodies, &typed, cx, &mut shared);
+    }
+    collect_globals(bodies, &typed, cx, &mut shared);
+    (typed, shared)
+}
+
+fn simple_type(e: &Expr, typed: &Typed, body: &Body, cx: &Context) -> Option<CType> {
+    match e {
+        Expr::Var(v) => Some(typed.vars[*v].clone()),
+        Expr::Stack(k) => {
+            let i = body.objects.iter().position(|o| *k >= o.start && *k < o.end)?;
+            Some(typed.objects[i].clone().pointer())
+        }
+        Expr::Addr(a) => super::emit::string_at(&cx.program.image, *a).map(|_| CType::Char.pointer()),
+        _ => None,
+    }
+}
+
+fn collect_hints(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Shared) {
+    for (body, t) in bodies.iter().zip(typed) {
+        body.func.for_each_expr(&mut |e| {
+            e.visit(&mut |e| {
+                if let Expr::Call(c) = e {
+                    if let Callee::Address(f) = c.callee {
+                        for (i, a) in c.args.iter().enumerate() {
+                            if let Some(kind) = simple_type(a, t, body, cx).filter(|t| t.is_pointer()) {
+                                shared.hints.entry((f, i)).or_insert(kind);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+    }
+}
+
+fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Shared) {
+    let mut globals: BTreeMap<u64, Usage> = BTreeMap::new();
+    let mut note = |base: u64, offset: i64, indexed: bool, access: Option<(u8, bool)>, t: Option<CType>| {
+        // Accesses at a fixed distance inside a named object belong to it.
+        let at = base.wrapping_add(offset as u64);
+        let start = cx.program.object_containing(at).unwrap_or(if indexed { base } else { at });
+        let usage = globals.entry(start).or_default();
+        if let Some(a) = access {
+            if !usage.sizes.contains(&a) {
+                usage.sizes.push(a);
+            }
+        }
+        usage.indexed |= indexed;
+        if let Some(t) = t {
+            usage.element.get_or_insert(t);
+        }
+    };
+    for (body, t) in bodies.iter().zip(typed) {
+        let pointer = |e: &Expr| matches!(e, Expr::Var(v) if t.vars[*v].is_pointer());
+        let mut look = |e: &Expr, value: Option<CType>| {
+            fn walk(
+                e: &Expr,
+                pointer: &dyn Fn(&Expr) -> bool,
+                note: &mut dyn FnMut(u64, i64, bool, Option<(u8, bool)>, Option<CType>),
+                t: Option<CType>,
+            ) {
+                match e {
+                    Expr::Load { addr, size, float } => {
+                        let parts = split(addr, pointer);
+                        if let Some(Expr::Addr(a)) = parts.base {
+                            note(*a, parts.offset, !parts.terms.is_empty(), Some((*size, *float)), t);
+                            parts.terms.iter().for_each(|x| walk(x.0, pointer, note, None));
+                            return;
+                        }
+                        walk(addr, pointer, note, None);
+                    }
+                    Expr::Addr(a) => note(*a, 0, true, None, None),
+                    Expr::Call(c) => {
+                        for (i, a) in c.args.iter().enumerate() {
+                            if let (Expr::Addr(x), Some(CType::Pointer(p))) = (a, c.types.get(i)) {
+                                let known = (**p != CType::Void).then(|| (**p).clone());
+                                note(*x, 0, true, None, known);
+                            } else {
+                                walk(a, pointer, note, c.types.get(i).cloned());
+                            }
+                        }
+                        if let Callee::Pointer(p) = &c.callee {
+                            walk(p, pointer, note, None);
+                        }
+                    }
+                    _ => e.children().into_iter().for_each(|c| walk(c, pointer, note, None)),
+                }
+            }
+            walk(e, &pointer, &mut note, value.filter(|t| t.is_pointer()));
+        };
+        for b in &body.func.blocks {
+            for s in &b.stmts {
+                match s {
+                    Stmt::Store { addr, size, float, value } => {
+                        let float = *float || body.func_is_float(value);
+                        let access = Expr::Load { addr: Box::new(addr.clone()), size: *size, float };
+                        look(&access, simple_type(value, t, body, cx));
+                        look(value, None);
+                    }
+                    Stmt::Assign(v, e) => look(e, Some(t.vars[*v].clone())),
+                    _ => s.exprs().into_iter().for_each(|e| look(e, None)),
+                }
+            }
+            b.term.exprs().into_iter().for_each(|e| look(e, None));
+        }
+    }
+    shared.globals = globals;
+}

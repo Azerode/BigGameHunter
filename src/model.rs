@@ -1,0 +1,357 @@
+//! The program model: functions, control flow and names, independent of the
+//! source language.
+
+use crate::decompile::switch;
+use crate::image::{Image, SymbolKind};
+use crate::packs::{self, Detection, LanguagePack};
+use crate::x64::{decode, Insn, Operand};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// Limits that keep damaged or hostile files from exhausting memory.
+const MAX_FUNCTION_INSTRUCTIONS: usize = 100_000;
+const MAX_INSTRUCTIONS: usize = 4_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Found {
+    Entry,
+    Symbol,
+    Export,
+    Startup,
+    Unwind,
+    Called,
+    Referenced,
+}
+
+impl Found {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Found::Entry => "entry point",
+            Found::Symbol => "symbol",
+            Found::Export => "export",
+            Found::Startup => "start-up code",
+            Found::Unwind => "unwind table",
+            Found::Called => "call",
+            Found::Referenced => "reference",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SwitchTable {
+    pub targets: Vec<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub addr: u64,
+    pub name: String,
+    pub found: Found,
+    /// Instructions by address, limited to what control flow reaches.
+    pub code: BTreeMap<u64, Insn>,
+    /// Addresses where a block starts.
+    pub leaders: BTreeSet<u64>,
+    /// Switch tables, by address of the indirect jump.
+    pub switches: BTreeMap<u64, SwitchTable>,
+    /// Import this function only forwards to.
+    pub forwards: Option<String>,
+    pub returns: bool,
+    /// Bytes that could not be decoded were reached.
+    pub damaged: bool,
+}
+
+impl Function {
+    pub fn instructions(&self) -> impl Iterator<Item = &Insn> {
+        self.code.values()
+    }
+
+    pub fn calls(&self) -> BTreeSet<u64> {
+        self.instructions().filter(|i| i.name == "call").filter_map(Insn::target).collect()
+    }
+}
+
+pub struct Program {
+    pub image: Image,
+    pub pack: &'static dyn LanguagePack,
+    pub detection: Detection,
+    pub functions: BTreeMap<u64, Function>,
+    /// Names of global variables, with their size when known.
+    pub objects: BTreeMap<u64, (String, u64)>,
+    symbol_names: HashMap<u64, String>,
+    unwind_ends: HashMap<u64, u64>,
+}
+
+impl Program {
+    pub fn analyse(image: Image) -> Program {
+        let (pack, detection) = packs::select(&image);
+        let symbol_names = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
+        let unwind_ends = image.unwind.iter().copied().collect();
+        let mut program = Program {
+            image,
+            pack,
+            detection,
+            functions: BTreeMap::new(),
+            objects: BTreeMap::new(),
+            symbol_names,
+            unwind_ends,
+        };
+        program.discover();
+        program
+    }
+
+    /// Name of the import reached by a stub that only jumps to it.
+    fn forwarded_import(&self, addr: u64) -> Option<String> {
+        let mut at = addr;
+        for _ in 0..2 {
+            let insn = decode(self.image.bytes_at(at), at)?;
+            match (insn.name, insn.operands.first()) {
+                ("endbr64", _) => at = insn.end(),
+                ("jmp", Some(Operand::Mem(m))) if m.rip => {
+                    return self.image.imports.get(&(m.disp as u64)).map(|i| i.name.clone());
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn discover(&mut self) {
+        let mut names: BTreeMap<u64, String> = BTreeMap::new();
+        let mut starts: BTreeMap<u64, Found> = BTreeMap::new();
+        let mut add = |addr: u64, how: Found| {
+            let entry = starts.entry(addr).or_insert(how);
+            *entry = (*entry).min(how);
+        };
+        for (list, how) in [(&self.image.symbols, Found::Symbol), (&self.image.exports, Found::Export)] {
+            for s in list.iter() {
+                match s.kind {
+                    SymbolKind::Function if self.image.is_code(s.addr) => {
+                        add(s.addr, how);
+                        names.entry(s.addr).or_insert_with(|| s.name.clone());
+                    }
+                    SymbolKind::Object => {
+                        self.objects.entry(s.addr).or_insert_with(|| (identifier(&s.name), s.size));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(entry) = self.image.entry {
+            add(entry, Found::Entry);
+        }
+        for &(start, _) in &self.image.unwind {
+            // Linker stubs have unwind entries that cover many stubs at once.
+            if self.image.section_at(start).is_some_and(|s| s.exec && !s.name.starts_with(".plt")) {
+                add(start, Found::Unwind);
+            }
+        }
+
+        // Functions that never return change the control flow of their callers,
+        // so exploration repeats until that set is stable.
+        let mut no_return: HashSet<u64> = HashSet::new();
+        for round in 0..4 {
+            self.explore_all(&mut starts, &no_return);
+            if round == 0 {
+                for (addr, name) in self.pack.find_functions(self) {
+                    names.entry(addr).or_insert(name);
+                    let how = starts.entry(addr).or_insert(Found::Startup);
+                    *how = (*how).min(Found::Startup);
+                }
+            }
+            let found: HashSet<u64> = self.functions.values().filter(|f| !f.returns).map(|f| f.addr).collect();
+            if found == no_return && round > 0 {
+                break;
+            }
+            no_return = found;
+        }
+        self.assign_names(&names);
+    }
+
+    fn explore_all(&mut self, starts: &mut BTreeMap<u64, Found>, no_return: &HashSet<u64>) {
+        self.functions.clear();
+        let mut total = 0;
+        let mut queue: Vec<u64> = starts.keys().rev().copied().collect();
+        while let Some(addr) = queue.pop() {
+            if self.functions.contains_key(&addr) || total > MAX_INSTRUCTIONS {
+                continue;
+            }
+            let how = starts[&addr];
+            let function = self.explore(addr, how, starts, no_return);
+            total += function.code.len();
+            let mut references = Vec::new();
+            for insn in function.instructions() {
+                if let (true, Some(t)) = (matches!(insn.name, "call" | "jmp"), insn.target()) {
+                    if !function.code.contains_key(&t) {
+                        references.push((t, Found::Called));
+                    }
+                }
+                // The address of a function used as a value, such as a callback.
+                let address = match (insn.name, insn.operands.get(1)) {
+                    ("lea", Some(Operand::Mem(m))) if m.rip => m.disp as u64,
+                    ("mov", Some(Operand::Imm(v))) if *v > 0xffff => *v as u64,
+                    _ => continue,
+                };
+                if function.code.contains_key(&address) || !self.image.is_code(address) {
+                    continue;
+                }
+                let bytes = self.image.bytes_at(address);
+                let prologue = [&[0x55][..], &[0xf3, 0x0f, 0x1e, 0xfa], &[0x48, 0x83, 0xec], &[0x53]];
+                if prologue.iter().any(|p| bytes.starts_with(p)) {
+                    references.push((address, Found::Referenced));
+                }
+            }
+            for (t, how) in references {
+                if self.image.is_code(t) && !starts.contains_key(&t) {
+                    starts.insert(t, how);
+                    queue.push(t);
+                }
+            }
+            self.functions.insert(addr, function);
+        }
+    }
+
+    fn explore(
+        &self,
+        addr: u64,
+        found: Found,
+        starts: &BTreeMap<u64, Found>,
+        no_return: &HashSet<u64>,
+    ) -> Function {
+        let mut f = Function {
+            addr,
+            name: String::new(),
+            found,
+            code: BTreeMap::new(),
+            leaders: BTreeSet::from([addr]),
+            switches: BTreeMap::new(),
+            forwards: self.forwarded_import(addr),
+            returns: false,
+            damaged: false,
+        };
+        let limit = self.unwind_ends.get(&addr).copied();
+        // A jump that leaves the function is a call in tail position.
+        let leaves = |t: u64| {
+            (t != addr && starts.contains_key(&t)) || limit.is_some_and(|end| t < addr || t >= end)
+        };
+        let mut queue = vec![addr];
+        while let Some(start) = queue.pop() {
+            let mut at = start;
+            while !f.code.contains_key(&at) {
+                if f.code.len() >= MAX_FUNCTION_INSTRUCTIONS || (at != addr && starts.contains_key(&at)) {
+                    f.damaged = true;
+                    break;
+                }
+                let Some(insn) = self.image.is_code(at).then(|| decode(self.image.bytes_at(at), at)).flatten()
+                else {
+                    f.damaged = true;
+                    break;
+                };
+                let next = insn.end();
+                let mut follow = !insn.stops();
+                match insn.name {
+                    "ret" => f.returns = true,
+                    "jmp" => match insn.target() {
+                        Some(t) if leaves(t) => f.returns |= !no_return.contains(&t),
+                        Some(t) => {
+                            f.leaders.insert(t);
+                            queue.push(t);
+                        }
+                        None => {
+                            f.code.insert(at, insn.clone());
+                            match switch::find_table(&self.image, &f.code, at) {
+                                Some(table) => {
+                                    for &t in &table.targets {
+                                        f.leaders.insert(t);
+                                        queue.push(t);
+                                    }
+                                    f.switches.insert(at, table);
+                                }
+                                None => f.returns = true,
+                            }
+                            break;
+                        }
+                    },
+                    "call" => {
+                        if let Some(t) = insn.target() {
+                            let name = self.forwarded_import(t).or_else(|| self.symbol_names.get(&t).cloned());
+                            let stops = name.is_some_and(|n| self.pack.never_returns(&n));
+                            follow = !stops && !no_return.contains(&t);
+                        } else if let Some(Operand::Mem(m)) = insn.operands.first() {
+                            let import = self.image.imports.get(&(m.disp as u64)).filter(|_| m.rip);
+                            follow = !import.is_some_and(|i| self.pack.never_returns(&i.name));
+                        }
+                    }
+                    _ => {
+                        if let Some(t) = insn.target() {
+                            if leaves(t) {
+                                f.damaged = true;
+                            } else {
+                                f.leaders.insert(t);
+                                queue.push(t);
+                            }
+                            f.leaders.insert(next);
+                        }
+                    }
+                }
+                f.code.insert(at, insn);
+                if !follow {
+                    break;
+                }
+                at = next;
+            }
+        }
+        f
+    }
+
+    fn assign_names(&mut self, names: &BTreeMap<u64, String>) {
+        let mut used: HashSet<String> = HashSet::new();
+        for (addr, f) in &mut self.functions {
+            let mut name = match names.get(addr) {
+                Some(n) => identifier(n),
+                None => match &f.forwards {
+                    Some(import) => identifier(import),
+                    None => format!("sub_{addr:x}"),
+                },
+            };
+            if f.forwards.is_none() && !used.insert(name.clone()) {
+                name = format!("{name}_{addr:x}");
+                used.insert(name.clone());
+            }
+            f.name = name;
+        }
+    }
+
+    /// Functions worth showing: not import stubs, not runtime support code.
+    pub fn own_functions(&self) -> impl Iterator<Item = &Function> {
+        self.functions.values().filter(|f| f.forwards.is_none() && !self.pack.is_runtime(&f.name))
+    }
+
+    /// Start of the named variable that contains an address.
+    pub fn object_containing(&self, addr: u64) -> Option<u64> {
+        let (&start, (_, size)) = self.objects.range(..=addr).next_back()?;
+        (addr == start || addr - start < *size).then_some(start)
+    }
+
+    pub fn find(&self, name: &str) -> Option<&Function> {
+        let address = name.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok());
+        match address {
+            Some(a) => self.functions.get(&a),
+            None => self.functions.values().find(|f| f.name == name),
+        }
+    }
+}
+
+const KEYWORDS: &[&str] = &[
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
+    "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
+    "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while",
+];
+
+/// Turns a symbol into a valid C identifier.
+pub fn identifier(name: &str) -> String {
+    let mut out: String =
+        name.chars().take(200).map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) || KEYWORDS.contains(&out.as_str()) {
+        out.insert(0, '_');
+    }
+    out
+}

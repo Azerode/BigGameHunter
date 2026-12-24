@@ -1,0 +1,222 @@
+use super::*;
+
+struct Pe<'a> {
+    r: Reader<'a>,
+    base: u64,
+    wide: bool,
+    /// (address relative to base, memory size, file offset, file size)
+    map: Vec<(u64, u64, u64, u64)>,
+}
+
+impl Pe<'_> {
+    fn offset(&self, rva: u64) -> Result<u64, LoadError> {
+        for &(addr, _, offset, size) in &self.map {
+            if rva >= addr && rva - addr < size {
+                return Ok(offset + (rva - addr));
+            }
+        }
+        err(format!("address 0x{rva:x} is not stored in the file"))
+    }
+}
+
+pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
+    let r = Reader(bytes);
+    let pe_at = u64::from(r.u32(0x3c)?);
+    if r.bytes(pe_at, 4)? != b"PE\0\0" {
+        return err("this is a DOS program, not a Windows PE file");
+    }
+    let coff = pe_at + 4;
+    let arch = match r.u16(coff)? {
+        0x14c => Arch::X86,
+        0x8664 => Arch::X64,
+        0xaa64 => Arch::Arm64,
+        other => Arch::Other(other),
+    };
+    let section_count = u64::from(r.u16(coff + 2)?);
+    let symbol_table = u64::from(r.u32(coff + 8)?);
+    let symbol_count = u64::from(r.u32(coff + 12)?);
+    let optional_size = u64::from(r.u16(coff + 16)?);
+    let characteristics = r.u16(coff + 18)?;
+    let optional = coff + 20;
+    let wide = match r.u16(optional)? {
+        0x10b => false,
+        0x20b => true,
+        _ => return err("unknown PE header type"),
+    };
+    let entry = u64::from(r.u32(optional + 16)?);
+    let base = if wide { r.u64(optional + 24)? } else { u64::from(r.u32(optional + 28)?) };
+    let directories = optional + if wide { 112 } else { 96 };
+    let directory_count = u64::from(r.u32(directories - 4)?);
+    let directory = |i: u64| -> (u64, u64) {
+        if i >= directory_count {
+            return (0, 0);
+        }
+        let at = directories + i * 8;
+        (r.u32(at).unwrap_or(0).into(), r.u32(at + 4).unwrap_or(0).into())
+    };
+
+    let mut pe = Pe { r, base, wide, map: Vec::new() };
+    let mut sections = Vec::new();
+    let string_table = symbol_table + symbol_count * 18;
+    for i in 0..section_count {
+        let at = optional + optional_size + i * 40;
+        let raw_name = r.bytes(at, 8)?;
+        let len = raw_name.iter().position(|&b| b == 0).unwrap_or(8);
+        let mut name = String::from_utf8_lossy(&raw_name[..len]).into_owned();
+        // Long names are stored as `/offset` into the symbol string table.
+        if let Some(offset) = name.strip_prefix('/').and_then(|n| n.parse::<u64>().ok()) {
+            name = r.name(string_table + offset);
+        }
+        let mem_size = u64::from(r.u32(at + 8)?);
+        let addr = u64::from(r.u32(at + 12)?);
+        let file_size = u64::from(r.u32(at + 16)?);
+        let offset = u64::from(r.u32(at + 20)?);
+        let flags = r.u32(at + 36)?;
+        let stored = if mem_size == 0 { file_size } else { file_size.min(mem_size) };
+        pe.map.push((addr, mem_size.max(stored), offset, stored));
+        sections.push(Section {
+            name,
+            addr: base.wrapping_add(addr),
+            size: mem_size.max(stored),
+            data: r.bytes(offset, stored).unwrap_or(&[]).to_vec(),
+            write: flags & 0x8000_0000 != 0,
+            exec: flags & 0x2000_0000 != 0,
+        });
+    }
+
+    let mut image = Image {
+        format: Format::Pe,
+        arch,
+        abi: Abi::Win64,
+        library: characteristics & 0x2000 != 0,
+        entry: (entry != 0).then(|| base.wrapping_add(entry)),
+        base,
+        sections,
+        symbols: Vec::new(),
+        imports: BTreeMap::new(),
+        exports: Vec::new(),
+        libraries: Vec::new(),
+        unwind: Vec::new(),
+        dotnet: directory(14).0 != 0,
+    };
+
+    if symbol_table != 0 {
+        coff_symbols(&pe, &mut image, symbol_table, symbol_count, string_table);
+    }
+    // A damaged table is skipped: the rest of the file is still useful.
+    let _ = load_imports(&pe, &mut image, directory(1).0);
+    let _ = load_exports(&pe, &mut image, directory(0));
+    if arch == Arch::X64 {
+        let _ = load_unwind(&pe, &mut image, directory(3));
+    }
+    Ok(image)
+}
+
+fn coff_symbols(pe: &Pe, image: &mut Image, table: u64, count: u64, strings: u64) {
+    let r = pe.r;
+    let mut i = 0;
+    while i < count {
+        let at = table + i * 18;
+        let Ok(raw) = r.bytes(at, 18) else { break };
+        let auxiliary = u64::from(raw[17]);
+        i += 1 + auxiliary;
+        let name = if raw[..4] == [0; 4] {
+            r.name(strings + r.uint(at + 4, 4).unwrap_or(0))
+        } else {
+            let len = raw[..8].iter().position(|&b| b == 0).unwrap_or(8);
+            String::from_utf8_lossy(&raw[..len]).into_owned()
+        };
+        let value = u64::from(u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]));
+        let section = i16::from_le_bytes([raw[12], raw[13]]);
+        let class = raw[16];
+        let is_function = raw[15] == 0x02 || (raw[14] == 0x20 && raw[15] == 0);
+        // Only external and static symbols that belong to a section.
+        if section <= 0 || !matches!(class, 2 | 3) || name.is_empty() || name.starts_with('.') {
+            continue;
+        }
+        let Some(home) = image.sections.get(section as usize - 1) else { continue };
+        let kind = match (is_function, home.exec) {
+            (true, _) => SymbolKind::Function,
+            (false, false) => SymbolKind::Object,
+            // Labels inside code are not functions.
+            (false, true) => continue,
+        };
+        let addr = home.addr.wrapping_add(value);
+        image.symbols.push(Symbol { name, addr, size: 0, kind });
+    }
+}
+
+fn load_imports(pe: &Pe, image: &mut Image, table: u64) -> Result<(), LoadError> {
+    if table == 0 {
+        return Ok(());
+    }
+    let r = pe.r;
+    let step = if pe.wide { 8 } else { 4 };
+    for i in 0.. {
+        let at = pe.offset(table + i * 20)?;
+        let lookup = u64::from(r.u32(at)?);
+        let name = u64::from(r.u32(at + 12)?);
+        let slots = u64::from(r.u32(at + 16)?);
+        if name == 0 || slots == 0 {
+            break;
+        }
+        let library = r.name(pe.offset(name)?);
+        let lookup = if lookup == 0 { slots } else { lookup };
+        for n in 0.. {
+            let value = r.uint(pe.offset(lookup + n * step)?, step)?;
+            if value == 0 {
+                break;
+            }
+            let by_ordinal = value >> (step * 8 - 1) == 1;
+            let name = if by_ordinal {
+                format!("{}_ordinal_{}", library.split('.').next().unwrap_or("lib"), value & 0xffff)
+            } else {
+                r.name(pe.offset(value & 0x7fff_ffff)? + 2)
+            };
+            let slot = pe.base.wrapping_add(slots + n * step);
+            image.imports.insert(slot, Import { name, library: library.clone() });
+        }
+        image.libraries.push(library);
+    }
+    Ok(())
+}
+
+fn load_exports(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> Result<(), LoadError> {
+    if table == 0 {
+        return Ok(());
+    }
+    let r = pe.r;
+    let at = pe.offset(table)?;
+    let count = u64::from(r.u32(at + 24)?);
+    let functions = u64::from(r.u32(at + 28)?);
+    let names = u64::from(r.u32(at + 32)?);
+    let ordinals = u64::from(r.u32(at + 36)?);
+    for i in 0..count {
+        let name = r.name(pe.offset(u64::from(r.u32(pe.offset(names + i * 4)?)?))?);
+        let ordinal = u64::from(r.u16(pe.offset(ordinals + i * 2)?)?);
+        let rva = u64::from(r.u32(pe.offset(functions + ordinal * 4)?)?);
+        // An address inside the export table is a forwarder to another library.
+        if rva >= table && rva < table + size {
+            continue;
+        }
+        let addr = pe.base.wrapping_add(rva);
+        let kind = if image.is_code(addr) { SymbolKind::Function } else { SymbolKind::Object };
+        image.exports.push(Symbol { name, addr, size: 0, kind });
+    }
+    Ok(())
+}
+
+fn load_unwind(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> Result<(), LoadError> {
+    for i in 0..size / 12 {
+        let at = pe.offset(table + i * 12)?;
+        let start = u64::from(pe.r.u32(at)?);
+        let end = u64::from(pe.r.u32(at + 4)?);
+        let info = pe.offset(u64::from(pe.r.u32(at + 8)?))?;
+        // Chained entries describe a part of another function.
+        let chained = pe.r.uint(info, 1)? >> 3 & 4 != 0;
+        if start < end && !chained {
+            image.unwind.push((pe.base.wrapping_add(start), pe.base.wrapping_add(end)));
+        }
+    }
+    Ok(())
+}

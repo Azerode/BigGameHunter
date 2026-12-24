@@ -1,0 +1,24 @@
+// Development aid: linear disassembly of every code section, for comparison with objdump.
+use std::io::Write;
+fn main() {
+    let bytes = std::fs::read(std::env::args().nth(1).expect("usage: sweep FILE")).expect("readable file");
+    let image = bgh::image::Image::load(&bytes).expect("supported file");
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for s in image.sections.iter().filter(|s| s.exec) {
+        let mut at = 0;
+        while at < s.data.len() {
+            let addr = s.addr + at as u64;
+            let len = match bgh::x64::decode(&s.data[at..], addr) {
+                Some(i) => {
+                    let _ = writeln!(out, "{addr:x}\t{i}");
+                    i.len as usize
+                }
+                None => {
+                    let _ = writeln!(out, "{addr:x}\t(bad)");
+                    1
+                }
+            };
+            at += len;
+        }
+    }
+}

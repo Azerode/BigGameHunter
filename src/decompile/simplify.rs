@@ -1,0 +1,663 @@
+//! Algebraic simplification of expressions. Every rule keeps the exact value.
+
+use super::ir::*;
+
+/// Simplifies one node whose children are already simplified.
+/// `size_of` gives the size of any expression.
+fn step(e: &mut Expr, f: &Func) -> bool {
+    let new = match e {
+        Expr::Bin(op, size, a, b) => binary(*op, *size, a, b, f),
+        Expr::Un(op, size, a) => unary(*op, *size, a),
+        Expr::Cast(kind, from, to, a) => cast(*kind, *from, *to, a, f),
+        Expr::Cond(code, flags) => condition(*code, flags),
+        Expr::Select(c, a, b, size) => select(c, a, b, *size),
+        _ => None,
+    };
+    match new {
+        Some(n) => {
+            *e = n;
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn simplify(e: &mut Expr, f: &Func) -> bool {
+    let mut changed = false;
+    for c in e.children_mut() {
+        changed |= simplify(c, f);
+    }
+    // A rewritten node can expose another rule on itself or its new children.
+    for _ in 0..8 {
+        if !step(e, f) {
+            break;
+        }
+        changed = true;
+        for c in e.children_mut() {
+            simplify(c, f);
+        }
+    }
+    changed
+}
+
+fn select(c: &Expr, a: &Expr, b: &Expr, size: u8) -> Option<Expr> {
+    if a == b {
+        return Some(a.clone());
+    }
+    match c.as_const() {
+        Some(0) => return Some(b.clone()),
+        Some(_) => return Some(a.clone()),
+        None => {}
+    }
+    // `x < 0 ? -x : x` and similar forms stay as they are: they read well.
+    if a.is_const(1) && b.is_const(0) {
+        return Some(Expr::cast(Cast::Zext, 1, size, c.clone()));
+    }
+    None
+}
+
+fn unary(op: Un, size: u8, a: &Expr) -> Option<Expr> {
+    match (op, a) {
+        (Un::LogNot, _) => negate(a),
+        (Un::Neg, Expr::Const(v, _)) => Some(Expr::int(v.wrapping_neg(), size)),
+        (Un::Not, Expr::Const(v, _)) => Some(Expr::int(!v, size)),
+        (Un::Neg, Expr::Un(Un::Neg, _, x)) | (Un::Not, Expr::Un(Un::Not, _, x)) => Some((**x).clone()),
+        (Un::Neg, Expr::Bin(Bin::Sub, _, x, y)) => Some(Expr::bin(Bin::Sub, size, (**y).clone(), (**x).clone())),
+        (Un::FNeg, Expr::Float(v, s)) => Some(Expr::Float(-v, *s)),
+        _ => None,
+    }
+}
+
+/// The opposite of a condition, when it can be written without `!`.
+pub fn negate(e: &Expr) -> Option<Expr> {
+    let flip = |op, size: u8, a: &Expr, b: &Expr| Some(Expr::bin(op, size, a.clone(), b.clone()));
+    match e {
+        Expr::Const(v, _) => Some(Expr::int(u64::from(*v == 0), 1)),
+        Expr::Un(Un::LogNot, _, x) if is_boolean(x) => Some((**x).clone()),
+        Expr::Bin(op, size, a, b) => match op {
+            Bin::Eq => flip(Bin::Ne, *size, a, b),
+            Bin::Ne => flip(Bin::Eq, *size, a, b),
+            Bin::ULt => flip(Bin::ULe, *size, b, a),
+            Bin::ULe => flip(Bin::ULt, *size, b, a),
+            Bin::SLt => flip(Bin::SLe, *size, b, a),
+            Bin::SLe => flip(Bin::SLt, *size, b, a),
+            Bin::FEq => flip(Bin::FNe, *size, a, b),
+            Bin::FNe => flip(Bin::FEq, *size, a, b),
+            Bin::LogAnd | Bin::LogOr => {
+                let other = if *op == Bin::LogAnd { Bin::LogOr } else { Bin::LogAnd };
+                Some(Expr::bin(other, 1, not(a), not(b)))
+            }
+            // Other floating point comparisons differ when a value is not a number.
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn not(e: &Expr) -> Expr {
+    negate(e).unwrap_or_else(|| Expr::un(Un::LogNot, 1, e.clone()))
+}
+
+pub fn is_boolean(e: &Expr) -> bool {
+    matches!(e, Expr::Bin(op, ..) if op.is_compare()) || matches!(e, Expr::Un(Un::LogNot, ..))
+}
+
+fn fold(op: Bin, size: u8, a: u64, b: u64) -> Option<u64> {
+    let (sa, sb) = (sign_extend(a, size), sign_extend(b, size));
+    let bits = u32::from(size) * 8;
+    let shift = b as u32;
+    Some(match op {
+        Bin::Add => a.wrapping_add(b),
+        Bin::Sub => a.wrapping_sub(b),
+        Bin::Mul => a.wrapping_mul(b),
+        Bin::UDiv => a.checked_div(b)?,
+        Bin::URem => a.checked_rem(b)?,
+        Bin::SDiv => sa.checked_div(sb)? as u64,
+        Bin::SRem => sa.checked_rem(sb)? as u64,
+        Bin::And => a & b,
+        Bin::Or => a | b,
+        Bin::Xor => a ^ b,
+        Bin::Shl if shift < bits => a << shift,
+        Bin::Shr if shift < bits => a >> shift,
+        Bin::Sar if shift < bits => (sa >> shift) as u64,
+        Bin::Eq => u64::from(a == b),
+        Bin::Ne => u64::from(a != b),
+        Bin::ULt => u64::from(a < b),
+        Bin::ULe => u64::from(a <= b),
+        Bin::SLt => u64::from(sa < sb),
+        Bin::SLe => u64::from(sa <= sb),
+        _ => return None,
+    })
+}
+
+fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
+    use Bin::*;
+    if let (Expr::Const(x, _), Expr::Const(y, _)) = (a, b) {
+        if let Some(v) = fold(op, size, *x, *y) {
+            return Some(Expr::int(v, if op.is_compare() { 1 } else { size }));
+        }
+    }
+    // Constants go to the right.
+    if op.commutes() && a.as_const().is_some() && b.as_const().is_none() {
+        return Some(Expr::bin(op, size, b.clone(), a.clone()));
+    }
+    let zero = b.is_const(0);
+    match op {
+        Add => {
+            if zero {
+                return Some(a.clone());
+            }
+            if let Some(c) = b.as_const() {
+                match a {
+                    Expr::Stack(k) => return Some(Expr::Stack(k.wrapping_add(c as i64))),
+                    Expr::Addr(k) if size == 8 => return Some(Expr::Addr(k.wrapping_add(c))),
+                    Expr::Bin(Add, _, x, y) if y.as_const().is_some() => {
+                        let sum = Expr::int(y.as_const()?.wrapping_add(c), size);
+                        return Some(Expr::bin(Add, size, (**x).clone(), sum));
+                    }
+                    Expr::Bin(Sub, _, x, y) if y.as_const().is_some() => {
+                        let sum = Expr::int(c.wrapping_sub(y.as_const()?), size);
+                        return Some(Expr::bin(Add, size, (**x).clone(), sum));
+                    }
+                    _ => {}
+                }
+                // Show `x - 4` instead of adding a huge number.
+                let signed = sign_extend(c, size);
+                if signed < 0 && signed != i64::MIN {
+                    return Some(Expr::bin(Sub, size, a.clone(), Expr::int(signed.unsigned_abs(), size)));
+                }
+            }
+            // Keep base addresses on the left: `base + index`.
+            if matches!(b, Expr::Stack(_) | Expr::Addr(_)) && !matches!(a, Expr::Stack(_) | Expr::Addr(_)) {
+                return Some(Expr::bin(Add, size, b.clone(), a.clone()));
+            }
+            // Move constants outwards: (x + 4) + y is (x + y) + 4.
+            for (x, y) in [(a, b), (b, a)] {
+                if let Expr::Bin(inner @ (Add | Sub), _, p, q) = x {
+                    if q.as_const().is_some() {
+                        let sum = Expr::bin(Add, size, (**p).clone(), y.clone());
+                        return Some(Expr::bin(*inner, size, sum, (**q).clone()));
+                    }
+                }
+            }
+            // x + x*n is x*(n+1), which compilers write with `lea`.
+            let (x, m) = as_product(a, size);
+            let (y, n) = as_product(b, size);
+            if x == y && !matches!(x, Expr::Const(..) | Expr::Stack(_)) {
+                let factor = Expr::int(m.wrapping_add(n), size);
+                return Some(Expr::bin(Mul, size, x.clone(), factor));
+            }
+        }
+        Sub => {
+            if zero {
+                return Some(a.clone());
+            }
+            if a == b && !a.has_call() {
+                return Some(Expr::int(0, size));
+            }
+            if a.is_const(0) {
+                return Some(Expr::un(Un::Neg, size, b.clone()));
+            }
+            if let (Expr::Stack(x), Expr::Stack(y)) = (a, b) {
+                return Some(Expr::int(x.wrapping_sub(*y) as u64, size));
+            }
+            if let Some(c) = b.as_const() {
+                match a {
+                    Expr::Stack(k) => return Some(Expr::Stack(k.wrapping_sub(c as i64))),
+                    Expr::Bin(Add | Sub, ..) => {
+                        if let Expr::Bin(inner, _, x, y) = a {
+                            if let Some(k) = y.as_const() {
+                                let k = if *inner == Add { k } else { k.wrapping_neg() };
+                                let sum = Expr::int(k.wrapping_sub(c), size);
+                                return Some(Expr::bin(Add, size, (**x).clone(), sum));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let signed = sign_extend(c, size);
+                if signed < 0 && signed != i64::MIN {
+                    return Some(Expr::bin(Add, size, a.clone(), Expr::int(signed.unsigned_abs(), size)));
+                }
+            }
+            // x*n - x is x*(n-1). The factor must stay above one.
+            let (x, m) = as_product(a, size);
+            let (y, n) = as_product(b, size);
+            if x == y && m > n && !matches!(x, Expr::Const(..)) {
+                return Some(Expr::bin(Mul, size, x.clone(), Expr::int(m - n, size)));
+            }
+            if let Some(r) = remainder(a, b, size) {
+                return Some(r);
+            }
+        }
+        Mul => {
+            if b.is_const(1) {
+                return Some(a.clone());
+            }
+            if zero && !a.has_call() {
+                return Some(Expr::int(0, size));
+            }
+            if let (Expr::Bin(Mul, _, x, y), Some(c)) = (a, b.as_const()) {
+                if let Some(k) = y.as_const() {
+                    return Some(Expr::bin(Mul, size, (**x).clone(), Expr::int(k.wrapping_mul(c), size)));
+                }
+            }
+            // Distribute scales over index offsets: (i + 1) * 4 is i*4 + 4.
+            if size == 8 {
+                if let (Expr::Bin(inner @ (Add | Sub), _, x, y), Some(c)) = (a, b.as_const()) {
+                    if let Some(k) = y.as_const() {
+                        let product = Expr::bin(Mul, size, (**x).clone(), b.clone());
+                        return Some(Expr::bin(*inner, size, product, Expr::int(k.wrapping_mul(c), size)));
+                    }
+                }
+            }
+        }
+        Shl => {
+            if zero {
+                return Some(a.clone());
+            }
+            // Small left shifts of a computed value are multiplications.
+            if let Some(c) = b.as_const() {
+                if size == 8 && c <= 4 || matches!(a, Expr::Bin(Mul | Add | Sub, ..)) && c <= 6 {
+                    return Some(Expr::bin(Mul, size, a.clone(), Expr::int(1 << c, size)));
+                }
+            }
+        }
+        Shr | Sar | Rol | Ror if zero => return Some(a.clone()),
+        Sar => {
+            if let Some(q) = divide_by_power(a, b, size) {
+                return Some(q);
+            }
+        }
+        And => {
+            if zero && !a.has_call() {
+                return Some(Expr::int(0, size));
+            }
+            if a == b || b.is_const(mask(size)) {
+                return Some(a.clone());
+            }
+            if let (Expr::Bin(And, _, x, y), Some(c)) = (a, b.as_const()) {
+                if let Some(k) = y.as_const() {
+                    return Some(Expr::bin(And, size, (**x).clone(), Expr::int(k & c, size)));
+                }
+            }
+            // Clearing bits that are known to be zero.
+            if let (Expr::Cast(Cast::Zext, from, ..), Some(c)) = (a, b.as_const()) {
+                if c & mask(*from) == mask(*from) {
+                    return Some(a.clone());
+                }
+                if c & mask(*from) == 0 {
+                    return Some(Expr::int(0, size));
+                }
+            }
+            // (x | y) & c where one side has no bit in c.
+            if let (Expr::Bin(Or, _, x, y), Some(c)) = (a, b.as_const()) {
+                for (keep, other) in [(x, y), (y, x)] {
+                    if known_bits(other, f) & c == 0 {
+                        return Some(Expr::bin(And, size, (**keep).clone(), b.clone()));
+                    }
+                }
+            }
+        }
+        Or | Xor => {
+            if zero {
+                return Some(a.clone());
+            }
+            if op == Or && (a == b || b.is_const(mask(size))) {
+                return Some(b.clone());
+            }
+            if op == Xor && b.is_const(mask(size)) {
+                return Some(Expr::un(Un::Not, size, a.clone()));
+            }
+            if op == Xor && size == 1 && b.is_const(1) && is_boolean(a) {
+                return Some(not(a));
+            }
+        }
+        Eq | Ne => {
+            // A comparison result compared with 0 or 1.
+            if let Some(c) = b.as_const() {
+                let inner = match a {
+                    Expr::Cast(Cast::Zext, 1, _, x) => x,
+                    _ => a,
+                };
+                if is_boolean(inner) && c <= 1 {
+                    let same = (c == 1) == (op == Eq);
+                    return Some(if same { inner.clone() } else { not(inner) });
+                }
+                match a {
+                    // x - y == 0 is x == y.
+                    Expr::Bin(Sub | Xor, _, x, y) if c == 0 => {
+                        return Some(Expr::bin(op, size, (**x).clone(), (**y).clone()));
+                    }
+                    Expr::Bin(inner @ (Add | Sub), _, x, y) => {
+                        if let Some(k) = y.as_const() {
+                            let k = if *inner == Add { c.wrapping_sub(k) } else { c.wrapping_add(k) };
+                            return Some(Expr::bin(op, size, (**x).clone(), Expr::int(k, size)));
+                        }
+                    }
+                    Expr::Cast(kind @ (Cast::Zext | Cast::Sext), from, _, x) => {
+                        let small = c & mask(*from);
+                        let back = if *kind == Cast::Zext { small } else { sign_extend(small, *from) as u64 & mask(size) };
+                        if back == c {
+                            return Some(Expr::bin(op, *from, (**x).clone(), Expr::int(small, *from)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(r) = narrow_compare(op, a, b) {
+                return Some(r);
+            }
+        }
+        SLt | SLe | ULt | ULe => {
+            // Prefer `x < 10` over `x <= 9`, and the variable on the left.
+            if let Some(c) = b.as_const() {
+                let limit = if matches!(op, SLt | SLe) { mask(size) >> 1 } else { mask(size) };
+                if op == ULe && c == 0 {
+                    return Some(Expr::bin(Eq, size, a.clone(), b.clone()));
+                }
+                if op == ULt && c == 1 {
+                    return Some(Expr::bin(Eq, size, a.clone(), Expr::int(0, size)));
+                }
+                if op == SLe && c == mask(size) {
+                    return Some(Expr::bin(SLt, size, a.clone(), Expr::int(0, size)));
+                }
+                let _ = limit;
+                if let Some(r) = compare_extended(op, a, c, size) {
+                    return Some(r);
+                }
+            }
+            if op == ULt && a.is_const(0) {
+                return Some(Expr::bin(Ne, size, b.clone(), a.clone()));
+            }
+            if let Some(r) = narrow_compare(op, a, b) {
+                return Some(r);
+            }
+        }
+        LogAnd | LogOr => {
+            let absorbing = u64::from(op == LogOr);
+            if let Some(c) = a.as_const() {
+                return Some(if c == absorbing { a.clone() } else { b.clone() });
+            }
+        }
+        FAdd | FSub | FMul | FDiv | FEq | FNe | FLt | FLe => {}
+        _ => {}
+    }
+    None
+}
+
+/// Compares the values before both were extended the same way.
+fn narrow_compare(op: Bin, a: &Expr, b: &Expr) -> Option<Expr> {
+    if let (Expr::Cast(x, from, _, p), Expr::Cast(y, other, _, q)) = (a, b) {
+        if x == y && from == other && matches!(x, Cast::Zext | Cast::Sext) {
+            let op = match (x, op) {
+                (_, Bin::Eq | Bin::Ne) => op,
+                (Cast::Sext, Bin::SLt | Bin::SLe) => op,
+                (Cast::Zext, Bin::SLt | Bin::ULt) => Bin::ULt,
+                (Cast::Zext, Bin::SLe | Bin::ULe) => Bin::ULe,
+                _ => return None,
+            };
+            return Some(Expr::bin(op, *from, (**p).clone(), (**q).clone()));
+        }
+    }
+    None
+}
+
+fn compare_extended(op: Bin, a: &Expr, c: u64, size: u8) -> Option<Expr> {
+    let Expr::Cast(kind, from, _, x) = a else { return None };
+    let small = Expr::int(c, *from);
+    match kind {
+        Cast::Sext if matches!(op, Bin::SLt | Bin::SLe) => {
+            let fits = sign_extend(c & mask(*from), *from) == sign_extend(c, size);
+            fits.then(|| Expr::bin(op, *from, (**x).clone(), small))
+        }
+        Cast::Zext if c <= mask(*from) => {
+            let op = match op {
+                Bin::SLt | Bin::ULt => Bin::ULt,
+                _ => Bin::ULe,
+            };
+            Some(Expr::bin(op, *from, (**x).clone(), small))
+        }
+        _ => None,
+    }
+}
+
+/// Bits that may be set.
+fn known_bits(e: &Expr, f: &Func) -> u64 {
+    match e {
+        Expr::Const(v, _) => *v,
+        Expr::Cast(Cast::Zext, from, _, x) => known_bits(x, f) & mask(*from),
+        Expr::Bin(Bin::And, _, a, b) => known_bits(a, f) & known_bits(b, f),
+        Expr::Bin(Bin::Or, _, a, b) => known_bits(a, f) | known_bits(b, f),
+        Expr::Bin(Bin::Mul, size, a, b) if b.as_const().is_some_and(|c| c.is_power_of_two()) => {
+            (known_bits(a, f) << b.as_const().unwrap_or(1).trailing_zeros()) & mask(*size)
+        }
+        Expr::Bin(Bin::Shl, size, a, b) if b.as_const().is_some_and(|c| c < 64) => {
+            (known_bits(a, f) << b.as_const().unwrap_or(0)) & mask(*size)
+        }
+        e if is_boolean(e) => 1,
+        e => mask(f.size_of(e)),
+    }
+}
+
+/// Splits `x * n` into `(x, n)`, treating shifts as products.
+fn as_product(e: &Expr, size: u8) -> (&Expr, u64) {
+    match e {
+        Expr::Bin(Bin::Mul, s, x, n) if *s == size => match n.as_const() {
+            Some(c) => (x, c),
+            None => (e, 1),
+        },
+        Expr::Bin(Bin::Shl, s, x, n) if *s == size => match n.as_const() {
+            Some(c) if c < 63 => (x, 1 << c),
+            _ => (e, 1),
+        },
+        _ => (e, 1),
+    }
+}
+
+/// `x - (x / c) * c` is `x % c`.
+fn remainder(a: &Expr, b: &Expr, size: u8) -> Option<Expr> {
+    let (quotient, factor) = as_product(b, size);
+    if let Expr::Bin(op @ (Bin::SDiv | Bin::UDiv), _, x, c) = quotient {
+        if **x == *a && c.is_const(factor) && factor > 1 {
+            let rem = if *op == Bin::SDiv { Bin::SRem } else { Bin::URem };
+            return Some(Expr::bin(rem, size, a.clone(), (**c).clone()));
+        }
+    }
+    None
+}
+
+/// Recognises signed division by a power of two: `(x + bias) >> n`, where
+/// `bias` is only added to negative numbers.
+fn divide_by_power(a: &Expr, b: &Expr, size: u8) -> Option<Expr> {
+    let n = b.as_const()?;
+    let bits = u64::from(size) * 8;
+    let Expr::Bin(Bin::Add, _, p, q) = a else { return None };
+    let is_bias = |e: &Expr, x: &Expr| match e {
+        Expr::Bin(Bin::Shr, _, s, c) if c.is_const(bits - n) => {
+            **s == *x || matches!(&**s, Expr::Bin(Bin::Sar, _, y, c) if **y == *x && c.is_const(bits - 1))
+        }
+        Expr::Bin(Bin::And, _, s, c) if c.is_const((1 << n) - 1) => {
+            matches!(&**s, Expr::Bin(Bin::Sar, _, y, c) if **y == *x && c.is_const(bits - 1))
+        }
+        _ => false,
+    };
+    for (x, bias) in [(p, q), (q, p)] {
+        let plain = matches!(&**bias, Expr::Bin(Bin::Shr, _, s, _) if s == x) && n != 1;
+        if n > 0 && n < bits - 1 && is_bias(bias, x) && !plain {
+            return Some(Expr::bin(Bin::SDiv, size, (**x).clone(), Expr::int(1 << n, size)));
+        }
+    }
+    None
+}
+
+fn cast(kind: Cast, from: u8, to: u8, a: &Expr, f: &Func) -> Option<Expr> {
+    use Cast::*;
+    if from == to && matches!(kind, Zext | Sext | Trunc | FloatToFloat) {
+        return Some(a.clone());
+    }
+    match (kind, a) {
+        (Zext | Trunc, Expr::Const(v, _)) => Some(Expr::int(*v, to)),
+        (Sext, Expr::Const(v, _)) => Some(Expr::int(sign_extend(*v, from) as u64, to)),
+        (Zext | Sext | Trunc, Expr::Unknown(_, tag)) => Some(Expr::Unknown(to, *tag)),
+        (BitsToFloat, Expr::Unknown(_, tag)) => Some(Expr::Unknown(to, *tag)),
+        (BitsToFloat, Expr::Const(v, _)) => {
+            Some(Expr::Float(if to == 4 { f64::from(f32::from_bits(*v as u32)) } else { f64::from_bits(*v) }, to))
+        }
+        (BitsToFloat, Expr::Cast(FloatToBits, _, _, x)) | (FloatToBits, Expr::Cast(BitsToFloat, _, _, x)) => {
+            Some((**x).clone())
+        }
+        (BitsToFloat, Expr::Load { addr, size, .. }) => {
+            Some(Expr::Load { addr: addr.clone(), size: *size, float: true })
+        }
+        (BitsToFloat, Expr::Select(c, x, y, s)) => {
+            let convert = |e: &Expr| Box::new(Expr::cast(BitsToFloat, from, to, e.clone()));
+            Some(Expr::Select(c.clone(), convert(x), convert(y), *s))
+        }
+        // Flipping or clearing the sign bit of a float.
+        (BitsToFloat, Expr::Bin(op @ (Bin::Xor | Bin::And), _, x, c)) => {
+            let sign = 1u64 << (u32::from(to) * 8 - 1);
+            let c = c.as_const()? & mask(to);
+            let inner = Expr::cast(BitsToFloat, from, to, (**x).clone());
+            match op {
+                Bin::Xor if c == sign => Some(Expr::un(Un::FNeg, to, inner)),
+                Bin::And if c == mask(to) & !sign => Some(Expr::un(Un::FAbs, to, inner)),
+                _ => None,
+            }
+        }
+        (FloatToFloat, Expr::Float(v, _)) => Some(Expr::Float(if to == 4 { f64::from(*v as f32) } else { *v }, to)),
+        (Zext, Expr::Cast(Zext, inner, _, x)) => Some(Expr::cast(Zext, *inner, to, (**x).clone())),
+        (Sext, Expr::Cast(Sext, inner, _, x)) => Some(Expr::cast(Sext, *inner, to, (**x).clone())),
+        (Sext, Expr::Cast(Zext, inner, _, x)) => Some(Expr::cast(Zext, *inner, to, (**x).clone())),
+        (Sext, e) if is_boolean(e) => Some(Expr::cast(Zext, from, to, a.clone())),
+        (Trunc, Expr::Cast(Trunc, _, _, x)) => Some(Expr::cast(Trunc, f.size_of(x), to, (**x).clone())),
+        (Trunc, Expr::Cast(k @ (Zext | Sext), inner, _, x)) => Some(if *inner >= to {
+            Expr::cast(Trunc, *inner, to, (**x).clone())
+        } else {
+            Expr::cast(*k, *inner, to, (**x).clone())
+        }),
+        // The low part of these only depends on the low part of the operands.
+        (Trunc, Expr::Bin(op @ (Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor), _, x, y))
+            if to >= 4 || matches!(op, Bin::And | Bin::Or | Bin::Xor) || y.as_const().is_some() =>
+        {
+            let low = |e: &Expr| Expr::cast(Trunc, from, to, e.clone());
+            Some(Expr::bin(*op, to, low(x), low(y)))
+        }
+        (Trunc, Expr::Bin(Bin::Shl, _, x, c)) if c.as_const().is_some_and(|c| c < u64::from(to) * 8) => {
+            let low = Expr::cast(Trunc, from, to, (**x).clone());
+            Some(Expr::bin(Bin::Shl, to, low, Expr::int(c.as_const()?, to)))
+        }
+        (Trunc, Expr::Un(op @ (Un::Neg | Un::Not), _, x)) => {
+            Some(Expr::un(*op, to, Expr::cast(Trunc, from, to, (**x).clone())))
+        }
+        (Trunc, Expr::Select(c, x, y, _)) => {
+            let low = |e: &Expr| Box::new(Expr::cast(Trunc, from, to, e.clone()));
+            Some(Expr::Select(c.clone(), low(x), low(y), to))
+        }
+        (Trunc, Expr::Load { addr, float: false, .. }) => Some(Expr::load((**addr).clone(), to)),
+        _ => None,
+    }
+}
+
+/// Turns a condition code applied to flags into a comparison.
+fn condition(code: u8, flags: &Expr) -> Option<Expr> {
+    if code & 1 == 1 {
+        // Odd codes are the opposite of the even code before them.
+        let base = condition(code & !1, flags)?;
+        // `a >= b` on floats is not the opposite of `a < b` for NaN; the
+        // processor defines it as "not below", which is what we keep.
+        if let Expr::Flags { op: FlagOp::Float, a, b, size, .. } = flags {
+            let direct = |op, x: &Expr, y: &Expr| Some(Expr::bin(op, *size, x.clone(), y.clone()));
+            return match code {
+                3 => direct(Bin::FLe, b, a),
+                7 => direct(Bin::FLt, b, a),
+                _ => Some(not(&base)),
+            };
+        }
+        return Some(not(&base));
+    }
+    let Expr::Flags { op, size, a, b, result } = flags else {
+        return matches!(flags, Expr::Unknown(..)).then_some(Expr::Unknown(1, 0));
+    };
+    let size = *size;
+    let (a, b, r) = (&**a, &**b, &**result);
+    let compare = |op, x: &Expr, y: &Expr| Some(Expr::bin(op, size, x.clone(), y.clone()));
+    let zero = Expr::int(0, size);
+    // Conditions that only look at the result.
+    let on_result = match code {
+        4 => compare(Bin::Eq, r, &zero),
+        8 => compare(Bin::SLt, r, &zero),
+        _ => None,
+    };
+    match op {
+        FlagOp::Float => match code {
+            2 => Some(not(&Expr::bin(Bin::FLe, size, b.clone(), a.clone()))),
+            4 => compare(Bin::FEq, a, b),
+            6 => Some(not(&Expr::bin(Bin::FLt, size, b.clone(), a.clone()))),
+            10 => compare(Bin::FUnordered, a, b),
+            _ => None,
+        },
+        FlagOp::Sub => match code {
+            2 => compare(Bin::ULt, a, b),
+            4 | 8 => on_result,
+            6 => compare(Bin::ULe, a, b),
+            12 => compare(Bin::SLt, a, b),
+            14 => compare(Bin::SLe, a, b),
+            _ => None,
+        },
+        FlagOp::Logic => match code {
+            0 | 2 => Some(Expr::int(0, 1)),
+            4 | 8 => on_result,
+            6 => compare(Bin::Eq, r, &zero),
+            12 => compare(Bin::SLt, r, &zero),
+            14 => compare(Bin::SLe, r, &zero),
+            _ => None,
+        },
+        FlagOp::Add if code == 2 => compare(Bin::ULt, r, a),
+        FlagOp::Add | FlagOp::Result => on_result,
+        FlagOp::Bit => (code == 2).then(|| compare(Bin::Ne, r, &zero)).flatten(),
+    }
+    .or(Some(Expr::Unknown(1, 0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn func() -> Func {
+        let var = Var { size: 4, float: false, origin: Origin::Temp, param: None };
+        Func { addr: 0, blocks: Vec::new(), vars: vec![var; 4] }
+    }
+
+    fn check(mut e: Expr, expected: Expr) {
+        simplify(&mut e, &func());
+        assert_eq!(e, expected);
+    }
+
+    #[test]
+    fn folds_constants_at_their_width() {
+        let sum = Expr::bin(Bin::Add, 1, Expr::int(200, 1), Expr::int(100, 1));
+        check(sum, Expr::int(44, 1));
+        let shift = Expr::bin(Bin::Sar, 4, Expr::int(0x8000_0000, 4), Expr::int(31, 4));
+        check(shift, Expr::int(0xffff_ffff, 4));
+    }
+
+    #[test]
+    fn lea_chains_become_products() {
+        let x = Expr::Var(0);
+        let five = Expr::bin(Bin::Add, 4, x.clone(), Expr::bin(Bin::Mul, 4, x.clone(), Expr::int(4, 4)));
+        check(five, Expr::bin(Bin::Mul, 4, x, Expr::int(5, 4)));
+    }
+
+    #[test]
+    fn unsigned_division_by_zero_is_not_folded() {
+        let e = Expr::bin(Bin::UDiv, 4, Expr::int(1, 4), Expr::int(0, 4));
+        check(e.clone(), e);
+    }
+
+    #[test]
+    fn float_comparisons_are_not_inverted() {
+        let less = Expr::bin(Bin::FLt, 8, Expr::Float(1.0, 8), Expr::Float(2.0, 8));
+        assert!(negate(&less).is_none());
+    }
+}
