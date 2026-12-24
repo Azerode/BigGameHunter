@@ -15,6 +15,22 @@ const MAX_INSTRUCTIONS: usize = 4_000_000;
 /// The other bits are the address of the import table entry.
 pub const IMPORTED: u64 = 1 << 63;
 
+/// Marks the address of a table of distances from the table itself, shown as
+/// the table of addresses it stands for.
+pub const RELATIVE: u64 = 1 << 62;
+
+/// The position of a table marked with `RELATIVE`.
+pub fn relative_table(addr: u64) -> Option<u64> {
+    (addr >> 62 == 1).then_some(addr & !RELATIVE)
+}
+
+/// Address that one entry of a relative table stands for.
+pub fn relative_entry(image: &Image, table: u64, index: u64) -> Option<u64> {
+    let distance = image.read_uint(table + index * 4, 4)? as u32 as i32;
+    let target = table.wrapping_add_signed(i64::from(distance));
+    image.section_at(target).map(|_| target)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Found {
     Entry,

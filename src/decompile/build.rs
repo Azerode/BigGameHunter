@@ -133,6 +133,8 @@ struct PendingCall {
     name: Option<String>,
     /// For calls through a pointer: registers prepared for the call.
     prepared: usize,
+    /// Reached by a jump: the return address is still on the stack.
+    tail: bool,
 }
 
 fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingCall> {
@@ -188,7 +190,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     }
                 }
             }
-            let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>| {
+            let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
                 let (callee, signature, name) = resolve_callee(cx, source, insn, target, pointer);
                 let prepared = if signature.is_none() {
                     let used = |r: usize| insn.operands.iter().any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
@@ -211,7 +213,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let call = Expr::Call(Box::new(call));
                 let result = lifter.func.new_var(size, Origin::Temp);
                 lifter.func.vars[result].float = float;
-                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared });
+                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail });
                 lifter.stmts.push(if returns == Returns::Nothing {
                     Stmt::Eval(call)
                 } else {
@@ -244,7 +246,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             match flow {
                 Flow::Next => {}
                 Flow::Call(target, pointer) => {
-                    call(&mut lifter, target, pointer);
+                    call(&mut lifter, target, pointer, false);
                     if !source.code.contains_key(&next) {
                         break;
                     }
@@ -279,7 +281,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         }
                         break;
                     }
-                    call(&mut lifter, target, pointer);
+                    call(&mut lifter, target, pointer, true);
                     term = Term::Return(results());
                     break;
                 }
@@ -515,7 +517,7 @@ fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, stat
             if float { Expr::cast(Cast::BitsToFloat, size, size, bits) } else { bits }
         }
         Place::Stack(n) => {
-            let addr = Expr::bin(Bin::Add, 8, Expr::Var(RSP as usize), Expr::int(n as u64 * 8, 8));
+            let addr = Expr::bin(Bin::Add, 8, Expr::Var(RSP as usize), Expr::int((n as u64 + u64::from(p.tail)) * 8, 8));
             let bits = Expr::load(addr, size);
             if float { Expr::cast(Cast::BitsToFloat, size, size, bits) } else { bits }
         }

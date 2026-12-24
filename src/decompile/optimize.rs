@@ -5,7 +5,7 @@ use super::ir::*;
 use super::simplify::{as_mask, lane, simplify};
 use super::switch;
 use crate::image::Image;
-use crate::model::IMPORTED;
+use crate::model::{relative_entry, IMPORTED, RELATIVE};
 use std::collections::{HashMap, HashSet};
 
 /// Expressions larger than this keep an intermediate variable.
@@ -46,6 +46,11 @@ fn read_constants(func: &mut Func, image: &Image) -> bool {
     let mut changed = false;
     func.for_each_expr_mut(&mut |e| {
         e.visit_mut(&mut |e| {
+            if let Some(load) = relative_load(e, image) {
+                *e = load;
+                changed = true;
+                return;
+            }
             let Expr::Load { addr, size, float } = e else { return };
             let Expr::Addr(a) = **addr else { return };
             if image.imports.contains_key(&a) && *size == 8 {
@@ -554,9 +559,33 @@ fn remove_dead(func: &mut Func) -> bool {
     changed
 }
 
+/// Recognises `table + *(int *)(table + 4 * i)`, which position independent
+/// code uses in place of a table of addresses.
+fn relative_load(e: &Expr, image: &Image) -> Option<Expr> {
+    let Expr::Bin(Bin::Add, 8, a, b) = e else { return None };
+    let (table, entry) = match (&**a, &**b) {
+        (Expr::Addr(t), entry) | (entry, Expr::Addr(t)) => (*t, entry),
+        _ => return None,
+    };
+    let Expr::Cast(Cast::Sext, 4, 8, load) = entry else { return None };
+    let Expr::Load { addr, size: 4, .. } = &**load else { return None };
+    let Expr::Bin(Bin::Add, 8, x, y) = &**addr else { return None };
+    let index = match (&**x, &**y) {
+        (Expr::Addr(t), i) | (i, Expr::Addr(t)) if *t == table => i,
+        _ => return None,
+    };
+    if table >= RELATIVE || !is_fixed(&Expr::Addr(table), image) {
+        return None;
+    }
+    relative_entry(image, table, 0)?;
+    // Entries are twice as large in the table of addresses.
+    let index = Expr::bin(Bin::Mul, 8, index.clone(), Expr::int(2, 8));
+    Some(Expr::load(Expr::bin(Bin::Add, 8, Expr::Addr(table | RELATIVE), index), 8))
+}
+
 fn is_fixed(addr: &Expr, image: &Image) -> bool {
     match addr {
-        Expr::Addr(a) => image.section_at(*a).is_some_and(|s| !s.write),
+        Expr::Addr(a) => image.section_at(crate::model::relative_table(*a).unwrap_or(*a)).is_some_and(|s| !s.write),
         Expr::Bin(Bin::Add, _, a, _) => is_fixed(a, image),
         _ => false,
     }
