@@ -18,7 +18,7 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). [Phase 2](docs/plans/phase-2.md) is in progress.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). [Phase 2](docs/plans/phase-2.md) is in progress. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
