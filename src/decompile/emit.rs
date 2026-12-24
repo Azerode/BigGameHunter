@@ -810,6 +810,7 @@ impl Printer<'_> {
 
     fn program_address(&self, a: u64) -> Text {
         let program = self.files.cx.program;
+        let a = program.behind(a).unwrap_or(a);
         if let Some(f) = program.functions.get(&a) {
             self.mention(f);
             return Text::new(f.name.clone(), ATOM, CType::Function);
@@ -1779,7 +1780,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
             // A variable with the name of a function would hide it.
             Expr::Call(c) => match &c.callee {
                 Callee::Address(a) => {
-                    taken.insert(files.cx.program.functions[a].name.clone());
+                    taken.extend(files.cx.program.functions.get(a).map(|f| f.name.clone()));
                 }
                 Callee::Import(name) => {
                     taken.insert(crate::model::identifier(name));
@@ -2113,6 +2114,7 @@ fn list(values: &[u64], one: &dyn Fn(u64) -> String) -> String {
 
 fn pointer_value(files: &Files, v: u64, element: &CType) -> String {
     let program = files.cx.program;
+    let v = program.behind(v).unwrap_or(v);
     if let Some(f) = program.functions.get(&v) {
         match &f.forwards {
             None => {

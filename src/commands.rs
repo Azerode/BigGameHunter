@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn answers_survive_the_pipe() {
-        let a = Answer { text: "é".into(), files: vec![("n".into(), "c".into())], error: Some("e".into()) };
+        let a = Answer { text: "é".into(), files: vec![("n".into(), "c".into())], error: Some("e".into()), warning: Some("w".into()) };
         let bytes = a.encode();
         let b = Answer::decode(&bytes).unwrap();
         assert_eq!((a.text, a.files, a.error), (b.text, b.files, b.error));

@@ -145,6 +145,8 @@ pub struct Image {
     pub libraries: Vec<String>,
     /// Function ranges (start, end) listed in the unwind tables.
     pub unwind: Vec<(u64, u64)>,
+    /// Ranges that the unwind tables describe as pieces of a function.
+    pub pieces: Vec<(u64, u64)>,
     /// Value that position independent x86 code keeps in `ebx`.
     pub got: Option<u64>,
     /// Places where the system writes an address when it loads the program.

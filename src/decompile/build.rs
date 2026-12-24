@@ -8,7 +8,7 @@ use super::stackargs::{self, Outgoing};
 use super::{pairs, Context, x87};
 use crate::arm64::{self, Addresses, Op};
 use crate::ctype::CType;
-use crate::image::Abi;
+use crate::image::{Abi, Format};
 use crate::model::{Function, Program, IMPORTED};
 use crate::symbols::FrameBase;
 use crate::x64::{Insn, Operand, RegClass, RAX, RBP, RDX, RSP};
@@ -66,6 +66,10 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         join_indexed_addresses(&mut func);
     }
     let save_order = save_order(&func, cx.program.image.abi);
+    show_constant_sizes(&mut func);
+    if cx.program.image.format == Format::Pe {
+        drop_debug_fill(&mut func);
+    }
     func.named = locals.iter().map(|l| l.start).collect();
     let (objects, stack_params) = promote_slots(cx, &mut func, &locals);
     Built { func, objects, locals, stack_params, save_order }
@@ -142,6 +146,101 @@ fn start_at_arrays(func: &mut Func, locals: &[NamedSlot]) {
                 *e = Expr::bin(Bin::Add, word, Expr::Var(x), Expr::Stack(start));
             }
         }
+    }
+}
+
+/// Debug builds of Microsoft compilers fill the frame with 0xcc bytes when a
+/// function starts, to reveal variables that are read too early. The source
+/// has no trace of it.
+fn drop_debug_fill(func: &mut Func) {
+    fn saved(e: &Expr) -> Option<VarId> {
+        match e {
+            Expr::Var(v) => Some(*v),
+            Expr::Cast(Cast::Trunc, _, _, e) => saved(e),
+            _ => None,
+        }
+    }
+    const FILL: u64 = 0xcccc_cccc;
+    /// Every variable has four such bytes on both sides.
+    const SHORTEST: u64 = 12;
+    let Some(b) = func.blocks.first_mut() else { return };
+    let mut known: BTreeMap<VarId, u64> = BTreeMap::new();
+    let mut filled = Vec::new();
+    let mut total = 0;
+    for (i, s) in b.stmts.iter().enumerate() {
+        match s {
+            Stmt::Assign(v, e) => match constant_value(e, &known) {
+                Some(c) => {
+                    known.insert(*v, c);
+                }
+                None => {
+                    known.remove(v);
+                }
+            },
+            Stmt::Store { addr: Expr::Stack(_), size: 4, value, .. } if constant_value(value, &known) == Some(FILL) => {
+                total += 4;
+                filled.push(i);
+            }
+            // Saved registers.
+            Stmt::Store { addr: Expr::Stack(_), value, .. } if saved(value).is_some_and(|v| !known.contains_key(&v)) => {}
+            Stmt::Eval(Expr::Call(c)) if matches!(&c.callee, Callee::Import(n) if n == "bgh_fill32") => {
+                let [_, value, bytes] = &c.args[..] else { break };
+                let bytes = constant_value(bytes, &known).filter(|_| constant_value(value, &known) == Some(FILL));
+                let Some(bytes) = bytes else { break };
+                total += bytes;
+                filled.push(i);
+            }
+            _ => break,
+        }
+    }
+    if total >= SHORTEST {
+        let mut i = 0;
+        b.stmts.retain(|_| {
+            i += 1;
+            !filled.contains(&(i - 1))
+        });
+    }
+}
+
+/// Gives copies and fills their constant size right away, because it tells how
+/// large the objects of the frame are.
+fn show_constant_sizes(func: &mut Func) {
+    for b in &mut func.blocks {
+        let mut known: BTreeMap<VarId, u64> = BTreeMap::new();
+        for s in &mut b.stmts {
+            match s {
+                Stmt::Assign(v, e) => match constant_value(e, &known) {
+                    Some(c) => {
+                        known.insert(*v, c);
+                    }
+                    None => {
+                        known.remove(v);
+                    }
+                },
+                Stmt::Eval(Expr::Call(c)) if matches!(c.callee, Callee::Import(_)) => {
+                    let size = func.word;
+                    for a in c.args.iter_mut().filter(|a| matches!(a, Expr::Var(_))) {
+                        if let Some(value) = constant_value(a, &known) {
+                            *a = Expr::int(value, size);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn constant_value(e: &Expr, known: &BTreeMap<VarId, u64>) -> Option<u64> {
+    let mask = |v: u64, size: u8| if size >= 8 { v } else { v & ((1 << (8 * u32::from(size))) - 1) };
+    match e {
+        Expr::Const(c, size) => Some(mask(*c, *size)),
+        Expr::Var(v) => known.get(v).copied(),
+        Expr::Cast(Cast::Trunc | Cast::Zext, from, to, e) => Some(mask(constant_value(e, known)?, *from.min(to))),
+        Expr::Bin(Bin::Mul, size, a, b) => {
+            Some(mask(constant_value(a, known)?.wrapping_mul(constant_value(b, known)?), *size))
+        }
+        _ => None,
     }
 }
 
@@ -573,6 +672,7 @@ fn resolve_callee(
     pointer: Option<Expr>,
 ) -> (Callee, Option<Signature>, Option<String>) {
     if let Some(t) = target {
+        let t = cx.program.behind(t).unwrap_or(t);
         if let Some(f) = cx.program.functions.get(&t) {
             if let Some(import) = &f.forwards {
                 return (Callee::Import(import.clone()), cx.library(import), Some(import.clone()));
@@ -1311,8 +1411,11 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<St
             _ => merged.push(o),
         }
     }
-    // A slot at the end is part of the object as a whole.
+    // A slot at the end is part of the object as a whole, and so is one that
+    // starts before it.
     for o in &mut merged {
+        let before = slots.range(o.start - 16..o.start).find(|(&k, s)| k + i64::from(s.sizes.last().copied().unwrap_or(1)) > o.start);
+        o.start = before.map_or(o.start, |b| *b.0);
         for (&k, s) in slots.range(o.start..o.end) {
             o.end = o.end.max(k + i64::from(s.sizes.last().copied().unwrap_or(1)));
         }

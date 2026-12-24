@@ -101,6 +101,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         exports: Vec::new(),
         libraries: Vec::new(),
         unwind: Vec::new(),
+        pieces: Vec::new(),
         got: None,
         pointers: BTreeSet::new(),
         debug: BTreeMap::new(),
@@ -251,8 +252,9 @@ fn load_unwind(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> Result<
         let info = pe.offset(u64::from(pe.r.u32(at + 8)?))?;
         // Chained entries describe a part of another function.
         let chained = pe.r.uint(info, 1)? >> 3 & 4 != 0;
-        if start < end && !chained {
-            image.unwind.push((pe.base.wrapping_add(start), pe.base.wrapping_add(end)));
+        if start < end {
+            let list = if chained { &mut image.pieces } else { &mut image.unwind };
+            list.push((pe.base.wrapping_add(start), pe.base.wrapping_add(end)));
         }
     }
     Ok(())

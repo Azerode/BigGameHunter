@@ -11,7 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-const MAGIC: &[u8] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
+const MAGIC: &[u8] = b"Microsoft C/C\x2b\x2b MSF 7.00\r\n\x1aDS\0\0\0";
 /// Longest chain of types inside types.
 const DEPTH: usize = 40;
 
@@ -179,6 +179,19 @@ fn name(c: &mut Cursor) -> Option<String> {
 }
 
 /// Names that compilers give to structures without one.
+/// Name of a type for the reader. The type of a field can have none of its own
+/// and still be known by that field: `outer::<unnamed-type-field>`.
+fn plain_name(name: &str) -> Option<String> {
+    let by_field = name.strip_suffix('>').and_then(|n| n.split_once("::")).filter(|_| name.contains("::<unnamed-type-"));
+    match by_field {
+        Some((outer, rest)) if !is_unnamed(outer) => {
+            let rest = rest.replace("<unnamed-tag>::", "").replace("<unnamed-type-", "").replace('>', "");
+            Some(format!("{outer}::{rest}"))
+        }
+        _ => Some(name.to_string()).filter(|n| !is_unnamed(n)),
+    }
+}
+
 fn is_unnamed(name: &str) -> bool {
     name.is_empty() || name.contains("<unnamed") || name.contains("<anonymous") || name.contains("__unnamed")
 }
@@ -226,10 +239,15 @@ impl<'a> Pdb<'a> {
             waiting: Vec::new(),
             sizes: HashMap::new(),
         };
+        // Several modules can have their own version. The largest says most.
+        let mut sizes: HashMap<String, u64> = HashMap::new();
         for i in 0..out.types.len() as u32 {
             let t = out.first.wrapping_add(i);
-            if let Some(s) = out.shape(t).filter(|s| !s.announced && !is_unnamed(&s.name)) {
-                out.complete.entry(s.unique).or_insert(t);
+            if let Some(s) = out.shape(t).filter(|s| !s.announced && plain_name(&s.name).is_some()) {
+                if sizes.get(&s.unique).is_none_or(|size| *size < s.size) {
+                    sizes.insert(s.unique.clone(), s.size);
+                    out.complete.insert(s.unique, t);
+                }
             }
         }
         out
@@ -440,7 +458,10 @@ impl<'a> Pdb<'a> {
     /// The first variables are the parameters, when their types agree.
     fn local(&mut self, open: &mut Open, name: String, t: u32, at: Option<(FrameBase, i32)>, depth: usize) {
         if depth == 1 && open.arguments.get(open.seen) == Some(&t) {
-            open.f.params[open.seen].name = identifier(&name);
+            // Microsoft compilers use this name when the source gives none.
+            if name != "__formal" {
+                open.f.params[open.seen].name = identifier(&name);
+            }
             open.seen += 1;
         }
         if let Some((base, offset)) = at {
@@ -475,9 +496,10 @@ impl<'a> Pdb<'a> {
             let count = c.uint(4).unwrap_or(0);
             arguments.extend((0..count.min(1000)).map_while(|_| c.uint(4)).map(|t| t as u32));
         }
-        // An argument without a type stands for any others.
+        // An argument without a type stands for any others, or for a
+        // declaration that does not tell them.
         if arguments.last() == Some(&0) {
-            f.variadic = true;
+            f.variadic = arguments.len() > 1;
             arguments.pop();
         }
         f.result = Some(self.ctype(result, 0));
@@ -539,11 +561,11 @@ impl<'a> Pdb<'a> {
                 }
                 if shape.announced {
                     let kind = if shape.union { "union" } else { "struct" };
-                    return Some(CType::Named(format!("{kind} {}", identifier(&shape.name))));
+                    return Some(CType::Named(format!("{kind} {}", identifier(&plain_name(&shape.name).unwrap_or(shape.name)))));
                 }
                 let own = self.typedefs.get(&t).cloned();
                 let typedef = own.is_some();
-                let name = own.unwrap_or(if is_unnamed(&shape.name) { "unnamed".to_string() } else { shape.name.clone() });
+                let name = own.or_else(|| plain_name(&shape.name)).unwrap_or_else(|| "unnamed".to_string());
                 self.structure(t, &shape, &name, typedef)
             }
         })

@@ -204,6 +204,10 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
             if let (Some(c), Some(moved)) = (b.as_const(), moved_base(a, f)) {
                 return Some(moved(c));
             }
+            // Position independent code adds the distance to the address of its table.
+            if let (Expr::Addr(x), Expr::Addr(y), true) = (a, b, size == f.word) {
+                return Some(Expr::Addr(x.wrapping_add(*y) & mask(size)));
+            }
             // Keep base addresses on the left: `base + index`.
             if matches!(b, Expr::Stack(_) | Expr::Addr(_)) && !matches!(a, Expr::Stack(_) | Expr::Addr(_)) {
                 return Some(Expr::bin(Add, size, b.clone(), a.clone()));

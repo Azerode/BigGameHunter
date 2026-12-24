@@ -127,8 +127,12 @@ impl Program {
     pub fn analyse(image: Image) -> Program {
         let (pack, detection) = packs::select(&image);
         let symbol_names = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
-        let unwind_ends = image.unwind.iter().copied().collect();
+        let mut unwind_ends: HashMap<u64, u64> = image.unwind.iter().copied().collect();
+        let parts = image.pieces.iter().copied().collect();
         let mut symbols = Symbols::load(&image);
+        for (&addr, f) in symbols.functions.iter().filter(|f| f.1.size > 0) {
+            unwind_ends.entry(addr).or_insert(addr.saturating_add(f.size));
+        }
         symbols.rename(&|name| pack.library_type(name, &image));
         let mut program = Program {
             image,
@@ -140,7 +144,7 @@ impl Program {
             extents: HashMap::new(),
             symbol_names,
             unwind_ends,
-            parts: BTreeMap::new(),
+            parts,
         };
         for (&slot, import) in &program.image.imports {
             program.objects.insert(slot | IMPORTED, (identifier(&import.name), 8));
@@ -224,12 +228,17 @@ impl Program {
                 names.entry(addr).or_insert_with(|| f.name.clone());
             }
         }
+        // Compilers only list some of the data here, so what follows can be anything.
+        let mut lone: HashSet<u64> = HashSet::new();
         for (addr, name, function) in &self.symbols.publics {
             if *function && self.image.is_code(*addr) {
                 add(*addr, Found::Symbol);
                 names.entry(*addr).or_insert_with(|| name.clone());
             } else if !function && self.image.section_at(*addr).is_some_and(|s| !s.exec) {
-                self.objects.entry(*addr).or_insert_with(|| (identifier(name), 0));
+                self.objects.entry(*addr).or_insert_with(|| {
+                    lone.insert(*addr);
+                    (identifier(name), 0)
+                });
             }
         }
         for (&addr, v) in &self.symbols.variables {
@@ -237,7 +246,7 @@ impl Program {
         }
         let starts_of_objects: Vec<u64> = self.objects.keys().copied().collect();
         for (i, &start) in starts_of_objects.iter().enumerate() {
-            if let Some(section) = self.image.section_at(start) {
+            if let Some(section) = self.image.section_at(start).filter(|_| !lone.contains(&start)) {
                 let limit = section.addr + section.size;
                 let next = starts_of_objects.get(i + 1).copied().unwrap_or(limit);
                 self.extents.insert(start, next.min(limit) - start);
@@ -352,18 +361,36 @@ impl Program {
                     Abi::X86 => &[&[0x55], &[0xf3, 0x0f, 0x1e, 0xfb], &[0x83, 0xec], &[0x53], &[0x56], &[0x57], &[0x8b, 0xff]],
                     _ => &[&[0x55], &[0xf3, 0x0f, 0x1e, 0xfa], &[0x48, 0x83, 0xec], &[0x53]],
                 };
-                if prologue.iter().any(|p| bytes.starts_with(p)) {
+                // A step that jumps to a function of the symbols.
+                let step = bytes.first() == Some(&0xe9)
+                    && self.decode(address).and_then(|i| i.target()).is_some_and(|t| self.symbols.functions.contains_key(&t));
+                if step || prologue.iter().any(|p| bytes.starts_with(p)) {
                     references.push((address, Found::Referenced));
                 }
             }
             for (t, how) in references {
-                if self.image.is_code(t) && !starts.contains_key(&t) {
+                if self.image.is_code(t) && !starts.contains_key(&t) && !self.inside_described(t) {
                     starts.insert(t, how);
                     queue.push(t);
                 }
             }
             self.functions.insert(addr, function);
         }
+    }
+
+    /// Whether the symbols put an address in the middle of a function.
+    fn inside_described(&self, addr: u64) -> bool {
+        self.symbols.functions.range(..addr).next_back().is_some_and(|(start, f)| addr - start < f.size)
+    }
+
+    /// Function behind another one that only jumps to it, under the same name.
+    /// Linkers add such steps to replace functions more easily.
+    pub fn behind(&self, addr: u64) -> Option<u64> {
+        let f = self.functions.get(&addr).filter(|f| f.code.len() == 1 && f.forwards.is_none())?;
+        let t = f.instructions().next().filter(|i| i.name == "jmp")?.target().filter(|t| *t != addr)?;
+        let target = self.symbols.functions.get(&t).filter(|_| self.functions.contains_key(&t))?;
+        let own = self.symbol_names.get(&addr).or_else(|| Some(&self.image.exports.iter().find(|e| e.addr == addr)?.name));
+        own.is_none_or(|n| identifier(n) == target.name).then_some(t)
     }
 
     /// Functions whose address ARM64 code computes.
@@ -491,7 +518,10 @@ impl Program {
 
     fn assign_names(&mut self, names: &BTreeMap<u64, String>) {
         let mut used: HashSet<String> = HashSet::new();
-        for (addr, f) in &mut self.functions {
+        // Described functions keep their exact name.
+        let (first, others): (Vec<u64>, Vec<u64>) = self.functions.keys().partition(|a| self.symbols.functions.contains_key(a));
+        for addr in first.iter().chain(&others) {
+            let Some(f) = self.functions.get_mut(addr) else { continue };
             let mut name = match names.get(addr) {
                 Some(n) => identifier(n),
                 None => match &f.forwards {
@@ -532,7 +562,8 @@ impl Program {
     /// Functions worth showing: not import stubs, not runtime support code.
     pub fn own_functions(&self) -> impl Iterator<Item = &Function> {
         self.functions.values().filter(|f| {
-            f.forwards.is_none() && !self.pack.is_runtime(&f.name) && f.position_register().is_none()
+            let own = f.forwards.is_none() && !self.pack.is_runtime(&f.name) && f.position_register().is_none();
+            own && self.behind(f.addr).is_none()
         })
     }
 

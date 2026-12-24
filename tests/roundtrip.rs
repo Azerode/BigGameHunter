@@ -63,11 +63,26 @@ fn run(program: &Path, target: Target) -> Result<String, String> {
     output(wine.env("HOME", home).env("WINEPREFIX", home.join("prefix")).env("WINEDEBUG", "-all"))
 }
 
+/// Asks for a PDB file. The other option means symbols inside the program.
+const PDB: &str = "-gcodeview";
+
+fn symbols(flags: &[&str]) -> bool {
+    flags.iter().any(|f| ["-g", PDB].contains(f))
+}
+
 /// `goto` is not accepted in programs that are not optimised.
 fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
     let native = common::compiler().unwrap();
     let mut programs = common::programs();
     programs.extend(target.x86.then(common::conventions));
+    if symbols(flags) {
+        programs.extend(common::records());
+    }
+    if flags.contains(&PDB) {
+        // These two need more than the functions of the system: `stdout`, and
+        // for x86 the 64-bit divisions of the compiler. The third calls Windows.
+        programs.retain(|p| !p.ends_with("calls.c") && !(target.x86 && p.ends_with("numbers.c")) && !p.ends_with("conventions.c"));
+    }
     let dir = common::scratch(test);
     let optimised = !flags.contains(&"-O0");
     let mut failures = Vec::new();
@@ -77,12 +92,16 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
             let original = dir.join(format!("{name}.exe"));
             let expected = if target == WINDOWS_ARM64 {
                 // Nothing runs these here, so the same source for this system gives the text.
-                common::compile_windows_arm64(flags, &source, &original)?;
+                common::compile_windows(common::WINDOWS_ARM64, flags, &source, &original)?;
                 let same = dir.join(format!("{name}-native"));
                 common::compile("clang", &[], &source, &same)?;
                 run(&same, NATIVE)?
             } else {
-                common::compile(compiler, flags, &source, &original)?;
+                match (flags.contains(&PDB), target.x86) {
+                    (false, _) => common::compile(compiler, flags, &source, &original)?,
+                    (true, false) => common::compile_windows(common::WINDOWS_X64, flags, &source, &original)?,
+                    (true, true) => common::compile_windows(common::WINDOWS_X86, flags, &source, &original)?,
+                }
                 run(&original, target)?
             };
             if expected.is_empty() {
@@ -107,13 +126,21 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
             }
             let again = dir.join(format!("{name}-again.exe"));
             // GCC 14 refuses function pointers of another type, which earlier versions accept.
+            let flags_in = flags;
             let mut flags = vec!["-std=gnu17", "-fpermissive", "-fwrapv", "-fno-strict-aliasing"];
-            // This one calls Windows itself. The others only need the C library.
-            let windows = target.windows && name == "conventions";
+            // This one calls Windows itself, and structures have another layout
+            // there. The others only need the C library.
+            let pdb = flags_in.contains(&PDB);
+            let windows = target.windows && (name == "conventions" || pdb);
             if target.x86 {
                 flags.extend(["-m32", "-msse2", "-mfpmath=sse"]);
             }
-            let rebuilder = if windows { compiler } else { native };
+            let rebuilder = match (windows, pdb) {
+                (false, _) => native,
+                (true, false) => compiler,
+                (true, true) if target.x86 => "i686-w64-mingw32-gcc",
+                (true, true) => "x86_64-w64-mingw32-gcc",
+            };
             common::compile(rebuilder, &flags, &out.join("program.c"), &again)?;
             let got = run(&again, if windows { target } else { NATIVE })?;
             if got == expected { Ok(()) } else { Err(format!("expected:\n{expected}\ngot:\n{got}")) }
@@ -143,6 +170,35 @@ fn clang_programs() {
     round_trip("clang", "clang", &["-O0"], NATIVE);
     round_trip("clang-o1", "clang", &["-O1"], NATIVE);
     round_trip("clang-o2", "clang", &["-O2"], NATIVE);
+}
+
+#[test]
+fn programs_with_symbols() {
+    let compilers = [common::compiler(), Some("clang").filter(|c| !cfg!(windows) && common::installed(c))];
+    for cc in compilers.into_iter().flatten() {
+        for flag in ["-O0", "-O2"] {
+            round_trip(&format!("{cc}-symbols{flag}"), cc, &["-g", flag], NATIVE);
+            if common::makes_x86(cc) {
+                round_trip(&format!("{cc}-symbols-x86{flag}"), cc, &["-g", "-m32", flag], X86);
+            }
+        }
+    }
+}
+
+#[test]
+fn programs_with_pdb_files() {
+    if cfg!(windows) || !common::makes_windows() || common::compiler().is_none() {
+        eprintln!("skipped: nothing makes PDB files here");
+        return;
+    }
+    for flag in ["-O0", "-O2"] {
+        if wine(false).is_some() {
+            round_trip(&format!("pdb{flag}"), "clang", &["-g", PDB, flag], WINDOWS);
+        }
+        if wine(true).is_some() && common::compiler().is_some_and(common::makes_x86) {
+            round_trip(&format!("pdb-x86{flag}"), "clang", &["-g", PDB, flag], WINDOWS_X86);
+        }
+    }
 }
 
 #[test]
@@ -206,7 +262,7 @@ fn arm64_programs_on_linux() {
 
 #[test]
 fn windows_arm64_programs() {
-    if cfg!(windows) || !common::makes_windows_arm64() || common::compiler().is_none() {
+    if cfg!(windows) || !common::makes_windows() || common::compiler().is_none() {
         eprintln!("skipped: no compiler for Windows on ARM64");
         return;
     }

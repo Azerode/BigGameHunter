@@ -113,7 +113,8 @@ impl Context<'_> {
     /// Bytes a called function accesses through one of its pointer arguments.
     fn argument_extent(&self, call: &Call, index: usize) -> Option<u64> {
         if let Callee::Import(name) = &call.callee {
-            let size = self.program.pack.size_argument(name, index).and_then(|i| call.args.get(i));
+            let place = if name.starts_with("bgh_fill") && index == 0 { Some(2) } else { self.program.pack.size_argument(name, index) };
+            let size = place.and_then(|i| call.args.get(i));
             if let Some(size) = size.and_then(Expr::as_const).filter(|s| *s > 0 && *s < 1 << 24) {
                 return Some(size);
             }
