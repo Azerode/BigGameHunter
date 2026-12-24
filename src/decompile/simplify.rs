@@ -158,7 +158,7 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
         }
     }
     if op == Or && size == 8 {
-        if let Some(whole) = rejoined(a, b).or_else(|| rejoined(b, a)) {
+        if let Some(whole) = rejoined(a, b, f).or_else(|| rejoined(b, a, f)) {
             return Some(whole);
         }
     }
@@ -742,11 +742,23 @@ fn upper_part(e: &Expr, whole: &Expr) -> bool {
 }
 
 /// The 64-bit value whose two halves are put back together.
-fn rejoined(high: &Expr, low: &Expr) -> Option<Expr> {
+fn rejoined(high: &Expr, low: &Expr, f: &Func) -> Option<Expr> {
     let Expr::Bin(Bin::Shl, 8, high, by) = high else { return None };
     let (Expr::Cast(Cast::Zext, 4, 8, high), Expr::Cast(Cast::Zext, 4, 8, low)) = (&**high, low) else { return None };
     if !by.is_const(32) {
         return None;
+    }
+    if let Expr::Cast(Cast::Trunc, 8, 4, h) = &**high {
+        // The low half may have been computed on its own.
+        if let Expr::Bin(Bin::Shr, 8, x, by) = &**h {
+            if by.is_const(32) && matches!(**x, Expr::Bin(Bin::Shl | Bin::Mul | Bin::Add | Bin::Sub, ..)) {
+                let mut half = Expr::cast(Cast::Trunc, 8, 4, (**x).clone());
+                simplify(&mut half, f);
+                if half.same_value(low) {
+                    return Some((**x).clone());
+                }
+            }
+        }
     }
     match (&**high, &**low) {
         (Expr::Cast(Cast::Trunc, 8, 4, h), Expr::Cast(Cast::Trunc, 8, 4, whole)) => match &**h {

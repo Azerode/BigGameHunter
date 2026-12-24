@@ -10,7 +10,8 @@ use super::ir::*;
 use crate::image::{Abi, Format};
 use crate::model::Function;
 use crate::x64::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 /// What a call does to the stack.
 #[derive(Default, Clone, Copy)]
@@ -35,6 +36,59 @@ fn stack_change(i: &Insn) -> Option<i64> {
     }
 }
 
+/// Argument sizes of the Windows library functions.
+const WINDOWS: &str = include_str!("stdcall.txt");
+
+/// Bytes a function of the Windows libraries removes from the stack.
+fn windows_function(name: &str) -> Option<i64> {
+    static TABLE: OnceLock<HashMap<&'static str, i64>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut table = HashMap::new();
+        for line in WINDOWS.lines().filter(|l| !l.starts_with('#')) {
+            let mut words = line.split(' ');
+            let bytes = words.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            table.extend(words.map(|name| (name, bytes)));
+        }
+        table
+    });
+    let both = || table.get(format!("{}*", name.strip_suffix(['A', 'W'])?).as_str());
+    table.get(name).or_else(both).copied()
+}
+
+/// Bytes a call through a pointer removes on Linux, where only stdcall
+/// functions do so: the caller then takes the room back, or removes nothing
+/// but the padding it added before the arguments.
+fn taken_back(source: &Function, call: &Insn, next: Option<&Insn>) -> i64 {
+    // Sum of the changes that follow, `pop` included, up to the next use.
+    let (mut change, mut at) = (0, next);
+    while let Some(i) = at.filter(|i| !i.stops() && !matches!(i.name, "j" | "call" | "push")) {
+        change += stack_change(i).unwrap_or(if i.name == "pop" { 4 } else { 0 });
+        at = source.code.get(&i.end()).filter(|i| change >= 0 && !source.leaders.contains(&i.addr));
+    }
+    let (mut pushed, mut stored, mut start) = (0, 0, call.addr);
+    for (&addr, i) in source.code.range(..call.addr).rev() {
+        if i.end() != start || i.name == "call" || i.stops() || i.name == "j" {
+            break;
+        }
+        if let Some(n) = stack_change(i) {
+            return if pushed > 0 && n < 0 && n == -change { pushed } else { 0 };
+        }
+        match (i.name, i.operands.first()) {
+            ("push", _) => pushed += 4,
+            ("mov", Some(Operand::Mem(m))) if m.base == Some(RSP) && m.index.is_none() && m.disp >= 0 => stored = stored.max(m.disp + 4),
+            _ => {}
+        }
+        if pushed.max(stored) == -change {
+            return -change;
+        }
+        if source.leaders.contains(&addr) {
+            break;
+        }
+        start = addr;
+    }
+    0
+}
+
 pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>, import: Option<&str>) -> Cleanup {
     let image = &cx.program.image;
     if image.abi != Abi::X86 {
@@ -50,13 +104,17 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     let after = next.and_then(stack_change).filter(|n| (1..1 << 12).contains(n));
     let caller = Cleanup { removed: 0, limit: after.map(|n| n as usize / 4) };
     if image.format != Format::Pe {
-        return caller;
+        let removed = if import.is_none() && target.is_none() { taken_back(source, call, next) } else { 0 };
+        return if removed > 0 { Cleanup { removed, limit: Some(removed as usize / 4) } } else { caller };
     }
     if let Some(name) = import {
         let library = image.imports.values().find(|i| i.name == name).map(|i| i.library.to_lowercase());
         let runtime = ["msvc", "ucrt", "vcruntime", "api-ms-win-crt", "crtdll", "libgcc", "libstdc"];
         if library.is_some_and(|l| runtime.iter().any(|r| l.starts_with(r))) {
             return caller;
+        }
+        if let Some(removed) = windows_function(name) {
+            return Cleanup { removed, limit: Some(removed as usize / 4) };
         }
         if let Some(s) = cx.library(name).filter(|s| !s.variadic) {
             let slots: usize = s.params.iter().map(|p| usize::from(p.size.div_ceil(4))).sum();
@@ -443,5 +501,19 @@ pub fn widen(func: &mut Func, escapes: &dyn Fn(i64) -> bool) {
         let value = if *float { Expr::cast(Cast::FloatToBits, 4, 4, value.clone()) } else { value.clone() };
         let value = if high { join(part(w, false), value) } else { join(value, part(w, true)) };
         *s = Stmt::Store { addr: Expr::Stack(w), size: 8, float: false, value };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_function;
+
+    #[test]
+    fn windows_functions_remove_their_arguments() {
+        assert_eq!(windows_function("GetTickCount"), Some(0));
+        assert_eq!(windows_function("CreateFileW"), Some(28));
+        assert_eq!(windows_function("CreateFileA"), Some(28));
+        assert_eq!(windows_function("WriteFile"), Some(20));
+        assert_eq!(windows_function("printf"), None);
     }
 }

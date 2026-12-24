@@ -113,7 +113,7 @@ pub fn parse_prototype(text: &str, abi: Abi) -> Option<Prototype> {
 
 fn parse_type(text: &str, abi: Abi) -> Option<CType> {
     let stars = text.matches('*').count();
-    let long = if abi == Abi::SysV { 8 } else { 4 };
+    let long = abi.long();
     let base = text.replace('*', " ").replace("const ", " ");
     let words: Vec<&str> = base.split_whitespace().collect();
     let mut t = match words.join(" ").as_str() {

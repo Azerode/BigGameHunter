@@ -72,6 +72,11 @@ impl Abi {
     pub fn word(self) -> u8 {
         if self == Abi::X86 { 4 } else { 8 }
     }
+
+    /// Size of the C type `long`, in bytes.
+    pub fn long(self) -> u8 {
+        if self == Abi::SysV { 8 } else { 4 }
+    }
 }
 
 #[derive(Debug, Clone)]

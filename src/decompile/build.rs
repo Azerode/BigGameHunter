@@ -278,7 +278,12 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let changes = target.and_then(|t| cx.changes.get(&t)).copied().unwrap_or(u64::MAX);
                 for r in clobbered(abi) {
                     // The result is assigned even when it only passes through.
-                    if changes & 1 << r == 0 && r != RAX as usize && r != VECTOR {
+                    let holds_result = match returns {
+                        Returns::Float(_) => r == VECTOR && !on_x87,
+                        Returns::Int(_) => r == RAX as usize,
+                        _ => r == RAX as usize || r == VECTOR,
+                    };
+                    if changes & 1 << r == 0 && !holds_result {
                         continue;
                     }
                     let value = match returns {
@@ -816,7 +821,7 @@ fn call_arguments(
         _ => None,
     };
     let scan = p.name.as_ref().is_some_and(|n| n.contains("scanf"));
-    let types = text.and_then(|t| format_arguments(&t, scan));
+    let types = text.and_then(|t| format_arguments(&t, scan, abi));
     let known: Vec<Option<u64>> = signature
         .params
         .iter()

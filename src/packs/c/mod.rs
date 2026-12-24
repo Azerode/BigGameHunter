@@ -252,7 +252,10 @@ impl LanguagePack for CPack {
         }
         let plain = self.unchecked(plain).map_or(plain, |u| u.0);
         let (_, text) = self.declaration(plain)?;
-        let mut p = parse_prototype(text, image.abi)?;
+        // Characters of 32-bit Windows programs have two bytes, unlike those of Linux.
+        let short = image.format == Format::Pe && image.abi == Abi::X86;
+        let text = if short { text.replace("wchar_t", "unsigned short") } else { text.to_string() };
+        let mut p = parse_prototype(&text, image.abi)?;
         p.name = plain.to_string();
         Some(p)
     }

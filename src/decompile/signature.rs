@@ -124,7 +124,7 @@ impl Signature {
 
 /// Types of the values consumed by a `printf` or `scanf` format.
 /// Returns `None` when the format uses something unusual.
-pub fn format_arguments(format: &str, scan: bool) -> Option<Vec<CType>> {
+pub fn format_arguments(format: &str, scan: bool, abi: Abi) -> Option<Vec<CType>> {
     let mut out = Vec::new();
     let mut chars = format.chars().peekable();
     while let Some(c) = chars.next() {
@@ -141,6 +141,7 @@ pub fn format_arguments(format: &str, scan: bool) -> Option<Vec<CType>> {
                 '*' => out.push(CType::Int(4, true)),
                 '-' | '+' | ' ' | '#' | '.' | '0'..='9' | '\'' => {}
                 'l' => long += 1,
+                'z' | 't' if abi.word() == 4 => long = 0,
                 'z' | 'j' | 't' => long = 2,
                 'h' => long -= 1,
                 'I' => {
@@ -151,7 +152,8 @@ pub fn format_arguments(format: &str, scan: bool) -> Option<Vec<CType>> {
                 'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
                     let signed = matches!(c, 'd' | 'i');
                     let size = match (long, scan) {
-                        (l, _) if l > 0 => 8,
+                        (1, _) => abi.long(),
+                        (l, _) if l > 1 => 8,
                         (-1, true) => 2,
                         (-2, true) => 1,
                         _ => 4,
@@ -214,9 +216,13 @@ mod tests {
 
     #[test]
     fn formats() {
-        let types = format_arguments("%d%% %-5s %.2f %ld\n", false).unwrap();
+        let types = format_arguments("%d%% %-5s %.2f %ld\n", false, Abi::SysV).unwrap();
         assert_eq!(types, [CType::Int(4, true), CType::Char.pointer(), CType::Float(8), CType::Int(8, true)]);
-        assert_eq!(format_arguments("%d", true).unwrap(), [CType::Int(4, true).pointer()]);
-        assert!(format_arguments("%", false).is_none());
+        assert_eq!(format_arguments("%d", true, Abi::SysV).unwrap(), [CType::Int(4, true).pointer()]);
+        assert!(format_arguments("%", false, Abi::SysV).is_none());
+        let sizes = |abi| format_arguments("%ld %zu %lld", false, abi).unwrap().iter().map(|t| t.size(8)).collect::<Vec<_>>();
+        assert_eq!(sizes(Abi::SysV), [8, 8, 8]);
+        assert_eq!(sizes(Abi::Win64), [4, 8, 8]);
+        assert_eq!(sizes(Abi::X86), [4, 4, 8]);
     }
 }
