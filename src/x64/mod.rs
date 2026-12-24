@@ -1,4 +1,4 @@
-//! x64 instruction decoding and printing.
+//! x64 and x86 instruction decoding and printing.
 
 mod decode;
 mod format;
@@ -45,7 +45,10 @@ pub struct Mem {
     pub scale: u8,
     /// Displacement, or the full address when `rip` is set.
     pub disp: i64,
+    /// The address does not depend on any register but the instruction pointer.
     pub rip: bool,
+    /// Size of the address registers in bytes.
+    pub word: u8,
     /// Access size in bytes, 0 when the instruction does not access memory.
     pub size: u8,
 }

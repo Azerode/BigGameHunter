@@ -2,7 +2,7 @@
 //! source language.
 
 use crate::decompile::switch;
-use crate::image::{Image, SymbolKind};
+use crate::image::{Arch, Image, SymbolKind};
 use crate::packs::{self, Detection, LanguagePack};
 use crate::x64::{decode, Insn, Operand};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -127,11 +127,15 @@ impl Program {
         program
     }
 
+    fn decode(&self, at: u64) -> Option<Insn> {
+        decode(self.image.bytes_at(at), at, self.image.arch == Arch::X64)
+    }
+
     /// Name of the import reached by a stub that only jumps to it.
     fn forwarded_import(&self, addr: u64) -> Option<String> {
         let mut at = addr;
         for _ in 0..2 {
-            let insn = decode(self.image.bytes_at(at), at)?;
+            let insn = self.decode(at)?;
             match (insn.name, insn.operands.first()) {
                 ("endbr64", _) => at = insn.end(),
                 ("jmp", Some(Operand::Mem(m))) if m.rip => {
@@ -325,7 +329,7 @@ impl Program {
                     f.damaged = true;
                     break;
                 }
-                let Some(insn) = self.image.is_code(at).then(|| decode(self.image.bytes_at(at), at)).flatten()
+                let Some(insn) = self.image.is_code(at).then(|| self.decode(at)).flatten()
                 else {
                     f.damaged = true;
                     break;

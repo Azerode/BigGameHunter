@@ -52,7 +52,7 @@ impl fmt::Display for Mem {
         if self.rip {
             return write!(f, "[0x{:x}]", self.disp);
         }
-        let reg = |num| Reg { class: RegClass::Gp, num, size: 8 };
+        let reg = |num| Reg { class: RegClass::Gp, num, size: self.word };
         f.write_str("[")?;
         let mut first = true;
         if let Some(base) = self.base {

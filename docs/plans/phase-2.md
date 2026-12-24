@@ -41,3 +41,24 @@ Known limits:
 - Some functions show parameters they do not use, when they pass their registers on to a function with variable arguments.
 - A signed addition is assumed not to overflow when only the sign of its result is tested, as C itself does.
 - Vectorised loops are correct but long: one line per lane, not the original loop.
+
+## Part 2 in detail: x86
+
+### Approach
+
+The x64 decoder and translator are extended with a 32-bit mode rather than copied: most instructions are the same. The size of an address becomes a property of the program (`word`, 4 or 8 bytes), carried by each function and by the calling convention instead of being written as `8` in the code.
+
+### Steps
+
+1. **Files.** Read 32-bit ELF and PE files: headers, imports, exports, relocations, `.eh_frame`. Follow the import stubs, including the position independent ones that go through `ebx`.
+2. **Instructions.** 32-bit mode of the decoder: no REX prefix, `inc` and `dec` in one byte, absolute addresses instead of addresses relative to the instruction pointer, `pusha`, and the complete x87 set. Checked against `objdump` on real programs, as for x64.
+3. **Position independent code.** `call` to the next instruction and the `__x86.get_pc_thunk` helpers give the current address. They become constants, so that accesses to data show the data.
+4. **Calls.** Parameters come from the stack. The convention of each function is found from its code: `ret n` means the callee removes its parameters (`stdcall`), and a read of `ecx` or `edx` before any write means `fastcall` or `thiscall`. The stack pointer after a call follows from it.
+5. **x87.** The depth of the register stack is followed through each function, so that each register becomes an ordinary variable. Values are shown as `double`; the extra precision of the processor is not reproduced.
+6. **64-bit values.** Two registers that hold the halves of one number (`add` then `adc`, `edx:eax` results, helper functions such as `__divdi3`) become one variable where both halves are always used together. Elsewhere, the two halves stay visible and correct.
+7. **Tests.** The round trip runs on 32-bit programs from GCC, Clang and MinGW, recompiled with `-m32`.
+
+### Limits accepted in this part
+
+- 16-bit code and segments other than `fs` and `gs` are not analysed.
+- Structured exception handling of Windows is shown as the code that installs it.

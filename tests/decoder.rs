@@ -7,15 +7,29 @@ use bgh::x64::decode;
 use std::process::Command;
 
 #[test]
-fn instruction_lengths_match_objdump() {
+fn x64_lengths_match_objdump() {
+    compare(true);
+}
+
+#[test]
+fn x86_lengths_match_objdump() {
+    compare(false);
+}
+
+fn compare(long: bool) {
     let Some(cc) = common::compiler() else { return };
     if cfg!(windows) || !common::installed("objdump") {
         eprintln!("skipped: no objdump");
         return;
     }
-    let file = common::scratch("decoder").join("static");
+    let width = if long { "-m64" } else { "-m32" };
+    let file = common::scratch(&format!("decoder{width}")).join("static");
     let source = &common::programs()[0];
-    common::compile(cc, &["-O2", "-static"], source, &file).unwrap();
+    if let Err(e) = common::compile(cc, &["-O2", "-static", width], source, &file) {
+        assert!(!long, "{e}");
+        eprintln!("skipped: the compiler cannot build 32-bit programs");
+        return;
+    }
     let dump = Command::new("objdump").args(["-d", "-M", "intel", "--insn-width=16", "-j", ".text"]).arg(&file).output();
     let dump = String::from_utf8_lossy(&dump.unwrap().stdout).into_owned();
     let mut total = 0;
@@ -29,7 +43,7 @@ fn instruction_lengths_match_objdump() {
             continue;
         }
         total += 1;
-        if decode(&bytes, addr).map(|i| i.len as usize) != Some(bytes.len()) {
+        if decode(&bytes, addr, long).map(|i| i.len as usize) != Some(bytes.len()) {
             wrong.push(line);
         }
     }
