@@ -129,7 +129,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     let mut image = Image {
         format: Format::Elf,
         arch,
-        abi: Abi::SysV,
+        abi: if arch == Arch::X86 { Abi::X86 } else { Abi::SysV },
         library: false,
         entry: (entry != 0).then_some(entry),
         base: elf.segments.iter().map(|s| s.addr).min().unwrap_or(0),
@@ -139,6 +139,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         exports: Vec::new(),
         libraries: Vec::new(),
         unwind: Vec::new(),
+        got: None,
         dotnet: false,
     };
 
@@ -214,15 +215,13 @@ fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u6
 }
 
 fn load_dynamic(elf: &Elf, image: &mut Image, dynamic: &Segment) {
-    if !elf.wide {
-        return;
-    }
     let r = elf.r;
+    let w: u64 = if elf.wide { 8 } else { 4 };
     let mut tags: BTreeMap<u64, u64> = BTreeMap::new();
     let mut needed = Vec::new();
-    for i in 0..dynamic.file_size / 16 {
-        let at = dynamic.offset.saturating_add(i * 16);
-        let (Ok(tag), Ok(value)) = (r.u64(at), r.u64(at.saturating_add(8))) else { break };
+    for i in 0..dynamic.file_size / (2 * w) {
+        let at = dynamic.offset.saturating_add(i * 2 * w);
+        let (Ok(tag), Ok(value)) = (elf.word(at), elf.word(at.saturating_add(w))) else { break };
         match tag {
             0 => break,
             1 => needed.push(value),
@@ -237,24 +236,31 @@ fn load_dynamic(elf: &Elf, image: &mut Image, dynamic: &Segment) {
 
     let string_size = tags.get(&10).copied().unwrap_or(0);
     // The symbol count is not stored. The string table normally follows it.
-    let count = strings.checked_sub(symbols).unwrap_or(string_size) / 24;
+    let count = strings.checked_sub(symbols).unwrap_or(string_size) / if elf.wide { 24 } else { 16 };
     let table = elf.symbols(symbols, count, strings);
     image.exports = table.iter().filter_map(RawSymbol::defined).collect();
     if image.symbols.is_empty() {
         image.symbols = image.exports.clone();
     }
 
-    for (table_tag, size) in [(7, tags.get(&8)), (23, tags.get(&2))] {
+    image.got = tags.get(&3).copied().filter(|_| image.arch == Arch::X86);
+    // x86 files keep the addend at the place to change, others in the table.
+    let (table_tag, size_tag, entry_size) = if elf.wide { (7, 8, 24) } else { (17, 18, 8) };
+    for (table_tag, size) in [(table_tag, tags.get(&size_tag)), (23, tags.get(&2))] {
         let (Some(base), Some(&size)) = (at(table_tag), size) else { continue };
-        for i in 0..size / 24 {
-            let entry = base.saturating_add(i * 24);
-            let (Ok(place), Ok(info), Ok(addend)) =
-                (r.u64(entry), r.u64(entry.saturating_add(8)), r.u64(entry.saturating_add(16)))
-            else {
-                break;
+        for i in 0..size / entry_size {
+            let entry = base.saturating_add(i * entry_size);
+            let (Ok(place), Ok(info)) = (elf.word(entry), elf.word(entry.saturating_add(w))) else { break };
+            let addend = if elf.wide {
+                r.u64(entry.saturating_add(16)).unwrap_or(0)
+            } else {
+                image.read_uint(place, 4).unwrap_or(0)
             };
-            let symbol = table.get((info >> 32) as usize);
-            match (info as u32, symbol) {
+            let (kind, symbol) =
+                if elf.wide { (info as u32, info >> 32) } else { (info as u32 & 0xff, info >> 8) };
+            // The addend of an import slot is the address of its stub.
+            let addend = if !elf.wide && kind != 1 && kind != 8 { 0 } else { addend };
+            match (kind, table.get(symbol as usize)) {
                 // Relative: the loader stores base + addend, and we load at the preferred base.
                 (8, _) => patch(image, place, addend),
                 (1 | 6 | 7, Some(s)) if s.section != 0 => patch(image, place, s.addr.wrapping_add(addend)),
@@ -269,10 +275,11 @@ fn load_dynamic(elf: &Elf, image: &mut Image, dynamic: &Segment) {
 }
 
 fn patch(image: &mut Image, addr: u64, value: u64) {
+    let word = usize::from(image.abi.word());
     if let Some(s) = image.sections.iter_mut().find(|s| s.contains(addr)) {
         let at = (addr - s.addr) as usize;
-        if let Some(slot) = s.data.get_mut(at..at.saturating_add(8)) {
-            slot.copy_from_slice(&value.to_le_bytes());
+        if let Some(slot) = s.data.get_mut(at..at.saturating_add(word)) {
+            slot.copy_from_slice(&value.to_le_bytes()[..word]);
         }
     }
 }

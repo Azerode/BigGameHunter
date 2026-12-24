@@ -6,7 +6,7 @@ use bgh::decompile::decompile;
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
 use bgh::packs;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -101,9 +101,9 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     if command == "identify" {
         return Ok(identify(&image, &options));
     }
-    if image.arch != Arch::X64 {
+    if !matches!(image.arch, Arch::X64 | Arch::X86) {
         return Err(format!(
-            "this is a {} program. This version only analyses x64; `bgh identify` works on it",
+            "this is a {} program. This version only analyses x64 and x86; `bgh identify` works on it",
             image.arch.describe()
         ));
     }
@@ -227,7 +227,7 @@ fn identify(image: &Image, options: &Request) -> Answer {
 }
 
 fn functions(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
-    let own: HashSet<u64> = program.own_functions().map(|f| f.addr).collect();
+    let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
     let shown: Vec<&Function> = program
         .functions
         .values()
@@ -293,7 +293,7 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
 }
 
 fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
-    let only = chosen.map(|f| HashSet::from([f.addr]));
+    let only = chosen.map(|f| BTreeSet::from([f.addr]));
     let output = decompile(program, only.as_ref());
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();

@@ -54,21 +54,38 @@ impl<'a> Lifter<'a> {
             parts.push(reg(b));
         }
         if let Some(i) = m.index {
-            let scaled = Expr::bin(Bin::Mul, 8, reg(i), Expr::int(u64::from(m.scale), 8));
+            let scaled = Expr::bin(Bin::Mul, self.func.word, reg(i), self.word(u64::from(m.scale)));
             parts.push(if m.scale == 1 { reg(i) } else { scaled });
         }
         if m.disp != 0 || parts.is_empty() {
-            parts.push(Expr::Const(m.disp as u64, 8));
+            parts.push(self.word(m.disp as u64));
         }
-        parts.into_iter().reduce(|a, b| Expr::bin(Bin::Add, 8, a, b)).unwrap_or(Expr::Const(0, 8))
+        parts.into_iter().reduce(|a, b| self.after(a, b)).unwrap_or(self.word(0))
+    }
+
+    /// `address + bytes`.
+    pub(super) fn after(&self, address: Expr, bytes: Expr) -> Expr {
+        Expr::bin(Bin::Add, self.func.word, address, bytes)
+    }
+
+    pub(super) fn word(&self, value: u64) -> Expr {
+        Expr::int(value, self.func.word)
+    }
+
+    /// Changes the stack pointer.
+    fn move_stack(&mut self, bytes: i64) {
+        let (op, distance) = if bytes < 0 { (Bin::Sub, -bytes) } else { (Bin::Add, bytes) };
+        let distance = self.word(distance as u64);
+        self.set(RSP as usize, Expr::bin(op, self.func.word, reg(RSP), distance));
     }
 
     fn read_reg(&self, r: &Reg) -> Expr {
+        let word = self.func.word;
         match r.class {
-            RegClass::Gp => Expr::cast(Cast::Trunc, 8, r.size, reg(r.num)),
+            RegClass::Gp => Expr::cast(Cast::Trunc, word, r.size, reg(r.num)),
             RegClass::GpHigh => {
-                let shifted = Expr::bin(Bin::Shr, 8, reg(r.num), Expr::int(8, 8));
-                Expr::cast(Cast::Trunc, 8, 1, shifted)
+                let shifted = Expr::bin(Bin::Shr, word, reg(r.num), Expr::int(8, word));
+                Expr::cast(Cast::Trunc, word, 1, shifted)
             }
             _ => Expr::Unknown(r.size, 0),
         }
@@ -78,7 +95,7 @@ impl<'a> Lifter<'a> {
         match o {
             Operand::Reg(r) => self.read_reg(r),
             Operand::Mem(m) if m.segment.is_some() => {
-                let guard = m.disp == 0x28 && m.base.is_none() && m.index.is_none();
+                let guard = m.disp == if self.func.word == 8 { 0x28 } else { 0x14 } && m.base.is_none() && m.index.is_none();
                 Expr::Unknown(m.size, if guard { STACK_GUARD } else { 0 })
             }
             Operand::Mem(m) => Expr::load(self.address(m), m.size),
@@ -89,17 +106,18 @@ impl<'a> Lifter<'a> {
 
     fn write_reg(&mut self, r: &Reg, value: Expr) {
         let n = r.num as usize;
+        let word = self.func.word;
         let merged = |keep: u64, value: Expr| {
-            Expr::bin(Bin::Or, 8, Expr::bin(Bin::And, 8, reg(r.num), Expr::Const(keep, 8)), value)
+            Expr::bin(Bin::Or, word, Expr::bin(Bin::And, word, reg(r.num), Expr::int(keep, word)), value)
         };
         let value = match (r.class, r.size) {
-            (RegClass::Gp, 8) => value,
+            (RegClass::Gp, s) if s == word => value,
             // Writing 32 bits clears the upper half.
             (RegClass::Gp, 4) => Expr::cast(Cast::Zext, 4, 8, value),
-            (RegClass::Gp, s) => merged(!mask(s), Expr::cast(Cast::Zext, s, 8, value)),
+            (RegClass::Gp, s) => merged(!mask(s), Expr::cast(Cast::Zext, s, word, value)),
             (RegClass::GpHigh, _) => {
-                let wide = Expr::cast(Cast::Zext, 1, 8, value);
-                merged(!0xff00, Expr::bin(Bin::Shl, 8, wide, Expr::int(8, 8)))
+                let wide = Expr::cast(Cast::Zext, 1, word, value);
+                merged(!0xff00, Expr::bin(Bin::Shl, word, wide, Expr::int(8, word)))
             }
             _ => return,
         };
@@ -132,8 +150,7 @@ impl<'a> Lifter<'a> {
         if let Some(Operand::Reg(r)) = i.operands.first() {
             let n = r.num as usize;
             match r.class {
-                RegClass::Gp => self.set(n, Expr::Unknown(8, 0)),
-                RegClass::GpHigh => self.set(n, Expr::Unknown(8, 0)),
+                RegClass::Gp | RegClass::GpHigh => self.set(n, Expr::Unknown(self.func.word, 0)),
                 RegClass::Vector => {
                     self.set(VECTOR + n, Expr::Unknown(8, 0));
                     self.set(VECTOR_HIGH + n, Expr::Unknown(8, 0));
@@ -144,7 +161,7 @@ impl<'a> Lifter<'a> {
         if matches!(i.name, "cpuid" | "rdtsc" | "syscall" | "xlat" | "cmpxchg" | "cmpxchg8b" | "lods") {
             for r in [RAX, RCX, RDX, RBX] {
                 if i.name == "cpuid" || r == RAX || (r == RDX && i.name == "rdtsc") {
-                    self.set(r as usize, Expr::Unknown(8, 0));
+                    self.set(r as usize, Expr::Unknown(self.func.word, 0));
                 }
             }
         }
@@ -168,7 +185,7 @@ impl<'a> Lifter<'a> {
             }
             "lea" => {
                 if let Operand::Mem(m) = op(1) {
-                    let a = Expr::cast(Cast::Trunc, 8, size, self.address(&m));
+                    let a = Expr::cast(Cast::Trunc, self.func.word, size, self.address(&m));
                     self.write(&op(0), a);
                 }
             }
@@ -183,11 +200,11 @@ impl<'a> Lifter<'a> {
                 self.write(&op(0), Expr::cast(kind, from, size, v));
             }
             "cdqe" | "cwde" | "cbw" => {
-                let v = Expr::cast(Cast::Trunc, 8, size / 2, reg(RAX));
+                let v = Expr::cast(Cast::Trunc, self.func.word, size / 2, reg(RAX));
                 self.write_reg(&Reg { class: RegClass::Gp, num: RAX, size }, Expr::cast(Cast::Sext, size / 2, size, v));
             }
             "cqo" | "cdq" | "cwd" => {
-                let v = Expr::cast(Cast::Trunc, 8, size, reg(RAX));
+                let v = Expr::cast(Cast::Trunc, self.func.word, size, reg(RAX));
                 let sign = Expr::bin(Bin::Sar, size, v, Expr::int(u64::from(size) * 8 - 1, size));
                 self.write_reg(&Reg { class: RegClass::Gp, num: RDX, size }, sign);
             }
@@ -199,20 +216,21 @@ impl<'a> Lifter<'a> {
                 self.write(&op(1), a);
             }
             "push" => {
-                let v = self.read(&op(0), 8);
+                let v = self.read(&op(0), size);
                 let v = self.temp(v);
-                self.set(RSP as usize, Expr::bin(Bin::Sub, 8, reg(RSP), Expr::int(8, 8)));
-                self.stmts.push(Stmt::Store { addr: reg(RSP), size: 8, float: false, value: v });
+                self.move_stack(-i64::from(size));
+                self.stmts.push(Stmt::Store { addr: reg(RSP), size, float: false, value: v });
             }
             "pop" => {
-                let v = self.temp(Expr::load(reg(RSP), 8));
-                self.set(RSP as usize, Expr::bin(Bin::Add, 8, reg(RSP), Expr::int(8, 8)));
+                let v = self.temp(Expr::load(reg(RSP), size));
+                self.move_stack(i64::from(size));
                 self.write(&op(0), v);
             }
             "leave" => {
                 self.set(RSP as usize, reg(RBP));
-                self.set(RBP as usize, Expr::load(reg(RSP), 8));
-                self.set(RSP as usize, Expr::bin(Bin::Add, 8, reg(RSP), Expr::int(8, 8)));
+                let word = self.func.word;
+                self.set(RBP as usize, Expr::load(reg(RSP), word));
+                self.move_stack(i64::from(word));
             }
             "add" | "sub" | "and" | "or" | "xor" | "adc" | "sbb" | "cmp" | "test" => self.arithmetic(i),
             "inc" | "dec" | "neg" | "not" => {
@@ -233,12 +251,12 @@ impl<'a> Lifter<'a> {
                 self.flags(kind, size, x, y, r);
             }
             "imul" | "mul" if i.operands.len() == 1 => {
-                let a = Expr::cast(Cast::Trunc, 8, size, reg(RAX));
+                let a = Expr::cast(Cast::Trunc, self.func.word, size, reg(RAX));
                 let b = self.read(&op(0), size);
                 let (a, b) = (self.temp(a), self.temp(b));
                 if size == 1 {
                     self.untranslated(i);
-                    self.set(RAX as usize, Expr::Unknown(8, 0));
+                    self.set(RAX as usize, Expr::Unknown(self.func.word, 0));
                     return Flow::Next;
                 }
                 let high = if i.name == "mul" { Bin::UMulHigh } else { Bin::SMulHigh };
@@ -259,11 +277,11 @@ impl<'a> Lifter<'a> {
             "div" | "idiv" => {
                 if size == 1 {
                     self.untranslated(i);
-                    self.set(RAX as usize, Expr::Unknown(8, 0));
+                    self.set(RAX as usize, Expr::Unknown(self.func.word, 0));
                     return Flow::Next;
                 }
                 // Compilers always extend the dividend first, so rdx only repeats the sign.
-                let a = self.temp(Expr::cast(Cast::Trunc, 8, size, reg(RAX)));
+                let a = self.temp(Expr::cast(Cast::Trunc, self.func.word, size, reg(RAX)));
                 let b = self.read(&op(0), size);
                 let b = self.temp(b);
                 let signed = i.name == "idiv";
@@ -378,7 +396,7 @@ impl<'a> Lifter<'a> {
                 if let Some(t) = i.target() {
                     return Flow::Jump(Some(t), None);
                 }
-                let e = self.read(&op(0), 8);
+                let e = self.read(&op(0), size);
                 let e = self.temp(e);
                 return Flow::Jump(None, Some(e));
             }
@@ -386,7 +404,7 @@ impl<'a> Lifter<'a> {
                 if let Some(t) = i.target() {
                     return Flow::Call(Some(t), None);
                 }
-                let e = self.read(&op(0), 8);
+                let e = self.read(&op(0), size);
                 let e = self.temp(e);
                 return Flow::Call(None, Some(e));
             }
@@ -458,9 +476,9 @@ impl<'a> Lifter<'a> {
         let repeated = i.repeat == Repeat::Rep;
         let bytes = if repeated {
             let count = self.temp(reg(RCX));
-            self.temp(Expr::bin(Bin::Mul, 8, count, Expr::int(size, 8)))
+            self.temp(Expr::bin(Bin::Mul, self.func.word, count, self.word(size)))
         } else {
-            Expr::int(size, 8)
+            self.word(size)
         };
         let to = self.temp(reg(RDI));
         if i.name == "movs" {
@@ -471,9 +489,9 @@ impl<'a> Lifter<'a> {
                 let value = Expr::load(from.clone(), i.size);
                 self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value });
             }
-            self.set(RSI as usize, Expr::bin(Bin::Add, 8, from, bytes.clone()));
+            self.set(RSI as usize, self.after(from, bytes.clone()));
         } else {
-            let value = Expr::cast(Cast::Trunc, 8, i.size, reg(RAX));
+            let value = Expr::cast(Cast::Trunc, self.func.word, i.size, reg(RAX));
             if repeated {
                 let name = ["memset", "bgh_fill16", "bgh_fill32", "bgh_fill64"][size.trailing_zeros() as usize & 3];
                 let value = self.temp(value);
@@ -483,16 +501,16 @@ impl<'a> Lifter<'a> {
                 self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value });
             }
         }
-        self.set(RDI as usize, Expr::bin(Bin::Add, 8, to, bytes));
+        self.set(RDI as usize, self.after(to, bytes));
         if repeated {
-            self.set(RCX as usize, Expr::int(0, 8));
+            self.set(RCX as usize, self.word(0));
         }
     }
 
     fn intrinsic(&mut self, name: &str, args: Vec<Expr>) {
         let guessed_from = args.len();
         let callee = Callee::Import(name.to_string());
-        let call = Call { site: self.at, callee, args, types: Vec::new(), guessed_from, size: 8, float: false };
+        let call = Call { site: self.at, callee, args, types: Vec::new(), guessed_from, size: self.func.word, float: false };
         self.stmts.push(Stmt::Eval(Expr::Call(Box::new(call))));
     }
 
@@ -527,7 +545,7 @@ impl<'a> Lifter<'a> {
             }
             Operand::Mem(m) if m.segment.is_none() => {
                 let a = self.address(m);
-                let high = Expr::bin(Bin::Add, 8, a.clone(), Expr::int(8, 8));
+                let high = self.after(a.clone(), self.word(8));
                 Some((Expr::load(a, 8), Expr::load(high, 8)))
             }
             _ => None,
@@ -577,7 +595,7 @@ impl<'a> Lifter<'a> {
                     Operand::Mem(m) => {
                         let a = self.address(&m);
                         let (low, high) = (self.temp(low), self.temp(high));
-                        let second = Expr::bin(Bin::Add, 8, a.clone(), Expr::int(8, 8));
+                        let second = self.after(a.clone(), self.word(8));
                         self.stmts.push(Stmt::Store { addr: a, size: 8, float: false, value: low });
                         self.stmts.push(Stmt::Store { addr: second, size: 8, float: false, value: high });
                     }

@@ -4,7 +4,7 @@
 use crate::decompile::switch;
 use crate::image::{Arch, Image, SymbolKind};
 use crate::packs::{self, Detection, LanguagePack};
-use crate::x64::{decode, Insn, Operand};
+use crate::x64::{decode, Insn, Operand, RBX};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Limits that keep damaged or hostile files from exhausting memory.
@@ -140,6 +140,10 @@ impl Program {
                 ("endbr64", _) => at = insn.end(),
                 ("jmp", Some(Operand::Mem(m))) if m.rip => {
                     return self.image.imports.get(&(m.disp as u64)).map(|i| i.name.clone());
+                }
+                ("jmp", Some(Operand::Mem(m))) if m.base == Some(RBX) && m.index.is_none() => {
+                    let slot = self.image.got?.wrapping_add(m.disp as u64) & 0xffff_ffff;
+                    return self.image.imports.get(&slot).map(|i| i.name.clone());
                 }
                 _ => return None,
             }

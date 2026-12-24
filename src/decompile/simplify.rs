@@ -164,8 +164,8 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
             }
             if let Some(c) = b.as_const() {
                 match a {
-                    Expr::Stack(k) => return Some(Expr::Stack(k.wrapping_add(c as i64))),
-                    Expr::Addr(k) if size == 8 => return Some(Expr::Addr(k.wrapping_add(c))),
+                    Expr::Stack(k) => return Some(Expr::Stack(k.wrapping_add(sign_extend(c, size)))),
+                    Expr::Addr(k) if size == f.word => return Some(Expr::Addr(k.wrapping_add(c) & mask(size))),
                     // Stack arrays are addressed from the end of the frame.
                     Expr::Bin(Add, _, x, y) if matches!(**x, Expr::Stack(_)) => {
                         let base = Expr::bin(Add, size, (**x).clone(), b.clone());
@@ -275,7 +275,7 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
                 }
             }
             // Distribute scales over index offsets: (i + 1) * 4 is i*4 + 4.
-            if size == 8 {
+            if size == f.word {
                 if let (Expr::Bin(inner @ (Add | Sub), _, x, y), Some(c)) = (a, b.as_const()) {
                     if let Some(k) = y.as_const() {
                         let product = Expr::bin(Mul, size, (**x).clone(), b.clone());
@@ -290,7 +290,7 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
             }
             // Small left shifts of a computed value are multiplications.
             if let Some(c) = b.as_const() {
-                if size == 8 && c <= 4 || matches!(a, Expr::Bin(Mul | Add | Sub, ..)) && c <= 6 {
+                if size == f.word && c <= 4 || matches!(a, Expr::Bin(Mul | Add | Sub, ..)) && c <= 6 {
                     return Some(Expr::bin(Mul, size, a.clone(), Expr::int(1 << c, size)));
                 }
             }
@@ -736,7 +736,7 @@ pub fn lane(e: &Expr, offset: u32, size: u8, f: &Func) -> Option<Expr> {
             let addr = if offset == 0 {
                 (**addr).clone()
             } else {
-                Expr::bin(Bin::Add, 8, (**addr).clone(), Expr::int(u64::from(offset / 8), 8))
+                Expr::bin(Bin::Add, f.word, (**addr).clone(), Expr::int(u64::from(offset / 8), f.word))
             };
             Some(Expr::load(addr, size))
         }
@@ -980,7 +980,7 @@ mod tests {
 
     fn func() -> Func {
         let var = Var { size: 4, float: false, origin: Origin::Temp, param: None };
-        Func { addr: 0, blocks: Vec::new(), vars: vec![var; 4] }
+        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4] }
     }
 
     fn check(mut e: Expr, expected: Expr) {

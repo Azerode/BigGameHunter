@@ -6,7 +6,7 @@ use super::simplify::simplify;
 use crate::image::Image;
 use crate::model::SwitchTable;
 use crate::x64::Insn;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 const MAX_CASES: u64 = 4096;
 
@@ -64,9 +64,9 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         return None;
     }
 
-    let mut func = Func { addr: 0, blocks: Vec::new(), vars: Vec::new() };
+    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new() };
     for _ in 0..LOCATIONS {
-        func.new_var(8, Origin::Temp);
+        func.new_var(func.word, Origin::Temp);
     }
     let mut lifter = Lifter::new(&mut func);
     for insn in before.iter().rev().copied().chain(window) {
@@ -74,8 +74,8 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     }
     let super::lift::Flow::Jump(None, Some(mut target)) = lifter.insn(code.get(&at)?) else { return None };
     let stmts = std::mem::take(&mut lifter.stmts);
-    let mut state: HashMap<VarId, Expr> = HashMap::new();
-    let resolve = |e: &mut Expr, state: &HashMap<VarId, Expr>| {
+    let mut state: BTreeMap<VarId, Expr> = BTreeMap::new();
+    let resolve = |e: &mut Expr, state: &BTreeMap<VarId, Expr>| {
         e.visit_mut(&mut |e| {
             if let Expr::Var(v) = e {
                 if let Some(value) = state.get(v) {
@@ -101,7 +101,10 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     for i in 0..count {
         let t = match entry {
             Entry::Offset(base) => base.wrapping_add(sign_extend(image.read_uint(table + i * 4, 4)?, 4) as u64),
-            Entry::Address => image.read_uint(table + i * 8, 8)?,
+            Entry::Address => {
+                let word = u64::from(image.abi.word());
+                image.read_uint(table + i * word, word)?
+            },
         };
         if !image.is_code(t) {
             return None;
@@ -142,9 +145,19 @@ fn scaled(e: &Expr, scale: u64) -> Option<(u64, &Expr)> {
 
 fn parts(target: &Expr) -> Option<(u64, Entry, &Expr)> {
     match target {
-        Expr::Load { addr, size: 8, .. } => {
-            let (table, index) = scaled(addr, 8)?;
+        Expr::Load { addr, size: size @ (4 | 8), .. } => {
+            let (table, index) = scaled(addr, u64::from(*size))?;
             Some((table, Entry::Address, index))
+        }
+        // Position independent x86 code stores distances from its base register.
+        Expr::Bin(Bin::Add, 4, a, b) => {
+            for (base, offset) in [(a, b), (b, a)] {
+                if let (Some(base), Expr::Load { addr, size: 4, .. }) = (constant(base), &**offset) {
+                    let (table, index) = scaled(addr, 4)?;
+                    return Some((table, Entry::Offset(base), index));
+                }
+            }
+            None
         }
         Expr::Bin(Bin::Add, 8, a, b) => {
             for (base, offset) in [(a, b), (b, a)] {

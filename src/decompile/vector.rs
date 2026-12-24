@@ -71,8 +71,9 @@ impl Lifter<'_> {
             return None;
         }
         let addr = self.address(m);
-        let at = |i: u8| if i == 0 { addr.clone() } else { Expr::bin(Bin::Add, 8, addr.clone(), Expr::int(u64::from(i * size), 8)) };
-        Some((0..count).map(|i| self.temp(Expr::load(at(i), size))).collect())
+        let at = |i: u8| if i == 0 { addr.clone() } else { self.after(addr.clone(), self.word(u64::from(i * size))) };
+        let places: Vec<Expr> = (0..count).map(at).collect();
+        Some(places.into_iter().map(|a| self.temp(Expr::load(a, size))).collect())
     }
 
     fn lane(&self, n: usize, i: u8, size: u8) -> Expr {
@@ -264,8 +265,9 @@ impl Lifter<'_> {
                 (Some(r), _) => Some((0..8 / size).map(|i| s.lane(r, i, size)).collect()),
                 (None, Operand::Mem(m)) => {
                     let addr = s.address(m);
-                    let at = |i: u8| Expr::bin(Bin::Add, 8, addr.clone(), Expr::int(u64::from(i * size), 8));
-                    Some((0..8 / size).map(|i| s.temp(Expr::load(at(i), size))).collect())
+                    let at = |i: u8| s.after(addr.clone(), s.word(u64::from(i * size)));
+                    let places: Vec<Expr> = (0..8 / size).map(at).collect();
+                    Some(places.into_iter().map(|a| s.temp(Expr::load(a, size))).collect())
                 }
                 _ => None,
             }

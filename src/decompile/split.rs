@@ -4,7 +4,7 @@
 use super::graph::{remove_unreachable, Dominators};
 use super::ir::*;
 use super::structure::{choose_exits, count_gotos, structure_with};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest piece worth copying, in statements and branches.
 const LARGEST_PIECE: usize = 10;
@@ -39,7 +39,7 @@ fn copy_piece(func: &mut Func, blocks: &[BlockId], preds: &[BlockId]) {
     let start = blocks[0];
     for &p in &preds[1..] {
         let first = func.blocks.len();
-        let new: HashMap<BlockId, BlockId> = blocks.iter().enumerate().map(|(i, &b)| (b, first + i)).collect();
+        let new: BTreeMap<BlockId, BlockId> = blocks.iter().enumerate().map(|(i, &b)| (b, first + i)).collect();
         for b in blocks {
             let mut copy = func.blocks[*b].clone();
             for t in copy.term.targets_mut() {
@@ -67,7 +67,7 @@ pub fn avoid_gotos(func: &mut Func) {
     let length = |f: &Func| f.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>();
     let mut room = length(func) / 2 + 12;
     let mut attempts = 60_000 / (func.blocks.len() + 20);
-    let mut refused: HashSet<(u64, usize)> = HashSet::new();
+    let mut refused: BTreeSet<(u64, usize)> = BTreeSet::new();
     'again: while best > 0 {
         let dom = Dominators::new(func);
         let preds = func.predecessors();

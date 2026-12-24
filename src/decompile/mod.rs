@@ -29,13 +29,13 @@ use crate::model::{Function, Program};
 use build::StackObject;
 use ir::*;
 use signature::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Context<'a> {
     pub program: &'a Program,
-    signatures: HashMap<u64, Signature>,
+    signatures: BTreeMap<u64, Signature>,
     /// Registers each function changes, itself or through its calls, as bits.
-    changes: HashMap<u64, u64>,
+    changes: BTreeMap<u64, u64>,
 }
 
 impl Context<'_> {
@@ -55,7 +55,7 @@ impl Context<'_> {
         match (&call.callee, call.declared(index)) {
             (_, Some(CType::Pointer(t))) => match **t {
                 CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),
-                CType::Pointer(_) => Some(8),
+                CType::Pointer(_) => Some(u64::from(self.program.image.abi.word())),
                 _ => None,
             },
             (Callee::Address(a), _) => self.signatures.get(a)?.params.get(index)?.extent,
@@ -96,11 +96,11 @@ struct Leaves {
     calls: Vec<u64>,
 }
 
-pub fn decompile(program: &Program, only: Option<&HashSet<u64>>) -> Output {
+pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
     let order = callees_first(program, only);
     let changes = build::changed_registers(program, &order);
-    let mut cx = Context { program, signatures: HashMap::new(), changes };
-    let mut facts: HashMap<u64, Facts> = HashMap::new();
+    let mut cx = Context { program, signatures: BTreeMap::new(), changes };
+    let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
     let mut failed: BTreeSet<u64> = BTreeSet::new();
     for &addr in &order {
         let Some((_, f)) = guarded(|| analyse(&program.functions[&addr], &cx, None, None)) else {
@@ -188,12 +188,12 @@ fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Op
 }
 
 /// Functions to decompile, called functions before their callers.
-fn callees_first(program: &Program, only: Option<&HashSet<u64>>) -> Vec<u64> {
+fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
     let own: Vec<&Function> = program.own_functions().collect();
-    let own_set: HashSet<u64> = own.iter().map(|f| f.addr).collect();
+    let own_set: BTreeSet<u64> = own.iter().map(|f| f.addr).collect();
     let roots: Vec<u64> =
         own.iter().map(|f| f.addr).filter(|a| only.is_none_or(|o| o.contains(a))).collect();
-    let mut seen: HashSet<u64> = HashSet::new();
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
     let mut order = Vec::new();
     for root in roots {
         if !seen.insert(root) {
@@ -249,7 +249,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         }
     }
     // Before the result is known, keep what the function seems to compute.
-    let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(8) };
+    let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(abi.word()) };
     set_return_values(&mut func, returns.unwrap_or(provisional));
     for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
         func.vars[v].param = Some(i);
@@ -293,7 +293,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
                 };
                 let float = matches!(place, Place::Register(r) if r >= VECTOR) || var.is_some_and(|v| func.vars[v].float);
                 let saved = built.save_order.iter().find(|s| Place::Register(s.0) == place).map(|s| s.1);
-                let size = var.map(|v| func.vars[v].size).or(saved).unwrap_or(8);
+                let size = var.map(|v| func.vars[v].size).or(saved).unwrap_or(abi.word());
                 params.push(Param { place, size, float, extent: var.and_then(|v| pointer_extent(&func, v)) });
                 param_vars.push(var);
             }
@@ -338,10 +338,10 @@ fn ends_with_nop(source: &Function) -> bool {
 }
 
 fn result_leaves(func: &Func, which: usize) -> Leaves {
-    let mut definition: HashMap<VarId, &Stmt> = HashMap::new();
-    let mut phi: HashMap<VarId, &Phi> = HashMap::new();
-    let mut other_use: HashSet<VarId> = HashSet::new();
-    let mut call_of: HashMap<VarId, u64> = HashMap::new();
+    let mut definition: BTreeMap<VarId, &Stmt> = BTreeMap::new();
+    let mut phi: BTreeMap<VarId, &Phi> = BTreeMap::new();
+    let mut other_use: BTreeSet<VarId> = BTreeSet::new();
+    let mut call_of: BTreeMap<VarId, u64> = BTreeMap::new();
     let mut queue: Vec<&Expr> = Vec::new();
     for b in &func.blocks {
         for p in &b.phis {
@@ -381,7 +381,7 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
     }
     let mut out = Leaves::default();
     let mut constant = false;
-    let mut seen: HashSet<VarId> = HashSet::new();
+    let mut seen: BTreeSet<VarId> = BTreeSet::new();
     while let Some(e) = queue.pop() {
         let Expr::Var(v) = e else { continue };
         if !seen.insert(*v) {
@@ -414,6 +414,7 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
             }
             // Zero is loaded in the same way for every type.
             Expr::Const(0, _) => continue,
+            _ if which == 0 => func.word,
             _ => 8,
         };
         out.size = out.size.max(Some(size));
@@ -432,10 +433,10 @@ fn own_result(f: &Facts) -> Returns {
     }
 }
 
-fn decide_returns(program: &Program, facts: &HashMap<u64, Facts>) -> HashMap<u64, Returns> {
-    let mut out: HashMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
+fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u64, Returns> {
+    let mut out: BTreeMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
     // Callers that only read the low bits show the real size of a result.
-    let mut widest: HashMap<u64, u8> = HashMap::new();
+    let mut widest: BTreeMap<u64, u8> = BTreeMap::new();
     for (callee, kind) in facts.values().flat_map(|f| &f.used_results) {
         if let Returns::Int(s) = kind {
             let w = widest.entry(*callee).or_default();
@@ -490,15 +491,15 @@ fn decide_returns(program: &Program, facts: &HashMap<u64, Facts>) -> HashMap<u64
         }
         // Some functions have a fixed role, and their result is always used.
         if let Some(p) = program.pack.role(&program.functions[addr].name, &program.image) {
-            *r = Returns::Int(p.result.size());
+            *r = Returns::Int(p.result.size(program.image.abi.word()));
         }
     }
     out
 }
 
 fn used_results(func: &Func) -> Vec<(u64, Returns)> {
-    let mut callee_at: HashMap<u64, u64> = HashMap::new();
-    let mut result: HashMap<VarId, u64> = HashMap::new();
+    let mut callee_at: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut result: BTreeMap<VarId, u64> = BTreeMap::new();
     func.for_each_expr(&mut |e| {
         e.visit(&mut |e| {
             if let Expr::Call(c) = e {
@@ -510,7 +511,7 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     });
     let mut out = Vec::new();
     // Values that only reach a `return` say nothing: the register is always there.
-    let mut look = |e: &Expr, result: &HashMap<VarId, u64>, top: bool| {
+    let mut look = |e: &Expr, result: &BTreeMap<VarId, u64>, top: bool| {
         e.visit(&mut |x| match x {
             Expr::Var(v) => {
                 if let Some(a) = result.get(v) {
@@ -554,12 +555,13 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
 
 /// Keeps the one value the function really returns.
 fn set_return_values(func: &mut Func, returns: Returns) {
+    let word = func.word;
     for b in &mut func.blocks {
         if let Term::Return(values) = &mut b.term {
             let (rax, xmm0) = (values[0].clone(), values[1].clone());
             *values = match returns {
                 Returns::Nothing | Returns::Unknown => Vec::new(),
-                Returns::Int(s) => vec![Expr::cast(Cast::Trunc, 8, s, rax)],
+                Returns::Int(s) => vec![Expr::cast(Cast::Trunc, word, s, rax)],
                 Returns::Float(s) => {
                     vec![Expr::cast(Cast::BitsToFloat, s, s, Expr::cast(Cast::Trunc, 8, s, xmm0))]
                 }
@@ -630,7 +632,7 @@ fn parameter_places(
 /// Size of the memory behind a pointer, when it is only read and written at
 /// fixed positions.
 fn pointer_extent(func: &Func, v: VarId) -> Option<u64> {
-    if func.vars[v].size != 8 || func.vars[v].float {
+    if func.vars[v].size != func.word || func.vars[v].float {
         return None;
     }
     let mut extent = 0;

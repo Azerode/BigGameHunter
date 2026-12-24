@@ -420,6 +420,8 @@ pub const LOCATIONS: usize = 49;
 #[derive(Debug, Clone)]
 pub struct Func {
     pub addr: u64,
+    /// Size of an address in bytes.
+    pub word: u8,
     pub blocks: Vec<Block>,
     pub vars: Vec<Var>,
 }
@@ -443,7 +445,7 @@ impl Func {
     pub fn size_of(&self, e: &Expr) -> u8 {
         match e {
             Expr::Const(_, s) | Expr::Float(_, s) | Expr::Unknown(s, _) => *s,
-            Expr::Addr(_) | Expr::Stack(_) => 8,
+            Expr::Addr(_) | Expr::Stack(_) => self.word,
             Expr::Var(v) => self.vars[*v].size,
             Expr::Load { size, .. } => *size,
             Expr::Un(Un::LogNot, ..) | Expr::Cond(..) => 1,
