@@ -196,6 +196,8 @@ pub enum Shape {
     WiderThree,
     /// Elements of `d` are half those of `n`.
     Shorter,
+    /// As `Shorter`, from `n` and `m`.
+    ShorterThree,
     LongerShift,
     ShorterShift,
     /// Compares with zero.
@@ -220,6 +222,7 @@ pub enum Shape {
     ScalarByElement,
     /// `imm` is a position in bytes.
     Position,
+    /// Bytes of `d` are chosen by `m` among those of `imm` registers from `n`.
     Table,
     /// Reads or writes `m` registers, one after the other.
     Load,
@@ -340,11 +343,19 @@ pub fn common_condition(cond: u8) -> u8 {
 /// the start of a page, then the position in it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Addresses {
-    /// By register number. The last one is never known.
+    /// By register number. The last one is the stack pointer.
     known: [Option<u64>; 32],
 }
 
 impl Addresses {
+    /// Follows positions in the stack frame as well. `top` stands for the stack
+    /// pointer at the start of the function.
+    pub fn with_stack(top: u64) -> Self {
+        let mut all = Self::default();
+        all.known[usize::from(LAST)] = Some(top);
+        all
+    }
+
     pub fn get(&self, register: u8) -> Option<u64> {
         self.known[usize::from(register & 31)]
     }
@@ -359,9 +370,16 @@ impl Addresses {
     pub fn place(&self, address: Address) -> Option<u64> {
         match address {
             Address::Fixed(a) => Some(a),
-            Address::Offset { n, by } => Some(self.get(n)?.wrapping_add(by as u64)),
+            Address::Offset { n, by } | Address::Before { n, by } => Some(self.get(n)?.wrapping_add(by as u64)),
+            Address::After { n, .. } => self.get(n),
             _ => None,
         }
+    }
+
+    /// New value of the base register of an access that moves it.
+    fn moved_base(&self, op: &Op) -> Option<(u8, Option<u64>)> {
+        let Op::Access(Access { address: Address::Before { n, by } | Address::After { n, by }, .. }) = *op else { return None };
+        Some((n, self.get(n).map(|a| a.wrapping_add(by as u64))))
     }
 
     /// Notes what an instruction changes. Returns the register and the address
@@ -371,18 +389,33 @@ impl Addresses {
             Op::Address { d, to, .. } => (d, Some(to)),
             Op::AddSub { sub, flags: false, size: 8, d, n, b: Source::Imm(v) } => {
                 let by = if sub { v.wrapping_neg() } else { v };
-                (d, self.get(n).map(|a| a.wrapping_add(by)))
+                let to = self.get(n).map(|a| a.wrapping_add(by));
+                if d == LAST {
+                    self.known[usize::from(LAST)] = to;
+                    return None;
+                }
+                (d, to)
             }
-            Op::Logic { op: Logic::Or, not: false, size: 8, d, n: LAST, b: Source::Shifted { m, by: 0, .. }, .. } => (d, self.get(m)),
+            Op::Logic { op: Logic::Or, not: false, size: 8, d, n: LAST, b: Source::Shifted { m, by: 0, .. }, .. } if m != LAST => {
+                (d, self.get(m))
+            }
             Op::Access(a) if a.load && !a.vector && a.size == 8 && a.second.is_none() => {
                 (a.t, self.place(a.address).and_then(read))
             }
             _ => {
+                let moved = self.moved_base(op);
                 written(op).into_iter().for_each(|r| self.set(r, None));
+                if let Some((n, to)) = moved {
+                    self.known[usize::from(n & 31)] = to;
+                }
                 return None;
             }
         };
+        let moved = self.moved_base(op);
         written(op).into_iter().for_each(|r| self.set(r, None));
+        if let Some((n, to)) = moved {
+            self.known[usize::from(n & 31)] = to;
+        }
         self.set(d, value);
         Some((d, value?))
     }

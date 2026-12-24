@@ -6,7 +6,7 @@ use super::signature::*;
 use super::simplify::simplify;
 use super::stackargs::{self, Outgoing};
 use super::{pairs, Context, x87};
-use crate::arm64::{self, Address, Op};
+use crate::arm64::{self, Addresses, Op};
 use crate::ctype::CType;
 use crate::image::Abi;
 use crate::model::{Function, Program, IMPORTED};
@@ -93,31 +93,37 @@ pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
     (extra < registers.len()).then_some(registers.len() - extra)
 }
 
-/// ARM64 functions save the registers without testing anything.
+/// ARM64 functions save the registers without testing anything, the general
+/// ones just below the parameters on the stack.
 fn variadic_arm64(source: &Function, abi: Abi) -> Option<usize> {
-    let mut saved: BTreeMap<u8, i64> = BTreeMap::new();
-    let mut vectors = 0;
-    for i in source.instructions().take(60).take_while(|i| i.name != "call") {
-        let Op::Access(a) = arm64::decode(i.word, i.addr) else { continue };
-        let Address::Offset { n: arm64::LAST, by } = a.address else { continue };
-        if a.load {
-            continue;
-        }
-        for (t, by) in [Some(a.t), a.second].into_iter().flatten().zip([by, by + i64::from(a.size)]) {
-            if a.vector && a.size == 16 && t < 8 {
-                vectors += 1;
-            } else if !a.vector && a.size == 8 && t < 8 {
-                saved.entry(t).or_insert(by);
+    const TOP: u64 = 1 << 40;
+    let mut known = Addresses::with_stack(TOP);
+    let mut saved: BTreeMap<u8, u64> = BTreeMap::new();
+    let mut vectors: BTreeSet<u8> = BTreeSet::new();
+    let mut reads_stack = false;
+    for i in source.instructions().take(80).take_while(|i| i.name != "call") {
+        let op = arm64::decode(i.word, i.addr);
+        if let Op::Access(a) = op {
+            for (t, by) in [Some(a.t), a.second].into_iter().flatten().zip([0, u64::from(a.size)]) {
+                let Some(at) = known.place(a.address).filter(|_| !a.load && t < 8) else { continue };
+                if a.vector && a.size == 16 {
+                    vectors.insert(t);
+                } else if !a.vector && a.size == 8 {
+                    saved.entry(t).or_insert(at + by);
+                }
             }
         }
+        // The other arguments start there.
+        reads_stack |= known.step(&op, &|_| None).is_some_and(|k| k.1 == TOP);
     }
-    // Windows passes everything in general registers.
-    if vectors < 8 && abi == Abi::Arm64 {
-        return None;
-    }
-    let end = *saved.get(&7)?;
-    let extra = (0..8).take_while(|n| saved.get(&(7 - n)) == Some(&(end - 8 * i64::from(*n)))).count();
-    (extra >= if abi == Abi::Arm64 { 1 } else { 4 } && extra < 8).then_some(8 - extra)
+    // GCC leaves out the last ones when the function reads few arguments. Clang
+    // puts them elsewhere, but saves the vector registers as well.
+    let last = saved.iter().find(|s| reads_stack && *s.1 == TOP - 8).map(|s| *s.0);
+    let last = last.or_else(|| (vectors.len() == 8 && abi == Abi::Arm64).then_some(7))?;
+    let end = *saved.get(&last)?;
+    let extra = (0..=last).take_while(|n| saved.get(&(last - n)) == Some(&(end - 8 * u64::from(*n)))).count();
+    let named = usize::from(last) + 1 - extra;
+    (named > 0).then_some(named)
 }
 
 /// Registers each function changes, itself or through the functions it calls.
@@ -489,18 +495,13 @@ fn evaluate(e: &Expr, state: &State, word: u8) -> Option<Known> {
         Expr::Stack(k) => Some(Known::Stack(*k)),
         Expr::Unknown(s, STACK_GUARD) if *s == word => Some(Known::Guard),
         Expr::Var(v) => state[*v],
-        Expr::Load { addr, size: 4, .. } if word == 4 => match evaluate(addr, state, word)? {
+        Expr::Load { addr, size, .. } if *size == word => match evaluate(addr, state, word)? {
             Known::Stack(k) => state.slots.get(&k).copied(),
+            Known::Addr(a) if Some(a) == state.guard.value => Some(Known::Guard),
+            Known::Addr(a) if Some(a) == state.guard.slot => Some(Known::GuardAddress),
+            Known::GuardAddress => Some(Known::Guard),
             _ => None,
         },
-        Expr::Load { addr, size: 8, .. } if word == 8 && (state.guard.value.is_some() || state.guard.slot.is_some()) => {
-            match evaluate(addr, state, word)? {
-                Known::Addr(a) if Some(a) == state.guard.value => Some(Known::Guard),
-                Known::Addr(a) if Some(a) == state.guard.slot => Some(Known::GuardAddress),
-                Known::GuardAddress => Some(Known::Guard),
-                _ => None,
-            }
-        }
         Expr::Cast(kind @ (Cast::Zext | Cast::Sext | Cast::Trunc), from, to, x) => match evaluate(x, state, word)? {
             Known::Const(v) if *kind == Cast::Sext => Some(Known::Const(sign_extend(v, *from) as u64 & mask(*to))),
             Known::Const(v) => Some(Known::Const(v & mask(*to))),
@@ -563,12 +564,12 @@ impl State {
     fn apply(&mut self, s: &Stmt, word: u8) {
         match s {
             Stmt::Assign(v, e) => self.set(*v, evaluate(e, self, word)),
-            Stmt::Store { addr, size, value, .. } if word == 4 => {
+            Stmt::Store { addr, size, value, .. } => {
                 let Some(Known::Stack(k)) = evaluate(addr, self, word) else { return };
                 let end = k + i64::from(*size);
-                self.slots.retain(|&at, _| at >= end || at + 4 <= k);
+                self.slots.retain(|&at, _| at >= end || at + i64::from(word) <= k);
                 let value = evaluate(value, self, word);
-                if let Some(known @ (Known::Stack(_) | Known::Addr(_))) = value.filter(|_| *size == 4) {
+                if let Some(known @ (Known::Stack(_) | Known::Addr(_))) = value.filter(|_| *size == word) {
                     if k < self.limit || matches!(known, Known::Addr(a) if Some(a) == self.got) {
                         self.slots.insert(k, known);
                     }
@@ -676,7 +677,10 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
     let abi = cx.program.image.abi;
     let guard = if abi.is_arm64() { guard_places(cx) } else { Guard::default() };
     let mut inputs = known_values(func, abi, i64::MIN, None, guard);
-    if word == 4 {
+    let addresses = func.blocks.iter().flat_map(|b| &b.stmts).any(|s| {
+        matches!(s, Stmt::Store { addr: Expr::Var(_) | Expr::Bin(..), size, .. } if *size == word)
+    });
+    if addresses {
         inputs = known_values(func, abi, lowest_address(func, &inputs), got, guard);
     }
     for b in 0..func.blocks.len() {

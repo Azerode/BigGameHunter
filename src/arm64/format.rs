@@ -195,6 +195,10 @@ fn vector(i: &Vector) -> String {
         Shape::LongerThree => format!("{name}{second} {}, {}, {}", wide(d), half(n), half(m)),
         Shape::WiderThree => format!("{name}{second} {}, {}, {}", wide(d), wide(n), half(m)),
         Shape::Shorter => format!("{name}{second} {}, {}", all(d), lanes(n, lane * 2, true)),
+        Shape::ShorterThree => {
+            let from = |x| lanes(x, lane * 2, true);
+            format!("{name}{second} {}, {}, {}", all(d), from(n), from(m))
+        }
         Shape::LongerShift if imm == 0 => format!("{}xtl{second} {}, {}", &name[..1], wide(d), half(n)),
         Shape::LongerShift => format!("{name}{second} {}, {}, #{imm}", wide(d), half(n)),
         Shape::ShorterShift => format!("{name}{second} {}, {}, #{imm}", all(d), lanes(n, lane * 2, true)),
@@ -218,7 +222,11 @@ fn vector(i: &Vector) -> String {
         Shape::ByElement => format!("{name} {}, {}, {}", all(d), all(n), element(m, lane, imm)),
         Shape::ScalarByElement => format!("{name} {}, {}, {}", v(d, lane), v(n, lane), element(m, lane, imm)),
         Shape::Position => format!("{name} {}, {}, {}, #{imm}", all(d), all(n), all(m)),
-        Shape::Table => format!("{name} {}, {{{}}}, {}", all(d), lanes(n, 1, true), all(m)),
+        Shape::Table => {
+            let first = lanes(n, 1, true);
+            let list = if imm == 1 { first } else { format!("{first}-{}", lanes((n + imm as u8 - 1) & 31, 1, true)) };
+            format!("{name} {}, {{{list}}}, {}", all(d), all(m))
+        }
         Shape::Load | Shape::Store | Shape::LoadAfter | Shape::StoreAfter | Shape::LoadAll => {
             let count = if i.shape == Shape::LoadAll { 1 } else { m };
             let list: Vec<String> = (0..count).map(|k| all((d + k) & 31)).collect();

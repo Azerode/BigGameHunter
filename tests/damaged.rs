@@ -77,7 +77,7 @@ fn damaged_files_never_crash() {
         let start = Instant::now();
         let result = std::panic::catch_unwind(|| {
             let Ok(image) = Image::load(&bytes) else { return Vec::new() };
-            if !matches!(image.arch, Arch::X86 | Arch::X64) {
+            if !matches!(image.arch, Arch::X86 | Arch::X64 | Arch::Arm64) {
                 return Vec::new();
             }
             let program = Program::analyse(image);

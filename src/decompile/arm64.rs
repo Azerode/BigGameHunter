@@ -322,6 +322,15 @@ impl Lifter<'_> {
         if i.word >> 25 & 7 == 7 {
             self.set(VECTOR + d, Expr::Unknown(8, 0));
             self.set(VECTOR_HIGH + d, Expr::Unknown(8, 0));
+        } else if i.word >> 25 & 0x5f == 0b0000110 {
+            // Loads and stores of several vectors, which may move the address.
+            for n in (d..d + 4).filter(|_| i.word >> 22 & 1 == 1) {
+                self.set(VECTOR + n % 32, Expr::Unknown(8, 0));
+                self.set(VECTOR_HIGH + n % 32, Expr::Unknown(8, 0));
+            }
+            if i.word >> 23 & 1 == 1 {
+                self.set(usize::from(location((i.word >> 5) as u8 & 31)), Expr::Unknown(8, 0));
+            }
         } else if d != usize::from(LAST) {
             self.set(usize::from(location(d as u8)), Expr::Unknown(8, 0));
         }
@@ -404,6 +413,13 @@ impl Lifter<'_> {
                     Unary::ReverseBits => Expr::un(Un::ReverseBits, size, a),
                     Unary::ReverseBytes(group) if group == size => Expr::un(Un::Bswap, size, a),
                     Unary::ReverseBytes(4) => Expr::bin(Bin::Ror, 8, Expr::un(Un::Bswap, 8, a), number(32, 8)),
+                    Unary::ReverseBytes(_) if size == 4 => {
+                        let a = self.temp(a);
+                        let half = |e: Expr| Expr::cast(Cast::Zext, 2, 4, Expr::un(Un::Bswap, 2, Expr::cast(Cast::Trunc, 4, 2, e)));
+                        let sixteen = || number(16, 4);
+                        let high = half(Expr::bin(Bin::Shr, 4, a.clone(), sixteen()));
+                        Expr::bin(Bin::Or, 4, half(a), Expr::bin(Bin::Shl, 4, high, sixteen()))
+                    }
                     Unary::ReverseBytes(_) => {
                         let a = self.temp(a);
                         let part = |op, keep: u64| {

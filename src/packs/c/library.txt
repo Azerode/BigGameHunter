@@ -1,4 +1,6 @@
 # stdio.h
+int __overflow(FILE *, int)
+int __uflow(FILE *)
 int printf(const char *, ...)
 int fprintf(FILE *, const char *, ...)
 int dprintf(int, const char *, ...)

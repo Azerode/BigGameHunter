@@ -187,6 +187,7 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
         optimize::merge_blocks(&mut body.func);
         split::avoid_gotos(&mut body.func);
         name_ends(&mut body);
+        name_global_ends(&mut body.func, program);
         body
     });
     for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
@@ -223,6 +224,35 @@ fn name_ends(body: &mut Body) {
                     *(if end == 0 { &mut *a } else { &mut *b }) = Box::new(place);
                     return;
                 }
+            }
+        })
+    });
+}
+
+/// The same for global data.
+fn name_global_ends(func: &mut Func, program: &Program) {
+    // Where each pointer starts; `None` when there are several places.
+    let mut starts: BTreeMap<VarId, Option<u64>> = BTreeMap::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, Expr::Addr(a)) = s {
+            starts.entry(*v).and_modify(|x| *x = x.filter(|x| x == a)).or_insert(Some(*a));
+        }
+    }
+    let word = func.word;
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Bin(op, _, a, b) = e else { return };
+            if !op.is_compare() {
+                return;
+            }
+            let (v, other) = if matches!(**a, Expr::Var(_)) { (&**a, b) } else { (&**b, a) };
+            let (Expr::Var(v), Expr::Addr(end)) = (v, &**other) else { return };
+            let Some(from) = starts.get(v).copied().flatten().filter(|from| from < end) else { return };
+            let start = program.object_containing(from).unwrap_or(from);
+            let size = program.objects.get(&start).map_or(0, |o| o.1);
+            let section = |a| program.image.section_at(a).map(|s| s.addr);
+            if section(start) == section(end - 1) && (size == 0 || start + size == *end) {
+                **other = Expr::bin(Bin::Add, word, Expr::Addr(start), Expr::int(end - start, word));
             }
         })
     });
@@ -332,7 +362,9 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     // Before the result is known, keep what the function seems to compute.
     let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(abi.word()) };
     // The first parameter and the result share a register.
-    if abi == Abi::X86 || abi.is_arm64() {
+    // Once callers show that there is a result, it may be that parameter.
+    let decided = matches!(returns, Some(Returns::Int(_))) && abi.is_arm64();
+    if abi == Abi::X86 || abi.is_arm64() && !decided {
         if let Some(&eax) = received.get(&0) {
             forget_returned(&mut func, eax);
         }
@@ -758,13 +790,34 @@ fn set_return_values(func: &mut Func, returns: Returns) {
 /// Removes guessed arguments that turn out to have no known value, or that are
 /// only what the registers held when the function started.
 fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>]) -> bool {
+    // Around a loop, a register can hold either of those.
+    let phis: Vec<&Phi> = func.blocks.iter().flat_map(|b| &b.phis).collect();
+    let mut leftovers: BTreeSet<VarId> = phis.iter().map(|p| p.var).collect();
+    loop {
+        let before = leftovers.len();
+        for p in &phis {
+            let leftover = |e: &Expr| match e {
+                Expr::Unknown(..) => true,
+                Expr::Var(v) => leftovers.contains(v) || passed_on.contains(&Some(*v)),
+                _ => false,
+            };
+            if !p.args.iter().all(|a| leftover(&a.1)) {
+                leftovers.remove(&p.var);
+            }
+        }
+        if leftovers.len() == before {
+            break;
+        }
+    }
     let mut changed = false;
     func.for_each_expr_mut(&mut |e| {
         e.visit_mut(&mut |e| {
             if let Expr::Call(c) = e {
                 let first = c.args.iter().enumerate().skip(c.guessed_from).position(|(i, a)| {
-                    let untouched = matches!(a, Expr::Var(v) if passed_on.get(i) == Some(&Some(*v)));
-                    untouched || a.any(&mut |a| matches!(a, Expr::Unknown(..)))
+                    // Hardened functions lost up to three arguments, so positions may differ.
+                    let untouched = matches!(a, Expr::Var(v) if passed_on.iter().skip(i).take(4).any(|p| *p == Some(*v)));
+                    let leftover = matches!(a, Expr::Var(v) if leftovers.contains(v));
+                    untouched || leftover || a.any(&mut |a| matches!(a, Expr::Unknown(..)))
                 });
                 if let Some(n) = first {
                     c.args.truncate(c.guessed_from + n);

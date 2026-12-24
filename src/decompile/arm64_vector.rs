@@ -370,6 +370,22 @@ impl Lifter<'_> {
                 let out = if full { self.elements(d, size, false).into_iter().chain(new).collect() } else { new };
                 self.set_elements(d, size, out);
             }
+            Shape::ShorterThree => {
+                let wide = size * 2;
+                let width = u64::from(size) * 8;
+                let op = if name.contains("add") { Bin::Add } else { Bin::Sub };
+                let pairs = self.elements(n, wide, true).into_iter().zip(self.elements(m, wide, true));
+                let new = pairs.map(|(a, b)| {
+                    let mut all = Expr::bin(op, wide, a, b);
+                    if name.starts_with('r') {
+                        all = Expr::bin(Bin::Add, wide, all, Expr::int(1 << (width - 1), wide));
+                    }
+                    Expr::cast(Cast::Trunc, wide, size, Expr::bin(Bin::Shr, wide, all, Expr::int(width, wide)))
+                });
+                let new: Lanes = new.collect();
+                let out = if full { self.elements(d, size, false).into_iter().chain(new).collect() } else { new };
+                self.set_elements(d, size, out);
+            }
             Shape::Longer => {
                 let out: Lanes = match name {
                     "fcvtl" => {
@@ -447,14 +463,54 @@ impl Lifter<'_> {
                 let out = a.into_iter().chain(b).skip(imm as usize / usize::from(unit)).take(count).collect();
                 self.set_elements(d, unit, out);
             }
-            // The order of the elements is only known when the program runs.
-            Shape::Table => return None,
+            Shape::Table => {
+                let halves: Vec<Expr> = (0..imm as usize)
+                    .flat_map(|i| [VECTOR, VECTOR_HIGH].map(|place| Expr::Var(place + (usize::from(n) + i) % 32)))
+                    .collect();
+                let halves = self.keep(halves);
+                let chosen = self.elements(m, 1, full);
+                let mut out = Vec::new();
+                for at in chosen {
+                    let at = self.temp(Expr::cast(Cast::Zext, 1, 8, at));
+                    let shift = Expr::bin(Bin::Shl, 8, Expr::bin(Bin::And, 8, at.clone(), Expr::int(7, 8)), Expr::int(3, 8));
+                    let shift = self.temp(shift);
+                    // Bytes chosen outside the table are zero.
+                    let mut value = Expr::int(0, 1);
+                    for (i, half) in halves.iter().enumerate().rev() {
+                        let byte = Expr::cast(Cast::Trunc, 8, 1, Expr::bin(Bin::Shr, 8, half.clone(), shift.clone()));
+                        let here = Expr::bin(Bin::ULt, 8, at.clone(), Expr::int(i as u64 * 8 + 8, 8));
+                        value = Expr::Select(Box::new(here), Box::new(byte), Box::new(value), 1);
+                    }
+                    out.push(value);
+                }
+                self.set_elements(d, 1, out);
+            }
             Shape::Load | Shape::LoadAfter | Shape::Store | Shape::StoreAfter => {
                 let addr = Expr::Var(usize::from(crate::arm64::location(n)));
                 let addr = self.temp(addr);
                 let step: u64 = if full { 16 } else { 8 };
                 let load = matches!(shape, Shape::Load | Shape::LoadAfter);
-                for i in 0..u64::from(m) {
+                // `ld2` and the like deal the elements out to the registers in turn.
+                let dealt = !name.ends_with('1');
+                if dealt {
+                    let registers: Vec<Lanes> = (0..m).map(|i| self.elements((d + i) & 31, size, full)).collect();
+                    let mut loaded: Vec<Lanes> = vec![Vec::new(); usize::from(m)];
+                    for at in 0..step / u64::from(size) * u64::from(m) {
+                        let (i, element) = ((at % u64::from(m)) as usize, (at / u64::from(m)) as usize);
+                        let place = self.after(addr.clone(), Expr::int(at * u64::from(size), 8));
+                        if load {
+                            let value = self.temp(Expr::load(place, size));
+                            loaded[i].push(value);
+                        } else {
+                            let value = registers[i][element].clone();
+                            self.stmts.push(Stmt::Store { addr: place, size, float: false, value });
+                        }
+                    }
+                    for (i, lanes) in loaded.into_iter().enumerate().filter(|_| load) {
+                        self.set_elements((d + i as u8) & 31, size, lanes);
+                    }
+                }
+                for i in 0..if dealt { 0 } else { u64::from(m) } {
                     let register = usize::from((d + i as u8) & 31);
                     for (by, place) in [(0, VECTOR), (8, VECTOR_HIGH)] {
                         let at = self.after(addr.clone(), Expr::int(i * step + by, 8));

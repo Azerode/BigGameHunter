@@ -358,18 +358,22 @@ fn structures(w: u32) -> Option<Vector> {
         return None;
     }
     if bits(w, 24, 5) == 0b01100 && !bit(w, 21) {
-        let m = match bits(w, 12, 4) {
-            0b0111 => 1,
-            0b1010 => 2,
-            0b0110 => 3,
-            0b0010 => 4,
+        let (m, load, store) = match bits(w, 12, 4) {
+            0b0111 => (1, "ld1", "st1"),
+            0b1010 => (2, "ld1", "st1"),
+            0b0110 => (3, "ld1", "st1"),
+            0b0010 => (4, "ld1", "st1"),
+            _ if lane == 8 && !plain.full => return None,
+            0b1000 => (2, "ld2", "st2"),
+            0b0100 => (3, "ld3", "st3"),
+            0b0000 => (4, "ld4", "st4"),
             _ => return None,
         };
         let (name, shape) = match (bit(w, 22), after) {
-            (true, false) => ("ld1", Shape::Load),
-            (true, true) => ("ld1", Shape::LoadAfter),
-            (false, false) => ("st1", Shape::Store),
-            (false, true) => ("st1", Shape::StoreAfter),
+            (true, false) => (load, Shape::Load),
+            (true, true) => (load, Shape::LoadAfter),
+            (false, false) => (store, Shape::Store),
+            (false, true) => (store, Shape::StoreAfter),
         };
         return Some(Vector { name, shape, m, ..plain });
     }
@@ -741,6 +745,10 @@ fn vector(w: u32) -> Option<Vector> {
         }
         if bit(w, 21) && bits(w, 10, 2) == 0 && !scalar {
             let (name, shape) = match (bits(w, 12, 4), u) {
+                (4, false) => return made("addhn", Shape::ShorterThree).filter(|_| size < 3),
+                (4, true) => return made("raddhn", Shape::ShorterThree).filter(|_| size < 3),
+                (6, false) => return made("subhn", Shape::ShorterThree).filter(|_| size < 3),
+                (6, true) => return made("rsubhn", Shape::ShorterThree).filter(|_| size < 3),
                 (0, false) => ("saddl", Shape::LongerThree),
                 (0, true) => ("uaddl", Shape::LongerThree),
                 (1, false) => ("saddw", Shape::WiderThree),
@@ -795,8 +803,9 @@ fn vector(w: u32) -> Option<Vector> {
             if u && !bit(w, 10) {
                 return made("ext", Shape::Position).map(|v| Vector { imm: u64::from(bits(w, 11, 4)), ..v });
             }
-            if !u && bits(w, 10, 2) == 0 && bits(w, 12, 3) == 0 {
-                return made("tbl", Shape::Table);
+            if !u && bits(w, 10, 2) == 0 && !bit(w, 12) {
+                let count = u64::from(bits(w, 13, 2)) + 1;
+                return made("tbl", Shape::Table).map(|v| Vector { imm: count, ..v });
             }
         }
         return None;
