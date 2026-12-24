@@ -4,11 +4,12 @@ use super::ir::*;
 use super::lift::{Flow, Lifter};
 use super::signature::*;
 use super::simplify::simplify;
-use super::Context;
+use super::stackargs::{self, Outgoing};
+use super::{pairs, Context, x87};
 use crate::ctype::CType;
 use crate::image::Abi;
 use crate::model::{Function, Program};
-use crate::x64::{Insn, Operand, RegClass, RAX, RSP};
+use crate::x64::{Insn, Operand, RegClass, RAX, RDX, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Memory in the stack frame whose address is used, such as an array.
@@ -32,7 +33,8 @@ pub fn build(source: &Function, cx: &Context) -> Built {
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
-            VECTOR..=47 => 8,
+            VECTOR..=47 | FP_STACK..=56 => 8,
+            FP_STATUS => 2,
             _ => func.word,
         };
         func.new_var(size, Origin::Register(n as u8));
@@ -139,6 +141,35 @@ struct PendingCall {
     prepared: usize,
     /// Reached by a jump: the return address is still on the stack.
     tail: bool,
+    /// Most argument slots, when something tells it.
+    limit: Option<usize>,
+}
+
+/// Whether execution continues after a call.
+fn returns(cx: &Context, source: &Function, insn: &Insn, target: Option<u64>) -> bool {
+    let function = target.and_then(|t| cx.program.functions.get(&t));
+    let import = match function {
+        Some(f) if f.forwards.is_none() => return f.returns && !cx.program.pack.never_returns(&f.name),
+        Some(f) => f.forwards.clone(),
+        None => called_import(cx, source, insn),
+    };
+    !import.is_some_and(|n| cx.program.pack.never_returns(&n))
+}
+
+/// Whether the code after an instruction tests its flags for "below".
+fn compares_next(source: &Function, insn: &Insn) -> bool {
+    let mut at = insn.end();
+    for _ in 0..4 {
+        let Some(i) = source.code.get(&at) else { return false };
+        if matches!(i.name, "j" | "set" | "cmov") {
+            return matches!(i.cond, Some(2 | 3 | 12 | 13));
+        }
+        if !matches!(i.name, "mov" | "lea") {
+            return false;
+        }
+        at = i.end();
+    }
+    false
 }
 
 fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingCall> {
@@ -168,12 +199,15 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
         index.insert(t, starts.len() + tails.len());
         tails.push(i);
     }
+    let depths = x87::depths(source, cx);
+    let x87_result = depths.returns;
     let first_tail = starts.len();
     starts.extend(tails.iter().map(|i| i.addr));
 
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
-        let mut lifter = Lifter::new(func);
+        let mut lifter = Lifter::new(func).with_image(&cx.program.image);
+        lifter.depth = depths.before.get(&start).copied().unwrap_or(0);
         let mut term = Term::Stop;
         let mut written: BTreeSet<usize> = BTreeSet::new();
         let mut at = start;
@@ -183,6 +217,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 break;
             };
             let first = lifter.stmts.len();
+            lifter.compares = abi == Abi::X86 && insn.name == "sbb" && compares_next(source, insn);
             let flow = match tail {
                 Some(jump) => Flow::Jump(jump.target(), None),
                 None => lifter.insn(insn),
@@ -196,7 +231,9 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             }
             let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
                 let (callee, signature, name) = resolve_callee(cx, source, insn, target, pointer);
-                let prepared = if signature.is_none() {
+                let cleanup = stackargs::cleanup(cx, source, insn, target, name.as_deref());
+                let on_x87 = depths.results.contains(&insn.addr);
+                let prepared = if signature.is_none() && abi != Abi::X86 {
                     let used = |r: usize| insn.operands.iter().any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
                     int_registers(abi).iter().take_while(|r| written.contains(r) && !used(**r)).count()
                 } else {
@@ -208,6 +245,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     return;
                 }
                 let returns = signature.as_ref().and_then(|s| s.returns).unwrap_or(Returns::Unknown);
+                let returns = match returns {
+                    Returns::Float(s) if on_x87 => Returns::Float(s),
+                    _ if on_x87 => Returns::Float(8),
+                    r => r,
+                };
                 let (size, float) = match returns {
                     Returns::Float(s) => (s, true),
                     Returns::Int(s) => (s, false),
@@ -217,7 +259,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let call = Expr::Call(Box::new(call));
                 let result = lifter.func.new_var(size, Origin::Temp);
                 lifter.func.vars[result].float = float;
-                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail });
+                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail, limit: cleanup.limit });
                 lifter.stmts.push(if returns == Returns::Nothing {
                     Stmt::Eval(call)
                 } else {
@@ -230,6 +272,8 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         continue;
                     }
                     let value = match returns {
+                        Returns::Int(8) if r == RDX as usize && abi == Abi::X86 => pairs::high_half(Expr::Var(result)),
+                        _ if r == RDX as usize && abi == Abi::X86 => Expr::Unknown(4, insn.addr | HIGH_HALF),
                         Returns::Int(_) | Returns::Unknown if r == RAX as usize => {
                             if size <= abi.word() {
                                 Expr::cast(Cast::Zext, size, abi.word(), Expr::Var(result))
@@ -237,7 +281,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                                 Expr::cast(Cast::Trunc, size, abi.word(), Expr::Var(result))
                             }
                         }
-                        Returns::Float(_) if r == VECTOR => {
+                        Returns::Float(_) if r == VECTOR && !on_x87 => {
                             let bits = Expr::cast(Cast::FloatToBits, size, size, Expr::Var(result));
                             Expr::cast(Cast::Zext, size, 8, bits)
                         }
@@ -247,15 +291,38 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     };
                     lifter.stmts.push(Stmt::Assign(r, value));
                 }
+                if on_x87 {
+                    lifter.push_st(Expr::cast(Cast::FloatToFloat, size, 8, Expr::Var(result)));
+                }
+                if cleanup.removed > 0 {
+                    lifter.move_stack(cleanup.removed);
+                }
             };
             let next = insn.end();
             let block_of = |a: u64| index.get(&a).copied();
-            let results = || vec![Expr::Var(RAX as usize), Expr::Var(VECTOR)];
+            let results = || {
+                let mut out = vec![Expr::Var(RAX as usize), Expr::Var(if x87_result { FP_STACK } else { VECTOR })];
+                if abi == Abi::X86 {
+                    out.push(Expr::Var(RDX as usize));
+                }
+                out
+            };
             match flow {
                 Flow::Next => {}
+                // The two ways x86 code finds its own position.
+                Flow::Call(Some(target), _) if abi == Abi::X86 && target == next => {
+                    lifter.push_word(Expr::Addr(next));
+                }
+                Flow::Call(Some(target), _)
+                    if cx.program.functions.get(&target).is_some_and(|f| f.position_register().is_some()) =>
+                {
+                    if let Some(r) = cx.program.functions[&target].position_register() {
+                        lifter.set(r as usize, Expr::Addr(next));
+                    }
+                }
                 Flow::Call(target, pointer) => {
                     call(&mut lifter, target, pointer, false);
-                    if !source.code.contains_key(&next) {
+                    if !source.code.contains_key(&next) || !returns(cx, source, insn, target) {
                         break;
                     }
                 }
@@ -308,7 +375,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
 
 /// The import a call reaches, directly or through a register that only ever
 /// holds that import.
-fn called_import(cx: &Context, source: &Function, insn: &Insn) -> Option<String> {
+pub fn called_import(cx: &Context, source: &Function, insn: &Insn) -> Option<String> {
     let slot = |o: Option<&Operand>| match o {
         Some(Operand::Mem(m)) if m.rip => cx.program.import_at(m.disp as u64),
         _ => None,
@@ -362,6 +429,11 @@ fn resolve_callee(
                     return (Callee::Import(name.to_string()), Some(s), Some(name.to_string()));
                 }
             }
+            if cx.program.image.abi == Abi::X86 && pairs::support_function(&f.name).is_some() {
+                let param = |n| Param { place: Place::Stack(n), size: 8, float: false, extent: None };
+                let signature = Signature { params: vec![param(0), param(2)], returns: Some(Returns::Int(8)), ..Signature::default() };
+                return (Callee::Address(t), Some(signature), None);
+            }
             // The program's own functions win over library names, unless the
             // name belongs to code the compiler added.
             let library = if cx.program.pack.is_runtime(&f.name) { cx.library(&f.name) } else { None };
@@ -378,7 +450,7 @@ fn resolve_callee(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Known {
+pub enum Known {
     Stack(i64),
     Const(u64),
     Addr(u64),
@@ -477,15 +549,35 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
         let mut state = inputs[b].clone().unwrap_or_else(|| vec![None; LOCATIONS]);
         state.resize(count, None);
         let mut stmts = std::mem::take(&mut func.blocks[b].stmts);
-        for (i, s) in stmts.iter_mut().enumerate() {
+        let mut outgoing = Outgoing::default();
+        for i in 0..stmts.len() {
+            let (before, rest) = stmts.split_at_mut(i);
+            let s = &mut rest[0];
             if let Some(p) = pending.iter_mut().find(|p| p.block == b && p.stmt == i) {
                 let (Stmt::Assign(_, Expr::Call(call)) | Stmt::Eval(Expr::Call(call))) = s else { continue };
-                fill_arguments(cx, abi, call, p, &state);
+                if abi == Abi::X86 && p.signature.is_none() {
+                    prepare_stack(p, &outgoing, &state);
+                }
+                fill_arguments(cx, abi, call, p, &state, &outgoing);
+                for a in &mut call.args {
+                    let (Expr::Load { .. } | Expr::Cast(Cast::BitsToFloat, ..)) = a else { continue };
+                    let load = if let Expr::Cast(_, _, _, x) = a { &mut **x } else { a };
+                    let Expr::Load { addr, size, .. } = load else { continue };
+                    let Some(Known::Stack(k)) = evaluate(addr, &state, word) else { continue };
+                    if let Some(value) = outgoing.take(func, before, k, *size).filter(|_| abi == Abi::X86) {
+                        *load = value;
+                    }
+                }
                 for a in &mut call.args {
                     let size = func.size_of(a);
                     if let Some(Known::Const(v)) = evaluate(a, &state, word) {
                         *a = Expr::int(v, size);
                     }
+                }
+            }
+            if let Stmt::Assign(_, e @ Expr::Call(_)) = s {
+                if let Some(whole) = support_operation(cx, e) {
+                    *e = whole;
                 }
             }
             for e in s.exprs_mut() {
@@ -497,11 +589,19 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
                 if let Some(Known::Stack(k)) = known {
                     *e = Expr::Stack(k);
                 }
+                state.resize(state.len().max(*v + 1), None);
                 state[*v] = known;
+            }
+            if abi == Abi::X86 {
+                let known = match s {
+                    Stmt::Store { value, .. } => evaluate(value, &state, word),
+                    _ => None,
+                };
+                outgoing.note(i, s, known);
             }
         }
         // The stack pointer has no meaning in the output.
-        stmts.retain(|s| !matches!(s, Stmt::Assign(v, _) if *v == RSP as usize));
+        stmts.retain(|s| !matches!(s, Stmt::Assign(v, _) if *v == RSP as usize) && !matches!(s, Stmt::Eval(Expr::Const(..))));
         func.blocks[b].stmts = stmts;
         let mut term = std::mem::replace(&mut func.blocks[b].term, Term::Stop);
         for e in term.exprs_mut() {
@@ -509,6 +609,17 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) {
             simplify(e, func);
         }
         func.blocks[b].term = term;
+    }
+}
+
+/// Calls to compiler support functions for 64-bit values are plain operations.
+fn support_operation(cx: &Context, e: &Expr) -> Option<Expr> {
+    let Expr::Call(call) = e else { return None };
+    let Callee::Address(a) = call.callee else { return None };
+    let op = pairs::support_function(&cx.program.functions.get(&a)?.name)?;
+    match &call.args[..] {
+        [a, b] if cx.program.image.abi == Abi::X86 => Some(Expr::bin(op, 8, a.clone(), b.clone())),
+        _ => None,
     }
 }
 
@@ -526,7 +637,22 @@ fn substitute(e: &mut Expr, state: &[Option<Known>], word: u8) {
     });
 }
 
-fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, state: &[Option<Known>]) {
+/// Decides which values written to the stack are arguments of a call to a
+/// function nothing is known about.
+fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &[Option<Known>]) {
+    let Some(Known::Stack(top)) = state[RSP as usize] else { return };
+    let top = top + if p.tail { 4 } else { 0 };
+    let mut slot = 0;
+    let mut params = Vec::new();
+    for size in outgoing.prepared(top, p.limit) {
+        // Only the x87 unit stores 8 bytes at once.
+        params.push(Param { place: Place::Stack(slot), size, float: size == 8, extent: None });
+        slot += usize::from(size / 4);
+    }
+    p.signature = Some(Signature { params, ..Signature::default() });
+}
+
+fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, state: &[Option<Known>], outgoing: &Outgoing) {
     let word = abi.word();
     let argument = |place: Place, size: u8, float: bool| match place {
         Place::Register(r) => {
@@ -540,7 +666,14 @@ fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, stat
             if float { Expr::cast(Cast::BitsToFloat, size, size, bits) } else { bits }
         }
     };
-    call_arguments(cx, abi, call, p, state, &argument);
+    let known = |place: Place| match place {
+        Place::Register(r) => state[r],
+        Place::Stack(n) => match state[RSP as usize] {
+            Some(Known::Stack(top)) => outgoing.known(top + (n as i64 + i64::from(p.tail)) * i64::from(word)),
+            _ => None,
+        },
+    };
+    call_arguments(cx, abi, call, p, &known, &argument);
     let hardened = p.name.as_deref().and_then(|n| cx.program.pack.unchecked(n));
     if let Some((name, extra)) = hardened {
         for &i in extra.iter().rev() {
@@ -560,7 +693,7 @@ fn call_arguments(
     abi: Abi,
     call: &mut Call,
     p: &PendingCall,
-    state: &[Option<Known>],
+    known_at: &dyn Fn(Place) -> Option<Known>,
     argument: &dyn Fn(Place, u8, bool) -> Expr,
 ) {
     let Some(signature) = &p.signature else {
@@ -580,10 +713,7 @@ fn call_arguments(
         return;
     }
     // The format string gives the number and types of the other arguments.
-    let format = signature.params.last().and_then(|q| match q.place {
-        Place::Register(r) => state[r],
-        Place::Stack(_) => None,
-    });
+    let format = signature.params.last().and_then(|q| known_at(q.place));
     let text = match format {
         Some(Known::Addr(a) | Known::Const(a)) => cx.program.image.c_string(a),
         _ => None,
@@ -593,12 +723,9 @@ fn call_arguments(
     let known: Vec<Option<u64>> = signature
         .params
         .iter()
-        .map(|q| match q.place {
-            Place::Register(r) => match state[r] {
-                Some(Known::Const(v)) => Some(v & mask(q.size)),
-                _ => None,
-            },
-            Place::Stack(_) => None,
+        .map(|q| match known_at(q.place) {
+            Some(Known::Const(v)) => Some(v & mask(q.size)),
+            _ => None,
         })
         .collect();
     let extra = p.name.as_deref().and_then(|n| cx.program.pack.extra_arguments(n, &known, &cx.program.image));
@@ -748,8 +875,11 @@ fn remove_guard(func: &mut Func) -> Option<i64> {
 
 fn promote_slots(cx: &Context, func: &mut Func) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
     let guard = remove_guard(func);
-    let slots = collect_slots(func);
     let escapes = collect_escapes(cx, func);
+    if func.word == 4 {
+        stackargs::widen(func, &|k| escapes.contains_key(&k));
+    }
+    let slots = collect_slots(func);
     let mut objects: Vec<StackObject> = Vec::new();
 
     // Slots accessed with overlapping ranges are kept in memory.

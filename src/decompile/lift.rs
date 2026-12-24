@@ -4,12 +4,30 @@
 //! Later steps give each assignment its own variable.
 
 use super::ir::*;
+use super::pairs::{high_half, Half};
+use crate::image::Image;
 use crate::x64::*;
 
 pub struct Lifter<'a> {
     pub func: &'a mut Func,
     pub stmts: Vec<Stmt>,
-    at: u64,
+    pub(super) at: u64,
+    /// Used to tell addresses from numbers in 32-bit code.
+    image: Option<&'a Image>,
+    /// Constants of the current instruction may be addresses.
+    addresses: bool,
+    pub(super) program: Option<&'a Image>,
+    /// Number of values on the x87 stack.
+    pub depth: u8,
+    /// Conversions to integers round towards zero.
+    pub(super) truncates: bool,
+    /// Values whose comparison is in the x87 status word.
+    pub(super) compared: Option<(Expr, Expr)>,
+    /// First half of a 64-bit operation in 32-bit code.
+    pub(super) half: Option<Half>,
+    pub(super) negated: Option<Half>,
+    /// The next instructions test whether a value is below another.
+    pub compares: bool,
 }
 
 fn reg(num: u8) -> Expr {
@@ -28,7 +46,35 @@ pub enum Flow {
 
 impl<'a> Lifter<'a> {
     pub fn new(func: &'a mut Func) -> Self {
-        Lifter { func, stmts: Vec::new(), at: 0 }
+        Lifter {
+            func,
+            stmts: Vec::new(),
+            at: 0,
+            image: None,
+            addresses: false,
+            program: None,
+            depth: 0,
+            truncates: false,
+            compared: None,
+            half: None,
+            negated: None,
+            compares: false,
+        }
+    }
+
+    /// Shows constants that are addresses of this program as such.
+    pub fn with_image(self, image: &'a Image) -> Self {
+        // Below 64 KiB, small numbers would look like addresses.
+        Lifter { program: Some(image), image: Some(image).filter(|i| i.abi.word() == 4 && i.base >= 0x1_0000), ..self }
+    }
+
+    /// A constant, or the address it stands for.
+    fn constant(&self, value: i64, size: u8) -> Expr {
+        let address = value as u64 & mask(4);
+        match self.image {
+            Some(i) if self.addresses && size == 4 && i.section_at(address).is_some() => Expr::Addr(address),
+            _ => Expr::int(value as u64, size),
+        }
     }
 
     pub(super) fn temp(&mut self, value: Expr) -> Expr {
@@ -58,7 +104,10 @@ impl<'a> Lifter<'a> {
             parts.push(if m.scale == 1 { reg(i) } else { scaled });
         }
         if m.disp != 0 || parts.is_empty() {
-            parts.push(self.word(m.disp as u64));
+            parts.push(match self.image {
+                Some(i) if i.section_at(m.disp as u64 & mask(4)).is_some() => Expr::Addr(m.disp as u64 & mask(4)),
+                _ => self.word(m.disp as u64),
+            });
         }
         parts.into_iter().reduce(|a, b| self.after(a, b)).unwrap_or(self.word(0))
     }
@@ -73,10 +122,16 @@ impl<'a> Lifter<'a> {
     }
 
     /// Changes the stack pointer.
-    fn move_stack(&mut self, bytes: i64) {
+    pub fn move_stack(&mut self, bytes: i64) {
         let (op, distance) = if bytes < 0 { (Bin::Sub, -bytes) } else { (Bin::Add, bytes) };
         let distance = self.word(distance as u64);
         self.set(RSP as usize, Expr::bin(op, self.func.word, reg(RSP), distance));
+    }
+
+    pub fn push_word(&mut self, value: Expr) {
+        let size = self.func.word;
+        self.move_stack(-i64::from(size));
+        self.stmts.push(Stmt::Store { addr: reg(RSP), size, float: false, value });
     }
 
     fn read_reg(&self, r: &Reg) -> Expr {
@@ -99,7 +154,7 @@ impl<'a> Lifter<'a> {
                 Expr::Unknown(m.size, if guard { STACK_GUARD } else { 0 })
             }
             Operand::Mem(m) => Expr::load(self.address(m), m.size),
-            Operand::Imm(v) => Expr::int(*v as u64, size),
+            Operand::Imm(v) => self.constant(*v, size),
             Operand::Target(t) => Expr::Addr(*t),
         }
     }
@@ -135,12 +190,13 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn flags(&mut self, op: FlagOp, size: u8, a: Expr, b: Expr, result: Expr) {
+    pub(super) fn flags(&mut self, op: FlagOp, size: u8, a: Expr, b: Expr, result: Expr) {
+        self.half = None;
         let e = Expr::Flags { op, size, a: Box::new(a), b: Box::new(b), result: Box::new(result) };
         self.set(FLAGS, e);
     }
 
-    fn cond(&self, code: u8) -> Expr {
+    pub(super) fn cond(&self, code: u8) -> Expr {
         Expr::Cond(code, Box::new(Expr::Var(FLAGS)))
     }
 
@@ -170,10 +226,11 @@ impl<'a> Lifter<'a> {
 
     pub fn insn(&mut self, i: &Insn) -> Flow {
         self.at = i.addr;
+        self.addresses = matches!(i.name, "mov" | "push" | "cmp" | "add" | "sub");
         let size = i.size;
         let op = |n: usize| i.operands.get(n).copied().unwrap_or(Operand::Imm(0));
         match i.name {
-            "nop" | "endbr64" | "pause" | "prefetch" | "fwait" | "cld" | "lfence" | "mfence" | "sfence" => {}
+            "nop" | "endbr64" | "endbr32" | "pause" | "prefetch" | "fwait" | "cld" | "lfence" | "mfence" | "sfence" => {}
             "mov" | "movabs" => {
                 if [op(0), op(1)].iter().any(|o| matches!(o, Operand::Reg(r) if !matches!(r.class, RegClass::Gp | RegClass::GpHigh)))
                 {
@@ -233,6 +290,7 @@ impl<'a> Lifter<'a> {
                 self.move_stack(i64::from(word));
             }
             "add" | "sub" | "and" | "or" | "xor" | "adc" | "sbb" | "cmp" | "test" => self.arithmetic(i),
+            "neg" if self.negated.is_some() && self.high_negation(i) => {}
             "inc" | "dec" | "neg" | "not" => {
                 let a = self.read(&op(0), size);
                 let a = self.temp(a);
@@ -248,7 +306,10 @@ impl<'a> Lifter<'a> {
                 };
                 let r = self.temp(value);
                 self.write(&op(0), r.clone());
-                self.flags(kind, size, x, y, r);
+                self.flags(kind, size, x, y.clone(), r.clone());
+                if i.name == "neg" && size == 4 && self.func.word == 4 {
+                    self.half = Some(Half::Negated { low: y, high: None, result: r });
+                }
             }
             "imul" | "mul" if i.operands.len() == 1 => {
                 let a = Expr::cast(Cast::Trunc, self.func.word, size, reg(RAX));
@@ -257,6 +318,16 @@ impl<'a> Lifter<'a> {
                 if size == 1 {
                     self.untranslated(i);
                     self.set(RAX as usize, Expr::Unknown(self.func.word, 0));
+                    return Flow::Next;
+                }
+                if size == 4 && self.func.word == 4 {
+                    let (extend, kind) =
+                        if i.name == "mul" { (Cast::Zext, FlagOp::UnsignedMul) } else { (Cast::Sext, FlagOp::SignedMul) };
+                    let wide = |x: &Expr| Expr::cast(extend, 4, 8, x.clone());
+                    let w = self.temp(Expr::bin(Bin::Mul, 8, wide(&a), wide(&b)));
+                    self.set(RAX as usize, Expr::cast(Cast::Trunc, 8, 4, w.clone()));
+                    self.set(RDX as usize, high_half(w));
+                    self.flags(kind, size, a, b, Expr::int(0, size));
                     return Flow::Next;
                 }
                 let high = if i.name == "mul" { Bin::UMulHigh } else { Bin::SMulHigh };
@@ -291,6 +362,7 @@ impl<'a> Lifter<'a> {
                 self.write_reg(&gp(RDX), Expr::bin(rem, size, a, b));
                 self.set(FLAGS, Expr::Unknown(1, 0));
             }
+            "shl" | "shr" | "sar" if self.completes_shift(i) => {}
             "shl" | "shr" | "sar" | "rol" | "ror" => {
                 let a = self.read(&op(0), size);
                 let count = self.read(&op(1), 1);
@@ -313,6 +385,7 @@ impl<'a> Lifter<'a> {
                 self.write(&op(0), r.clone());
                 self.flags(FlagOp::Result, size, r.clone(), Expr::int(0, size), r);
             }
+            "shld" | "shrd" if size == 4 && self.func.word == 4 => self.double_shift(i),
             "shld" | "shrd" => {
                 let bits = u64::from(size) * 8;
                 let count = match op(2) {
@@ -413,6 +486,12 @@ impl<'a> Lifter<'a> {
                 self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
                 return Flow::Stop;
             }
+            "sahf" if self.compared.is_some() => {
+                if let Some((a, b)) = self.compared.clone() {
+                    self.flags(FlagOp::Float, 8, a, b, Expr::int(0, 1));
+                }
+            }
+            name if name.starts_with('f') && self.func.word == 4 && self.x87(i) => {}
             _ => {
                 if !self.vector(i) && !self.packed(i) {
                     self.untranslated(i);
@@ -439,11 +518,15 @@ impl<'a> Lifter<'a> {
             "cmp" => {
                 let difference = bin(Bin::Sub);
                 self.flags(FlagOp::Sub, size, a.clone(), b.clone(), difference);
+                if size == 4 && self.func.word == 4 {
+                    self.half = Some(Half::Sum { op: Bin::Sub, a, b, result: None });
+                }
             }
             "test" => {
                 let r = bin(Bin::And);
                 self.flags(FlagOp::Logic, size, r.clone(), Expr::int(0, size), r);
             }
+            "adc" | "sbb" if size == 4 && x != y && self.high_sum(i, &a, &b) => {}
             "adc" | "sbb" => {
                 let carry = Expr::cast(Cast::Zext, 1, size, self.cond(2));
                 let op = if i.name == "adc" { Bin::Add } else { Bin::Sub };
@@ -465,7 +548,10 @@ impl<'a> Lifter<'a> {
                 let r = bin(op);
                 let r = self.temp(r);
                 self.write(&x, r.clone());
-                self.flags(flag, size, a, b, r);
+                self.flags(flag, size, a.clone(), b.clone(), r.clone());
+                if size == 4 && self.func.word == 4 && matches!(op, Bin::Add | Bin::Sub) {
+                    self.half = Some(Half::Sum { op, a, b, result: Some(r) });
+                }
             }
         }
     }

@@ -532,7 +532,7 @@ impl Decoder<'_> {
             0x15 => self.sse(self.by_prefix(["unpckhps", "unpckhpd", "?", "?"]), 16, false),
             0x18 => self.insn("prefetch", 1, vec![self.rm(1)]),
             0x1e if self.repeat == Repeat::Rep && self.mode == 3 && matches!(self.bytes[self.pos - 1], 0xfa | 0xfb) => {
-                self.insn("endbr64", 8, vec![])
+                self.insn(if self.long { "endbr64" } else { "endbr32" }, 8, vec![])
             }
             0x19..=0x1f => self.insn("nop", size, vec![self.rm(size)]),
             0x20..=0x23 => {

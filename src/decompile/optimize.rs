@@ -174,6 +174,8 @@ fn is_trivial(e: &Expr) -> bool {
     match e {
         Expr::Const(..) | Expr::Float(..) | Expr::Addr(_) | Expr::Var(_) | Expr::Stack(_) | Expr::Unknown(..) => true,
         Expr::Flags { .. } => true,
+        // Tests of the x87 status word only make sense as a whole.
+        e if e.nodes() < 40 && e.any(&mut |x| matches!(x, Expr::Bin(Bin::FStatus, ..))) => true,
         e if halves(e).is_some() => true,
         // Vector comparisons are used several times by the instructions that follow.
         Expr::Un(Un::Neg, ..) if e.nodes() < 12 => {
@@ -198,6 +200,16 @@ fn is_trivial(e: &Expr) -> bool {
             address && b.as_const().is_some()
         }
         Expr::Bin(Bin::Sub, 8, a, b) => matches!(**a, Expr::Var(_)) && b.as_const().is_some(),
+        _ => false,
+    }
+}
+
+/// Half of a 64-bit variable, which 32-bit code keeps in a register.
+fn is_half(e: &Expr) -> bool {
+    let Expr::Cast(Cast::Trunc, 8, 4, x) = e else { return false };
+    match &**x {
+        Expr::Var(_) => true,
+        Expr::Bin(Bin::Shr, 8, x, by) => by.is_const(32) && matches!(**x, Expr::Var(_)),
         _ => false,
     }
 }
@@ -490,7 +502,8 @@ fn propagate(func: &mut Func) -> bool {
                 let named = matches!(e, Expr::Const(..) | Expr::Float(..))
                     && matches!(func.vars[*v].origin, Origin::StackSlot(_));
                 let step = joined[*v] && matches!(e, Expr::Bin(Bin::Add | Bin::Sub, _, x, _) if matches!(**x, Expr::Var(_)));
-                if is_trivial(e) && pure && !named && !step && e.nodes() < if halves(e).is_some() { 80 } else { 24 } && !e.any(&mut |x| *x == Expr::Var(*v)) {
+                let half = func.word == 4 && is_half(e);
+                if (is_trivial(e) || half) && pure && !named && !step && e.nodes() < if halves(e).is_some() { 80 } else { 24 } && !e.any(&mut |x| *x == Expr::Var(*v)) {
                     value.insert(*v, e.clone());
                 }
             }

@@ -1,0 +1,347 @@
+//! Arguments passed on the stack, as x86 programs do.
+//!
+//! The caller writes them just below its frame, with `push` or with plain
+//! stores. After most calls the caller removes them; with the Windows
+//! conventions the called function does it.
+
+use super::Context;
+use super::build::Known;
+use super::ir::*;
+use crate::image::{Abi, Format};
+use crate::model::Function;
+use crate::x64::*;
+use std::collections::BTreeMap;
+
+/// What a call does to the stack.
+#[derive(Default, Clone, Copy)]
+pub struct Cleanup {
+    /// Bytes the called function removes.
+    pub removed: i64,
+    /// Most argument slots the call can have, when something tells it.
+    pub limit: Option<usize>,
+}
+
+/// Bytes a function removes from the stack when it returns.
+fn removed_by(f: &Function) -> i64 {
+    let ends = f.instructions().filter(|i| i.name == "ret");
+    ends.filter_map(|i| if let Some(Operand::Imm(n)) = i.operands.first() { Some(*n) } else { None }).max().unwrap_or(0)
+}
+
+fn stack_change(i: &Insn) -> Option<i64> {
+    match (i.name, &i.operands[..]) {
+        ("add", [Operand::Reg(r), Operand::Imm(n)]) if r.num == RSP => Some(*n),
+        ("sub", [Operand::Reg(r), Operand::Imm(n)]) if r.num == RSP => Some(-*n),
+        _ => None,
+    }
+}
+
+pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>, import: Option<&str>) -> Cleanup {
+    let image = &cx.program.image;
+    if image.abi != Abi::X86 {
+        return Cleanup::default();
+    }
+    let own = target.and_then(|t| cx.program.functions.get(&t)).filter(|f| f.forwards.is_none());
+    if let Some(f) = own {
+        let removed = removed_by(f);
+        return Cleanup { removed, limit: (removed > 0).then_some(removed as usize / 4) };
+    }
+    // What the code right after the call removes belongs to this call.
+    let next = source.code.get(&call.end());
+    let after = next.and_then(stack_change).filter(|n| (1..1 << 12).contains(n));
+    let caller = Cleanup { removed: 0, limit: after.map(|n| n as usize / 4) };
+    if image.format != Format::Pe {
+        return caller;
+    }
+    if let Some(name) = import {
+        let library = image.imports.values().find(|i| i.name == name).map(|i| i.library.to_lowercase());
+        let runtime = ["msvc", "ucrt", "vcruntime", "api-ms-win-crt", "crtdll", "libgcc", "libstdc"];
+        if library.is_some_and(|l| runtime.iter().any(|r| l.starts_with(r))) {
+            return caller;
+        }
+        if let Some(s) = cx.library(name).filter(|s| !s.variadic) {
+            let slots: usize = s.params.iter().map(|p| usize::from(p.size.div_ceil(4))).sum();
+            return Cleanup { removed: 4 * slots as i64, limit: Some(slots) };
+        }
+    }
+    // GCC takes back the room the called function removed.
+    if let Some(n) = next.and_then(stack_change).filter(|n| (-256..0).contains(n) && n % 4 == 0) {
+        return Cleanup { removed: -n, limit: Some(-n as usize / 4) };
+    }
+    if after.is_some() || next.is_some_and(|i| i.name == "pop" && matches!(i.operands[..], [Operand::Reg(r)] if r.num == RCX)) {
+        return caller;
+    }
+    let mut pushed = 0;
+    let mut start = call.addr;
+    for (&addr, i) in source.code.range(..call.addr).rev() {
+        if i.end() != start || i.name == "call" || i.stops() || i.name == "j" {
+            break;
+        }
+        match i.name {
+            "push" => pushed += 1,
+            "pop" => break,
+            _ => {}
+        }
+        if source.leaders.contains(&addr) {
+            break;
+        }
+        start = addr;
+    }
+    // The caller may remove the arguments of several calls at once.
+    let mut total = pushed;
+    let mut at = call.end();
+    while let Some(i) = source.code.get(&at).filter(|i| !i.stops() && i.name != "j") {
+        match stack_change(i) {
+            Some(n) if n > 0 && n >= 4 * total => return Cleanup { removed: 0, limit: Some(pushed as usize) },
+            Some(n) if n > 0 => break,
+            _ => {}
+        }
+        total += i64::from(i.name == "push");
+        at = i.end();
+    }
+    Cleanup { removed: 4 * pushed, limit: Some(pushed as usize) }
+}
+
+/// A value written below the frame, not used by a call yet.
+struct Written {
+    stmt: usize,
+    size: u8,
+    known: Option<Known>,
+    /// Something else read it.
+    read: bool,
+}
+
+/// Values one block has written to the stack.
+#[derive(Default)]
+pub struct Outgoing {
+    slots: BTreeMap<i64, Written>,
+    last_call: usize,
+}
+
+impl Outgoing {
+    pub fn known(&self, at: i64) -> Option<Known> {
+        self.slots.get(&at).and_then(|w| w.known)
+    }
+
+    /// Records what a finished statement writes and reads.
+    pub fn note(&mut self, stmt: usize, s: &Stmt, known: Option<Known>) {
+        for e in s.exprs() {
+            e.visit(&mut |e| {
+                if let Expr::Load { addr, size, .. } = e {
+                    if let Expr::Stack(k) = **addr {
+                        self.overlapping(k, *size).for_each(|w| w.read = true);
+                    }
+                }
+            });
+            if e.has_call() {
+                self.last_call = stmt;
+            }
+        }
+        if let Stmt::Store { addr: Expr::Stack(k), size, .. } = s {
+            let end = k + i64::from(*size);
+            self.slots.retain(|&at, w| at >= end || at + i64::from(w.size) <= *k);
+            self.slots.insert(*k, Written { stmt, size: *size, known, read: false });
+        }
+    }
+
+    fn overlapping(&mut self, k: i64, size: u8) -> impl Iterator<Item = &mut Written> {
+        let end = k + i64::from(size);
+        self.slots.range_mut(k - 8..end).filter(move |(at, w)| **at + i64::from(w.size) > k).map(|x| x.1)
+    }
+
+    /// Sizes of the values written side by side from `from` upwards, for a call
+    /// to a function nothing is known about.
+    pub fn prepared(&self, from: i64, limit: Option<usize>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut at = from;
+        while let Some(w) = self.slots.get(&at) {
+            let slot = (at - from) as usize / 4;
+            if w.stmt < self.last_call && limit.is_none() || limit.is_some_and(|l| slot >= l) || w.size < 4 {
+                break;
+            }
+            out.push(w.size);
+            at += i64::from(w.size);
+        }
+        out
+    }
+
+    /// The value written at a place, taken out of the frame: the called
+    /// function owns that memory from now on.
+    pub fn take(&mut self, func: &mut Func, stmts: &mut [Stmt], at: i64, size: u8) -> Option<Expr> {
+        let w = self.slots.get(&at)?;
+        if w.size == size {
+            return self.take_one(func, stmts, at);
+        }
+        if w.size == 8 && size == 4 {
+            return self.take_one(func, stmts, at).map(|e| Expr::cast(Cast::Trunc, 8, 4, e));
+        }
+        if w.size == 4 && size == 8 {
+            let high = self.slots.get(&(at + 4)).filter(|w| w.size == 4)?.stmt;
+            let low = w.stmt;
+            if let Some(whole) = loaded_whole(stmts, low, high) {
+                let whole = Stmt::Assign(func.new_var(8, Origin::Temp), whole);
+                let Stmt::Assign(v, _) = whole else { return None };
+                stmts[low.max(high)] = whole;
+                stmts[low.min(high)] = Stmt::Eval(Expr::int(0, 4));
+                self.slots.remove(&at);
+                self.slots.remove(&(at + 4));
+                return Some(Expr::Var(v));
+            }
+            let low = self.take_one(func, stmts, at)?;
+            let high = self.take_one(func, stmts, at + 4)?;
+            return Some(join(low, high));
+        }
+        None
+    }
+
+    fn take_one(&mut self, func: &mut Func, stmts: &mut [Stmt], at: i64) -> Option<Expr> {
+        let w = self.slots.get(&at).filter(|w| !w.read)?;
+        let Stmt::Store { value, .. } = &stmts[w.stmt] else { return None };
+        if let Expr::Const(..) | Expr::Addr(_) | Expr::Stack(_) = value {
+            let value = value.clone();
+            stmts[w.stmt] = Stmt::Eval(Expr::int(0, 4));
+            self.slots.remove(&at);
+            return Some(value);
+        }
+        let v = func.new_var(w.size, Origin::Temp);
+        stmts[w.stmt] = Stmt::Assign(v, value.clone());
+        self.slots.remove(&at);
+        Some(Expr::Var(v))
+    }
+}
+
+/// A 64-bit value from its two halves.
+pub fn join(low: Expr, high: Expr) -> Expr {
+    let high = Expr::bin(Bin::Shl, 8, Expr::cast(Cast::Zext, 4, 8, high), Expr::int(32, 8));
+    Expr::bin(Bin::Or, 8, high, Expr::cast(Cast::Zext, 4, 8, low))
+}
+
+/// When two statements copy the halves of one 64-bit value in memory, a load
+/// of all of it.
+fn loaded_whole(stmts: &[Stmt], low: usize, high: usize) -> Option<Expr> {
+    let stored = |i: usize| match &stmts[i] {
+        Stmt::Store { value, .. } => source(stmts, value.clone(), i),
+        _ => None,
+    };
+    let ((a, i), (b, j)) = (stored(low)?, stored(high)?);
+    let quiet = stmts[i.min(j)..low.max(high)].iter().all(|s| match s {
+        Stmt::Store { addr, .. } => matches!(addr, Expr::Stack(_)),
+        s => !s.has_effect(),
+    });
+    let overwritten = stmts[i.min(j)..low.max(high)].iter().any(|s| match (s, &a) {
+        (Stmt::Store { addr: Expr::Stack(k), size, .. }, Expr::Stack(a)) => *k < a + 8 && k + i64::from(*size) > *a,
+        _ => false,
+    });
+    (quiet && !overwritten && after(&a, &b)).then(|| Expr::load(a, 8))
+}
+
+/// Address a value was loaded from, through copies, and the statement that did.
+pub fn source(stmts: &[Stmt], mut value: Expr, mut before: usize) -> Option<(Expr, usize)> {
+    loop {
+        match value {
+            Expr::Load { addr, size: 4, .. } => {
+                // The registers in the address still have the same value.
+                return Some((*addr, before));
+            }
+            Expr::Var(v) => {
+                let i = stmts[..before].iter().rposition(|s| matches!(s, Stmt::Assign(x, _) if *x == v))?;
+                let Stmt::Assign(_, e) = &stmts[i] else { return None };
+                value = e.clone();
+                before = i;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// True when `b` is the address 4 bytes after `a`.
+pub fn after(a: &Expr, b: &Expr) -> bool {
+    let split = |e: &Expr| match e {
+        Expr::Stack(k) => (Expr::Stack(0), *k),
+        Expr::Addr(k) => (Expr::Addr(0), *k as i64),
+        Expr::Bin(Bin::Add, 4, x, c) if c.as_const().is_some() => ((**x).clone(), sign_extend(c.as_const().unwrap_or(0), 4)),
+        e => (e.clone(), 0),
+    };
+    let ((x, i), (y, j)) = (split(a), split(b));
+    x == y && j == i + 4
+}
+
+/// Compilers for x86 copy a 64-bit variable one half at a time. Accesses to
+/// the halves of such a variable become accesses to the whole.
+pub fn widen(func: &mut Func, escapes: &dyn Fn(i64) -> bool) {
+    let mut accesses: BTreeMap<i64, u8> = BTreeMap::new();
+    let mut narrow: BTreeMap<i64, u8> = BTreeMap::new();
+    let mut copies: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    let mut note = |k: i64, size: u8| {
+        let largest = accesses.entry(k).or_insert(size);
+        *largest = size.max(*largest);
+        let smallest = narrow.entry(k).or_insert(size);
+        *smallest = size.min(*smallest);
+    };
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| {
+            if let Expr::Load { addr, size, .. } = e {
+                if let Expr::Stack(k) = **addr {
+                    note(k, *size);
+                }
+            }
+        })
+    });
+    for b in &func.blocks {
+        for (i, s) in b.stmts.iter().enumerate() {
+            let Stmt::Store { addr: Expr::Stack(k), size, value, .. } = s else { continue };
+            note(*k, *size);
+            if *size == 4 {
+                if let Some((Expr::Stack(from), _)) = source(&b.stmts, value.clone(), i) {
+                    copies.entry(*k).or_default().push(from);
+                }
+            }
+        }
+    }
+    let whole = |k: i64| {
+        let inside = (k - 7..k + 8).all(|a| match (a - k, accesses.get(&a), narrow.get(&a)) {
+            (_, None, _) => true,
+            (0, Some(_), Some(&n)) => n >= 4,
+            (4, Some(&n), Some(&m)) => n == 4 && m == 4,
+            (d, Some(&n), _) => d < 0 && d + i64::from(n) <= 0,
+        });
+        inside && !(k..k + 8).any(escapes)
+    };
+    let mut wide: Vec<i64> = accesses.iter().filter(|(&k, &n)| n == 8 && whole(k)).map(|x| *x.0).collect();
+    let copied = |k: i64, from: i64| {
+        let one = |k: &i64, from: &i64| copies.get(k).is_some_and(|c| c.contains(from));
+        one(&k, &from) && one(&(k + 4), &(from + 4))
+    };
+    let mut next = 0;
+    while let Some(&k) = wide.get(next) {
+        next += 1;
+        let from = copies.get(&k).into_iter().flatten().copied().filter(|&p| copied(k, p));
+        let to = copies.keys().copied().filter(|&d| copied(d, k));
+        for p in from.chain(to).collect::<Vec<_>>() {
+            if whole(p) && !wide.iter().any(|&w| (w - p).abs() < 8) {
+                wide.push(p);
+            }
+        }
+    }
+    let half = |k: i64| wide.iter().find_map(|&w| (k == w || k == w + 4).then_some((w, k != w)));
+    let part = |w: i64, high: bool| {
+        let all = Expr::load(Expr::Stack(w), 8);
+        Expr::cast(Cast::Trunc, 8, 4, if high { Expr::bin(Bin::Shr, 8, all, Expr::int(32, 8)) } else { all })
+    };
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Load { addr, size: 4, float } = e else { return };
+            let Expr::Stack(k) = **addr else { return };
+            if let Some((w, high)) = half(k) {
+                let bits = part(w, high);
+                *e = if *float { Expr::cast(Cast::BitsToFloat, 4, 4, bits) } else { bits };
+            }
+        })
+    });
+    for s in func.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        let Stmt::Store { addr: Expr::Stack(k), size: 4, float, value } = s else { continue };
+        let Some((w, high)) = half(*k) else { continue };
+        let value = if *float { Expr::cast(Cast::FloatToBits, 4, 4, value.clone()) } else { value.clone() };
+        let value = if high { join(part(w, false), value) } else { join(value, part(w, true)) };
+        *s = Stmt::Store { addr: Expr::Stack(w), size: 8, float: false, value };
+    }
+}

@@ -57,6 +57,8 @@ pub enum Bin {
     FNe,
     FLt,
     FLe,
+    /// Status word of the x87 unit after it compared two values.
+    FStatus,
     /// True when either operand is not a number.
     FUnordered,
     LogAnd,
@@ -168,6 +170,10 @@ pub enum Expr {
     /// the call that destroyed a register, `STACK_GUARD`, or 0.
     Unknown(u8, u64),
 }
+
+/// Added to the tag of a call: what it left in `edx`, which holds the upper
+/// half of 64-bit results in 32-bit code.
+pub const HIGH_HALF: u64 = 1 << 63;
 
 /// Tag of the random value that guards the stack frame.
 pub const STACK_GUARD: u64 = 1;
@@ -411,11 +417,14 @@ pub struct Var {
 }
 
 /// Locations 0-15 are general registers, 16-31 the low halves of vector
-/// registers, 32-47 their high halves, and 48 the flags.
+/// registers, 32-47 their high halves, 48 the flags, 49-56 the x87 stack from
+/// its bottom, and 57 the x87 status word.
 pub const VECTOR: usize = 16;
 pub const VECTOR_HIGH: usize = 32;
 pub const FLAGS: usize = 48;
-pub const LOCATIONS: usize = 49;
+pub const FP_STACK: usize = 49;
+pub const FP_STATUS: usize = 57;
+pub const LOCATIONS: usize = 58;
 
 #[derive(Debug, Clone)]
 pub struct Func {

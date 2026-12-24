@@ -13,19 +13,24 @@ mod graph;
 pub mod ir;
 mod lift;
 mod optimize;
+mod pairs;
 mod signature;
 mod simplify;
 mod split;
 mod ssa;
+mod stackargs;
 mod structure;
 pub mod switch;
 mod types;
 mod vector;
+mod x87;
 
 pub use emit::{Output, SourceFile};
 
 use crate::ctype::CType;
+use crate::image::Abi;
 use crate::model::{Function, Program};
+use crate::x64::Insn;
 use build::StackObject;
 use ir::*;
 use signature::*;
@@ -36,12 +41,26 @@ pub struct Context<'a> {
     signatures: BTreeMap<u64, Signature>,
     /// Registers each function changes, itself or through its calls, as bits.
     changes: BTreeMap<u64, u64>,
+    /// Functions that leave their result on the x87 stack, or not, once known.
+    x87_results: BTreeMap<u64, bool>,
 }
 
 impl Context<'_> {
     fn library(&self, name: &str) -> Option<Signature> {
         let p = self.program.pack.prototype(name, &self.program.image)?;
         Some(Signature::from_prototype(p, self.program.image.abi))
+    }
+
+    /// Whether a call leaves a result on the x87 stack, when it is known.
+    fn float_result(&self, source: &Function, call: &Insn, target: Option<u64>) -> Option<bool> {
+        let import = match target {
+            Some(t) => match self.x87_results.get(&t) {
+                Some(&known) => return Some(known),
+                None => self.program.functions.get(&t).and_then(|f| f.forwards.clone()),
+            },
+            None => build::called_import(self, source, call),
+        };
+        Some(self.program.pack.prototype(&import?, &self.program.image)?.result.is_float())
     }
 
     /// Bytes a called function accesses through one of its pointer arguments.
@@ -83,6 +102,8 @@ struct Facts {
     variadic: bool,
     int_result: Leaves,
     float_result: Leaves,
+    /// The upper half of a 64-bit result is computed as well.
+    wide_result: bool,
     ends_with_nop: bool,
     /// Calls whose result is used, with its kind.
     used_results: Vec<(u64, Returns)>,
@@ -99,7 +120,13 @@ struct Leaves {
 pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
     let order = callees_first(program, only);
     let changes = build::changed_registers(program, &order);
-    let mut cx = Context { program, signatures: BTreeMap::new(), changes };
+    let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new() };
+    if program.image.abi == Abi::X86 {
+        for addr in &order {
+            let returns = x87::depths(&program.functions[addr], &cx).returns;
+            cx.x87_results.insert(*addr, returns);
+        }
+    }
     let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
     let mut failed: BTreeSet<u64> = BTreeSet::new();
     for &addr in &order {
@@ -232,7 +259,11 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let mut func = built.func;
     let entries = ssa::construct(&mut func);
     let int_result = result_leaves(&func, 0);
-    let float_result = result_leaves(&func, 1);
+    let mut float_result = result_leaves(&func, 1);
+    if cx.x87_results.get(&source.addr) == Some(&true) {
+        float_result.size = Some(8);
+    }
+    let wide_result = abi == Abi::X86 && result_leaves(&func, 2).size.is_some();
 
     // Mark received values, so that later steps can recognise them.
     let mut received: BTreeMap<usize, VarId> = BTreeMap::new();
@@ -241,7 +272,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
             received.insert(location, var);
         }
     }
-    let first_stack = if abi == crate::image::Abi::Win64 { 4 } else { 0 };
+    let first_stack = if abi == Abi::Win64 { 4 } else { 0 };
     let mut on_stack: BTreeMap<usize, VarId> = BTreeMap::new();
     for (&slot, location) in &built.stack_params {
         if let Some(&var) = entries.get(location).filter(|_| slot >= first_stack) {
@@ -250,6 +281,11 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     }
     // Before the result is known, keep what the function seems to compute.
     let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(abi.word()) };
+    if abi == Abi::X86 {
+        if let Some(&eax) = received.get(&0) {
+            forget_returned(&mut func, eax);
+        }
+    }
     set_return_values(&mut func, returns.unwrap_or(provisional));
     for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
         func.vars[v].param = Some(i);
@@ -281,7 +317,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
             params = s.params.clone();
         }
         None => {
-            let mut places = parameter_places(abi, &received, &on_stack, &built.save_order);
+            let mut places = parameter_places(&func, abi, &received, &on_stack, &built.save_order);
             if let Some(named) = named {
                 let ints = &int_registers(abi)[..named];
                 places.retain(|p| matches!(p, Place::Register(r) if ints.contains(r)));
@@ -313,6 +349,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         variadic: named.is_some() && !params.is_empty(),
         int_result,
         float_result,
+        wide_result,
         ends_with_nop: ends_with_nop(source),
         used_results,
     };
@@ -405,6 +442,9 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
         if other_use.contains(v) || matches!(value, Expr::Unknown(..)) {
             continue;
         }
+        if which == 2 && !is_upper_half(value, &definition) {
+            continue;
+        }
         let size = match value {
             Expr::Cast(Cast::Zext, from, ..) if which == 1 => *from,
             Expr::Cast(Cast::Zext, from, ..) => (*from).max(4),
@@ -425,9 +465,29 @@ fn result_leaves(func: &Func, which: usize) -> Leaves {
     out
 }
 
+/// Whether a value left in `edx` can be the upper half of a result, and not
+/// what a division or a multiplication always leaves there.
+fn is_upper_half(value: &Expr, definition: &BTreeMap<VarId, &Stmt>) -> bool {
+    let mut value = value;
+    loop {
+        value = match value {
+            Expr::Cast(Cast::Trunc, 8, 4, x) => x,
+            Expr::Bin(Bin::Shr, 8, x, _) => x,
+            Expr::Var(v) => match definition.get(v) {
+                Some(Stmt::Assign(_, e)) => e,
+                _ => return true,
+            },
+            Expr::Bin(Bin::Mul, 8, x, _) => return !matches!(**x, Expr::Cast(_, 4, 8, _)),
+            Expr::Bin(op, size, ..) => return *size == 8 || !matches!(op, Bin::SRem | Bin::URem),
+            _ => return true,
+        }
+    }
+}
+
 fn own_result(f: &Facts) -> Returns {
     match (f.float_result.size, f.int_result.size) {
         (Some(s), _) => Returns::Float(s),
+        (None, _) if f.wide_result => Returns::Int(8),
         (None, Some(s)) => Returns::Int(s),
         _ => Returns::Unknown,
     }
@@ -524,6 +584,11 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
                     out.push((a, kind));
                 }
             }
+            Expr::Unknown(size, site) if site & HIGH_HALF != 0 => {
+                if let Some(a) = callee_at.get(&(site & !HIGH_HALF)).filter(|_| *size >= 4) {
+                    out.push((*a, Returns::Int(8)));
+                }
+            }
             Expr::Unknown(size, site) if *site != 0 => {
                 if let Some(a) = callee_at.get(site) {
                     out.push((*a, Returns::Float((*size).max(4))));
@@ -553,6 +618,35 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     out
 }
 
+/// A function that leaves `eax` alone does not return what it held before.
+fn forget_returned(func: &mut Func, eax: VarId) {
+    let word = func.word;
+    let mut returned: BTreeSet<VarId> = BTreeSet::new();
+    let clear = |e: &mut Expr, returned: &mut BTreeSet<VarId>| match e {
+        Expr::Var(v) if *v == eax => *e = Expr::Unknown(word, 0),
+        Expr::Var(v) => {
+            returned.insert(*v);
+        }
+        _ => {}
+    };
+    for b in &mut func.blocks {
+        if let Term::Return(values) = &mut b.term {
+            clear(&mut values[0], &mut returned);
+        }
+    }
+    loop {
+        let before = returned.len();
+        for b in &mut func.blocks {
+            for p in b.phis.iter_mut().filter(|p| returned.contains(&p.var)).collect::<Vec<_>>() {
+                p.args.iter_mut().for_each(|a| clear(&mut a.1, &mut returned));
+            }
+        }
+        if returned.len() == before {
+            return;
+        }
+    }
+}
+
 /// Keeps the one value the function really returns.
 fn set_return_values(func: &mut Func, returns: Returns) {
     let word = func.word;
@@ -561,6 +655,9 @@ fn set_return_values(func: &mut Func, returns: Returns) {
             let (rax, xmm0) = (values[0].clone(), values[1].clone());
             *values = match returns {
                 Returns::Nothing | Returns::Unknown => Vec::new(),
+                Returns::Int(8) if word == 4 => {
+                    vec![stackargs::join(rax, values.get(2).cloned().unwrap_or(Expr::Unknown(4, 0)))]
+                }
                 Returns::Int(s) => vec![Expr::cast(Cast::Trunc, word, s, rax)],
                 Returns::Float(s) => {
                     vec![Expr::cast(Cast::BitsToFloat, s, s, Expr::cast(Cast::Trunc, 8, s, xmm0))]
@@ -592,7 +689,8 @@ fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>]) -> bool 
 }
 
 fn parameter_places(
-    abi: crate::image::Abi,
+    func: &Func,
+    abi: Abi,
     received: &BTreeMap<usize, VarId>,
     on_stack: &BTreeMap<usize, VarId>,
     save_order: &[(usize, u8)],
@@ -603,7 +701,7 @@ fn parameter_places(
     let variadic = save_order.len() >= ints.len() + floats.len() - 1;
     let used = |r: &usize| received.contains_key(r) || (!variadic && save_order.iter().any(|s| s.0 == *r));
     let mut out = Vec::new();
-    if abi == crate::image::Abi::Win64 {
+    if abi == Abi::Win64 {
         let count = (0..4).rev().find(|&i| used(&ints[i]) || used(&floats[i])).map_or(0, |i| i + 1);
         let count = on_stack.keys().max().map_or(count, |m| m + 1);
         for i in 0..count {
@@ -612,6 +710,21 @@ fn parameter_places(
                 0..=3 => Place::Register(ints[i]),
                 _ => Place::Stack(i),
             });
+        }
+        return out;
+    }
+    if abi == Abi::X86 {
+        let mut registers: Vec<usize> = ints.iter().chain(&floats).copied().filter(|r| received.contains_key(r)).collect();
+        // `fastcall` starts with ecx.
+        if !received.contains_key(&0) {
+            registers.sort_by_key(|&r| (r >= VECTOR, r));
+        }
+        out.extend(registers.into_iter().map(Place::Register));
+        let end = on_stack.keys().max().map_or(0, |m| m + 1);
+        let mut slot = 0;
+        while slot < end {
+            out.push(Place::Stack(slot));
+            slot += on_stack.get(&slot).map_or(1, |v| usize::from(func.vars[*v].size.div_ceil(4)));
         }
         return out;
     }

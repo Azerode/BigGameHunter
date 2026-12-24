@@ -43,8 +43,9 @@ pub fn int_registers(abi: Abi) -> &'static [usize] {
     match abi {
         Abi::SysV => &[7, 6, 2, 1, 8, 9],
         Abi::Win64 => &[1, 2, 8, 9],
-        // Only `fastcall` and `thiscall` functions use these.
-        Abi::X86 => &[1, 2],
+        // Only `fastcall` and `thiscall` functions, and those that a compiler
+        // only calls from the same file, use registers.
+        Abi::X86 => &[0, 2, 1],
     }
 }
 
@@ -52,7 +53,7 @@ pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {
     match abi {
         Abi::SysV => VECTOR..VECTOR + 8,
         Abi::Win64 => VECTOR..VECTOR + 4,
-        Abi::X86 => VECTOR..VECTOR,
+        Abi::X86 => VECTOR..VECTOR + 3,
     }
 }
 

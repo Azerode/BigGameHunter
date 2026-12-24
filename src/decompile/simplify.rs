@@ -1,15 +1,24 @@
 //! Algebraic simplification of expressions. Every rule keeps the exact value.
 
 use super::ir::*;
+use super::stackargs::{after, join};
+use super::x87::status_test;
 
 /// Simplifies one node whose children are already simplified.
 /// `size_of` gives the size of any expression.
 fn step(e: &mut Expr, f: &Func) -> bool {
     let new = match e {
-        Expr::Bin(op, size, a, b) => binary(*op, *size, a, b, f),
+        Expr::Bin(op, size, ..) => {
+            let (op, size) = (*op, *size);
+            let on_status = if op.is_compare() && !op.is_float() { status_test(e) } else { None };
+            match (on_status, &mut *e) {
+                (None, Expr::Bin(_, _, a, b)) => binary(op, size, a, b, f),
+                (found, _) => found,
+            }
+        }
         Expr::Un(op, size, a) => unary(*op, *size, a),
         Expr::Cast(kind, from, to, a) => cast(*kind, *from, *to, a, f),
-        Expr::Cond(code, flags) => condition(*code, flags),
+        Expr::Cond(code, flags) => condition(*code, flags).or_else(|| status_test(e)),
         Expr::Select(c, a, b, size) => select(c, a, b, *size),
         _ => None,
     };
@@ -148,6 +157,11 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
             return Some(Expr::cast(Cast::Zext, 4, 8, high));
         }
     }
+    if op == Or && size == 8 {
+        if let Some(whole) = rejoined(a, b).or_else(|| rejoined(b, a)) {
+            return Some(whole);
+        }
+    }
     if matches!(op, And | Or) {
         if let Some(r) = masked(op, size, a, b) {
             return Some(r);
@@ -187,6 +201,9 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
                     return Some(Expr::bin(Sub, size, a.clone(), Expr::int(signed.unsigned_abs(), size)));
                 }
             }
+            if let (Some(c), Some(moved)) = (b.as_const(), moved_base(a, f)) {
+                return Some(moved(c));
+            }
             // Keep base addresses on the left: `base + index`.
             if matches!(b, Expr::Stack(_) | Expr::Addr(_)) && !matches!(a, Expr::Stack(_) | Expr::Addr(_)) {
                 return Some(Expr::bin(Add, size, b.clone(), a.clone()));
@@ -196,7 +213,7 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
                 if let Expr::Bin(inner @ (Add | Sub), _, p, q) = x {
                     if q.as_const().is_some() {
                         // Stack + (x + 4) is (Stack + 4) + x.
-                        if matches!(y, Expr::Stack(_)) {
+                        if matches!(y, Expr::Stack(_)) || f.word == 4 && matches!(y, Expr::Addr(_)) {
                             let base = Expr::bin(*inner, size, y.clone(), (**q).clone());
                             return Some(Expr::bin(Add, size, base, (**p).clone()));
                         }
@@ -225,6 +242,9 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
             }
             if let (Expr::Stack(x), Expr::Stack(y)) = (a, b) {
                 return Some(Expr::int(x.wrapping_sub(*y) as u64, size));
+            }
+            if let (Some(c), Some(moved)) = (b.as_const(), moved_base(a, f)) {
+                return Some(moved(c.wrapping_neg()));
             }
             if let Some(c) = b.as_const() {
                 match a {
@@ -691,6 +711,84 @@ fn divide_by_power(a: &Expr, b: &Expr, size: u8) -> Option<Expr> {
         }
     }
     None
+}
+
+/// For `address + index` in 32-bit code, how to add a constant to the address.
+/// Position independent code reaches all its data from one address.
+fn moved_base<'a>(e: &'a Expr, f: &Func) -> Option<Box<dyn Fn(u64) -> Expr + 'a>> {
+    match e {
+        _ if f.word != 4 => None,
+        Expr::Addr(k) => Some(Box::new(|c| Expr::Addr(k.wrapping_add(c) & mask(4)))),
+        Expr::Bin(Bin::Add, 4, x, y) => {
+            let Expr::Addr(k) = **x else { return None };
+            Some(Box::new(move |c| Expr::bin(Bin::Add, 4, Expr::Addr(k.wrapping_add(c) & mask(4)), (**y).clone())))
+        }
+        _ => None,
+    }
+}
+
+/// The 32-bit value behind an operand of a 64-bit product.
+fn low_factor(e: &Expr) -> Option<Expr> {
+    match e {
+        Expr::Cast(Cast::Zext, 4, 8, x) => Some((**x).clone()),
+        Expr::Const(c, _) if *c <= mask(4) => Some(Expr::int(*c, 4)),
+        _ => None,
+    }
+}
+
+fn upper_part(e: &Expr, whole: &Expr) -> bool {
+    matches!(e, Expr::Cast(Cast::Trunc, 8, 4, x)
+        if matches!(&**x, Expr::Bin(Bin::Shr, 8, x, by) if by.is_const(32) && x.same_value(whole)))
+}
+
+/// The 64-bit value whose two halves are put back together.
+fn rejoined(high: &Expr, low: &Expr) -> Option<Expr> {
+    let Expr::Bin(Bin::Shl, 8, high, by) = high else { return None };
+    let (Expr::Cast(Cast::Zext, 4, 8, high), Expr::Cast(Cast::Zext, 4, 8, low)) = (&**high, low) else { return None };
+    if !by.is_const(32) {
+        return None;
+    }
+    match (&**high, &**low) {
+        (Expr::Cast(Cast::Trunc, 8, 4, h), Expr::Cast(Cast::Trunc, 8, 4, whole)) => match &**h {
+            Expr::Bin(Bin::Shr | Bin::Sar, 8, x, by) if by.is_const(32) && x.same_value(whole) => Some((**whole).clone()),
+            _ => None,
+        },
+        // The three products of a 64-bit multiplication.
+        (Expr::Bin(Bin::Add, 4, x, y), Expr::Cast(Cast::Trunc, 8, 4, w)) => {
+            let cross = match (upper_part(x, w), upper_part(y, w)) {
+                (true, _) => y,
+                (_, true) => x,
+                _ => return None,
+            };
+            let Expr::Bin(Bin::Mul, 8, a, b) = &**w else { return None };
+            let (a, b) = (low_factor(a)?, low_factor(b)?);
+            let factor = |product: &Expr, known: &Expr| match product {
+                Expr::Bin(Bin::Mul, 4, x, y) if x.same_value(known) => Some((**y).clone()),
+                Expr::Bin(Bin::Mul, 4, x, y) if y.same_value(known) => Some((**x).clone()),
+                _ => None,
+            };
+            let whole = |high_a, high_b| Some(Expr::bin(Bin::Mul, 8, join(a.clone(), high_a), join(b.clone(), high_b)));
+            if let Expr::Bin(Bin::Add, 4, p, q) = &**cross {
+                for (p, q) in [(p, q), (q, p)] {
+                    if let (Some(high_a), Some(high_b)) = (factor(p, &b), factor(q, &a)) {
+                        return whole(high_a, high_b);
+                    }
+                }
+            }
+            // One of the numbers fits in 32 bits.
+            if let Some(high_a) = factor(cross, &b) {
+                return whole(high_a, Expr::int(0, 4));
+            }
+            whole(Expr::int(0, 4), factor(cross, &a)?)
+        }
+        (Expr::Bin(Bin::Sar, 4, x, by), low) if by.is_const(31) && x.same_value(low) => {
+            Some(Expr::cast(Cast::Sext, 4, 8, low.clone()))
+        }
+        (Expr::Load { addr: h, size: 4, .. }, Expr::Load { addr: l, size: 4, .. }) if after(l, h) => {
+            Some(Expr::load((**l).clone(), 8))
+        }
+        _ => None,
+    }
 }
 
 /// `size` bytes of a value, `offset` bits from its low end, when they can be

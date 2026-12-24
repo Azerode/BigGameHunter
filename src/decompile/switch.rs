@@ -3,9 +3,9 @@
 use super::ir::*;
 use super::lift::Lifter;
 use super::simplify::simplify;
-use crate::image::Image;
+use crate::image::{Abi, Image};
 use crate::model::SwitchTable;
-use crate::x64::Insn;
+use crate::x64::{Insn, Operand};
 use std::collections::BTreeMap;
 
 const MAX_CASES: u64 = 4096;
@@ -52,7 +52,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     // Some compilers compare with a subtraction whose result is not used.
     let subtracts = |i: &&&Insn| i.name == "sub" && std::ptr::eq(**i, before[0]);
     let limit = before.iter().find(|i| i.name == "cmp" || subtracts(i)).and_then(|i| match i.operands.get(1) {
-        Some(crate::x64::Operand::Imm(v)) if *v >= 0 => Some(*v as u64),
+        Some(Operand::Imm(v)) if *v >= 0 => Some(*v as u64),
         _ => None,
     })?;
     let count = match guard.cond? {
@@ -75,6 +75,9 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     let super::lift::Flow::Jump(None, Some(mut target)) = lifter.insn(code.get(&at)?) else { return None };
     let stmts = std::mem::take(&mut lifter.stmts);
     let mut state: BTreeMap<VarId, Expr> = BTreeMap::new();
+    if let Some((register, base)) = position_base(image, code) {
+        state.insert(register, Expr::Addr(base));
+    }
     let resolve = |e: &mut Expr, state: &BTreeMap<VarId, Expr>| {
         e.visit_mut(&mut |e| {
             if let Expr::Var(v) = e {
@@ -100,11 +103,11 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     let mut targets = Vec::new();
     for i in 0..count {
         let t = match entry {
-            Entry::Offset(base) => base.wrapping_add(sign_extend(image.read_uint(table + i * 4, 4)?, 4) as u64),
+            Entry::Offset(base) => base.wrapping_add(sign_extend(image.read_uint(table + i * 4, 4)?, 4) as u64) & mask(image.abi.word()),
             Entry::Address => {
                 let word = u64::from(image.abi.word());
                 image.read_uint(table + i * word, word)?
-            },
+            }
         };
         if !image.is_code(t) {
             return None;
@@ -112,6 +115,34 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         targets.push(t);
     }
     Some(SwitchTable { targets })
+}
+
+/// Register that x86 code computes its own position in, with its value.
+fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<(VarId, u64)> {
+    if image.abi != Abi::X86 {
+        return None;
+    }
+    let next = |i: &Insn| code.get(&i.end());
+    code.values().filter(|i| i.name == "call").find_map(|call| {
+        let target = call.target()?;
+        let (register, add) = if target == call.end() {
+            let pop = next(call).filter(|i| i.name == "pop")?;
+            let Operand::Reg(r) = pop.operands.first()? else { return None };
+            (r.num, next(pop)?)
+        } else {
+            // mov reg, [esp]; ret
+            let bytes = image.bytes_at(target);
+            let bytes = bytes.strip_prefix(&[0xf3, 0x0f, 0x1e, 0xfb]).unwrap_or(bytes);
+            let [0x8b, register, 0x24, 0xc3, ..] = bytes else { return None };
+            (register >> 3 & 7, next(call)?)
+        };
+        match (add.name, &add.operands[..]) {
+            ("add", [Operand::Reg(r), Operand::Imm(n)]) if r.num == register => {
+                Some((register as VarId, call.end().wrapping_add(*n as u64) & mask(4)))
+            }
+            _ => None,
+        }
+    })
 }
 
 fn constant(e: &Expr) -> Option<u64> {

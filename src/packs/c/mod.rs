@@ -34,7 +34,7 @@ fn library() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
 }
 
 const NEVER_RETURN: &[&str] = &[
-    "exit", "_exit", "_Exit", "abort", "quick_exit", "__assert_fail", "_assert", "__stack_chk_fail", "longjmp",
+    "exit", "_exit", "_Exit", "abort", "quick_exit", "__assert_fail", "_assert", "__stack_chk_fail", "__stack_chk_fail_local", "longjmp",
     "ExitProcess", "__libc_start_main", "_cexit_and_exit", "err", "errx",
 ];
 
@@ -54,6 +54,7 @@ const RUNTIME: &[&str] = &[
     "_initialize_onexit_table", "_register_onexit_function", "_execute_onexit_table", "_amsg_exit", "_onexit",
     "mingw_onexit", "__wgetmainargs", "exit", "abort", "at_quick_exit", "tzset", "_tzset", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
     "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms",
+    "__divdi3", "__udivdi3", "__moddi3", "__umoddi3", "__udivmoddi4", "__divmoddi4", "__stack_chk_fail_local",
     "rvOK", "sulp", "bigcomp", "decrease_scientific", "__strtold", "__strtodg", "optimize_alloc", "release_ptrs", "resize_wbuf", "cleanup_return", "in_ch", "back_ch", "__strtof", "get_va_nth", "strtod", "strtof", "log", "exp",
 ];
 

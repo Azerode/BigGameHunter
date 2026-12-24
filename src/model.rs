@@ -4,7 +4,7 @@
 use crate::decompile::switch;
 use crate::image::{Arch, Image, SymbolKind};
 use crate::packs::{self, Detection, LanguagePack};
-use crate::x64::{decode, Insn, Operand, RBX};
+use crate::x64::{decode, Insn, Operand, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Limits that keep damaged or hostile files from exhausting memory.
@@ -84,6 +84,21 @@ impl Function {
         self.code.values()
     }
 
+    /// Register that receives the return address, when that is all the function
+    /// does. x86 code calls such helpers to learn its own position.
+    pub fn position_register(&self) -> Option<u8> {
+        let mut code = self.instructions().filter(|i| i.name != "endbr32");
+        let (Some(load), Some(end), None) = (code.next(), code.next(), code.next()) else { return None };
+        match (load.name, &load.operands[..]) {
+            ("mov", [Operand::Reg(r), Operand::Mem(m)])
+                if m.word == 4 && m.base == Some(RSP) && m.index.is_none() && m.disp == 0 && r.size == 4 && end.name == "ret" =>
+            {
+                Some(r.num)
+            }
+            _ => None,
+        }
+    }
+
     pub fn calls(&self) -> BTreeSet<u64> {
         self.instructions().filter(|i| i.name == "call").filter_map(Insn::target).collect()
     }
@@ -137,7 +152,7 @@ impl Program {
         for _ in 0..2 {
             let insn = self.decode(at)?;
             match (insn.name, insn.operands.first()) {
-                ("endbr64", _) => at = insn.end(),
+                ("endbr64" | "endbr32", _) => at = insn.end(),
                 ("jmp", Some(Operand::Mem(m))) if m.rip => {
                     return self.image.imports.get(&(m.disp as u64)).map(|i| i.name.clone());
                 }
@@ -416,7 +431,9 @@ impl Program {
 
     /// Functions worth showing: not import stubs, not runtime support code.
     pub fn own_functions(&self) -> impl Iterator<Item = &Function> {
-        self.functions.values().filter(|f| f.forwards.is_none() && !self.pack.is_runtime(&f.name))
+        self.functions.values().filter(|f| {
+            f.forwards.is_none() && !self.pack.is_runtime(&f.name) && f.position_register().is_none()
+        })
     }
 
     /// Name of the function whose address is stored in an import table entry,

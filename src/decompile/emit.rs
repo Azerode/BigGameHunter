@@ -114,6 +114,7 @@ const HELPERS: &[(&str, &str)] = &[
     ("bgh_double_bits", "static inline uint64_t bgh_double_bits(double x) { uint64_t n; memcpy(&n, &x, 8); return n; }"),
     ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
     ("bgh_bits_double", "static inline double bgh_bits_double(uint64_t n) { double x; memcpy(&x, &n, 8); return x; }"),
+    ("bgh_fstatus", "static inline unsigned bgh_fstatus(double x, double y) { return x < y ? 0x100 : x == y ? 0x4000 : x > y ? 0 : 0x4500; }"),
     ("bgh_fill16", "static inline void bgh_fill16(void *p, uint16_t x, size_t bytes) { for (size_t i = 0; i < bytes / 2; i++) ((uint16_t *)p)[i] = x; }"),
     ("bgh_fill32", "static inline void bgh_fill32(void *p, uint32_t x, size_t bytes) { for (size_t i = 0; i < bytes / 4; i++) ((uint32_t *)p)[i] = x; }"),
     ("bgh_fill64", "static inline void bgh_fill64(void *p, uint64_t x, size_t bytes) { for (size_t i = 0; i < bytes / 8; i++) ((uint64_t *)p)[i] = x; }"),
@@ -802,6 +803,10 @@ impl Printer<'_> {
                     return self.binary(if op == Bin::FLt { ">" } else { ">=" }, 8, y, x, truth);
                 }
                 self.binary(s, p, x, y, truth)
+            }
+            Bin::FStatus => {
+                let name = self.files.helper("bgh_fstatus");
+                Text::new(format!("{name}({}, {})", self.float(a, size).s, self.float(b, size).s), POSTFIX, CType::Int(4, false))
             }
             Bin::FUnordered => {
                 self.files.header("math.h");
