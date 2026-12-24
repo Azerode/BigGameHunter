@@ -5,8 +5,8 @@ use crate::arm64::{self, Addresses, Op};
 use crate::ctype::parse_prototype;
 use crate::image::{Abi, Format};
 use crate::model::Function;
-use crate::x64::{Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
-use std::collections::HashMap;
+use crate::x64::{Insn, Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 pub struct CPack;
@@ -408,6 +408,13 @@ impl LanguagePack for CPack {
             } else if code.starts_with(MSVC_STACK_PROBE_X86) {
                 out.push((addr, "__chkstk".to_string()));
             }
+        }
+        if image.abi == Abi::WinArm64 {
+            // On ARM64, the caller reserves the memory after the call: sub sp, sp, x15, lsl #4
+            let instructions: Vec<&Insn> = program.functions.values().flat_map(|f| f.instructions()).collect();
+            let probes = instructions.windows(2).filter(|w| w[0].name == "call" && w[1].word == 0xcb2f_73ff);
+            let probes: BTreeSet<u64> = probes.filter_map(|w| w[0].target()).collect();
+            out.extend(probes.into_iter().map(|a| (a, "__chkstk".to_string())));
         }
         let Some(entry) = image.entry else { return out };
         if image.format == Format::Pe {

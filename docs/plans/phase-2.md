@@ -104,3 +104,23 @@ ARM64 gets its own decoder, in `src/arm64`, because nothing of its encoding is s
 - SVE, SME and ARM64EC are not analysed.
 - Windows programs are read, but cannot be run here: neither Wine nor MinGW is available for ARM64 in Ubuntu.
 - `char` is unsigned on ARM64 Linux. The output always says which one it means.
+
+### Results of part 3
+
+- The eight test programs, one of them new, give the same results after decompilation on ARM64 Linux at `-O0`, `-O1`, `-O2`, `-O3` and `-Os` with GCC and at `-O0`, `-O1` and `-O2` with Clang: 64 round trips.
+- The same programs compiled for Windows on ARM64 with Clang at `-O0`, `-O1` and `-O2` give the text of the original source: 24 round trips. The Windows program itself is not run.
+- 25 programs of ARM64 Linux (`bash`, `tar`, `make`, `grep` and others) were read without a crash: 4,386 functions, 99% complete, 83% without `goto`.
+- Two small Windows ARM64 programs built with Microsoft compilers were read without a crash: 1,011 functions, 92% complete. More than half of the others are support functions of the compiler that set up the floating point unit or stop the program.
+- On a program that contains the whole C library, 103,000 instructions, the names match those of `objdump`. The 0.3% that are not known belong to SVE, SME and memory tags.
+
+Beyond the plan:
+
+- `ld2`, `ld3`, `ld4` and their opposites, which compilers use for arrays of small records, and table lookups (`tbl`).
+- Tests done in one block and used in another are now done where the values are known. This also removed unknown values on x64.
+- A loop that stops at the end of a global array names that array, not the variable that happens to follow it.
+
+Known limits:
+
+- Atomic operations are shown as ordinary reads and writes.
+- A fused multiply and add is shown as `a + b * c`, which rounds once more.
+- A structure returned in two registers loses its second half, as on x64.

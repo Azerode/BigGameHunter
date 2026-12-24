@@ -519,6 +519,7 @@ fn evaluate(e: &Expr, state: &State, word: u8) -> Option<Known> {
                 (Bin::Add, Known::Addr(a), Known::Const(c)) | (Bin::Add, Known::Const(c), Known::Addr(a)) => {
                     Some(Known::Addr(a.wrapping_add(c) & mask(word)))
                 }
+                (Bin::Mul, Known::Const(a), Known::Const(b)) => Some(Known::Const(a.wrapping_mul(b) & mask(word))),
                 // Alignment: the stack pointer is one address below a multiple of 16 at entry.
                 (Bin::And, Known::Stack(k), Known::Const(m)) if signed(m).wrapping_neg() as u64 & mask(word) != 0 && (signed(m).wrapping_neg() as u64).is_power_of_two() => {
                     let align = signed(m).wrapping_neg();

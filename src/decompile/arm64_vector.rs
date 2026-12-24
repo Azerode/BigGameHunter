@@ -528,10 +528,37 @@ impl Lifter<'_> {
                     self.set(usize::from(crate::arm64::location(n)), to);
                 }
             }
-            Shape::LoadAll => {
-                let addr = Expr::Var(usize::from(crate::arm64::location(n)));
-                let one = self.temp(Expr::load(addr, size));
-                self.set_elements(d, size, vec![one; usize::from(if full { 16 } else { 8 } / size)]);
+            Shape::LoadAll
+            | Shape::LoadAllAfter
+            | Shape::LoadElement
+            | Shape::LoadElementAfter
+            | Shape::StoreElement
+            | Shape::StoreElementAfter => {
+                let base = usize::from(crate::arm64::location(n));
+                let addr = self.temp(Expr::Var(base));
+                for i in 0..m {
+                    let register = (d + i) & 31;
+                    let at = self.after(addr.clone(), Expr::int(u64::from(i * size), 8));
+                    match shape {
+                        Shape::LoadAll | Shape::LoadAllAfter => {
+                            let one = self.temp(Expr::load(at, size));
+                            self.set_elements(register, size, vec![one; usize::from(if full { 16 } else { 8 } / size)]);
+                        }
+                        Shape::LoadElement | Shape::LoadElementAfter => {
+                            let mut lanes = self.elements(register, size, true);
+                            lanes[imm as usize] = Expr::load(at, size);
+                            self.set_elements(register, size, lanes);
+                        }
+                        _ => {
+                            let value = self.lane(register.into(), imm as u8, size);
+                            self.stmts.push(Stmt::Store { addr: at, size, float: false, value });
+                        }
+                    }
+                }
+                if matches!(shape, Shape::LoadAllAfter | Shape::LoadElementAfter | Shape::StoreElementAfter) {
+                    let to = self.after(addr, Expr::int(u64::from(m * size), 8));
+                    self.set(base, to);
+                }
             }
         }
         Some(())

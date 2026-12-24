@@ -227,15 +227,24 @@ fn vector(i: &Vector) -> String {
             let list = if imm == 1 { first } else { format!("{first}-{}", lanes((n + imm as u8 - 1) & 31, 1, true)) };
             format!("{name} {}, {{{list}}}, {}", all(d), all(m))
         }
-        Shape::Load | Shape::Store | Shape::LoadAfter | Shape::StoreAfter | Shape::LoadAll => {
-            let count = if i.shape == Shape::LoadAll { 1 } else { m };
-            let list: Vec<String> = (0..count).map(|k| all((d + k) & 31)).collect();
+        Shape::LoadElement | Shape::StoreElement | Shape::LoadElementAfter | Shape::StoreElementAfter => {
+            let one = |x: u8| format!("v{}.{}", x & 31, letter(lane));
+            let list = if m == 1 { one(d) } else { format!("{}-{}", one(d), one(d + m - 1)) };
+            let after = matches!(i.shape, Shape::LoadElementAfter | Shape::StoreElementAfter);
+            let moved = if after { format!(", #{}", m * lane) } else { String::new() };
+            format!("{name} {{{list}}}[{imm}], [{}]{moved}", sp(n, 8))
+        }
+        Shape::Load | Shape::Store | Shape::LoadAfter | Shape::StoreAfter | Shape::LoadAll | Shape::LoadAllAfter => {
+            let list: Vec<String> = (0..m).map(|k| all((d + k) & 31)).collect();
             let list = match &list[..] {
-                [first, _, .., last] => format!("{first}-{last}"),
+                [first, .., last] => format!("{first}-{last}"),
                 _ => list.join(", "),
             };
-            let after = matches!(i.shape, Shape::LoadAfter | Shape::StoreAfter);
-            let moved = if after { format!(", #{}", count * if full { 16 } else { 8 }) } else { String::new() };
+            let moved = match i.shape {
+                Shape::LoadAfter | Shape::StoreAfter => format!(", #{}", m * if full { 16 } else { 8 }),
+                Shape::LoadAllAfter => format!(", #{}", m * lane),
+                _ => String::new(),
+            };
             format!("{name} {{{list}}}, [{}]{moved}", sp(n, 8))
         }
     }

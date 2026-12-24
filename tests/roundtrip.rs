@@ -29,15 +29,24 @@ fn wine(x86: bool) -> Option<&'static str> {
 struct Target {
     windows: bool,
     x86: bool,
+    arm64: bool,
 }
 
-const NATIVE: Target = Target { windows: cfg!(windows), x86: false };
+const NATIVE: Target = Target { windows: cfg!(windows), x86: false, arm64: false };
 const X86: Target = Target { x86: true, ..NATIVE };
-const WINDOWS: Target = Target { windows: true, x86: false };
-const WINDOWS_X86: Target = Target { windows: true, x86: true };
+const WINDOWS: Target = Target { windows: true, ..NATIVE };
+const WINDOWS_X86: Target = Target { windows: true, ..X86 };
+const ARM64: Target = Target { arm64: true, ..NATIVE };
+const WINDOWS_ARM64: Target = Target { windows: true, ..ARM64 };
 
-/// Runs a Windows program with Wine when this system is not Windows.
+/// Where the ARM64 C library is installed on Linux.
+const ARM64_LIBRARY: &str = "/usr/aarch64-linux-gnu";
+
+/// Runs a program for another system with Wine or QEMU.
 fn run(program: &Path, target: Target) -> Result<String, String> {
+    if target.arm64 {
+        return output(Command::new("qemu-aarch64-static").args(["-L", ARM64_LIBRARY]).arg(program));
+    }
     if !target.windows || cfg!(windows) {
         return output(&mut Command::new(program));
     }
@@ -66,8 +75,16 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
         let name = source.file_stem().unwrap().to_string_lossy().into_owned();
         let result = (|| {
             let original = dir.join(format!("{name}.exe"));
-            common::compile(compiler, flags, &source, &original)?;
-            let expected = run(&original, target)?;
+            let expected = if target == WINDOWS_ARM64 {
+                // Nothing runs these here, so the same source for this system gives the text.
+                common::compile_windows_arm64(flags, &source, &original)?;
+                let same = dir.join(format!("{name}-native"));
+                common::compile("clang", &[], &source, &same)?;
+                run(&same, NATIVE)?
+            } else {
+                common::compile(compiler, flags, &source, &original)?;
+                run(&original, target)?
+            };
             if expected.is_empty() {
                 return Err("the original program printed nothing".to_string());
             }
@@ -162,5 +179,38 @@ fn windows_programs_of_32_bits_on_linux() {
     }
     for flag in ["-O0", "-O1", "-O2"] {
         round_trip(&format!("windows-x86{flag}"), cc, &[flag], WINDOWS_X86);
+    }
+}
+
+#[test]
+fn arm64_programs_on_linux() {
+    if cfg!(windows) || !common::installed("qemu-aarch64-static") || common::compiler().is_none() {
+        eprintln!("skipped: no QEMU");
+        return;
+    }
+    let gcc = "aarch64-linux-gnu-gcc";
+    if !common::installed(gcc) {
+        eprintln!("skipped: no ARM64 compiler");
+        return;
+    }
+    for flag in ["-O0", "-O1", "-O2", "-O3"] {
+        round_trip(&format!("arm64{flag}"), gcc, &[flag], ARM64);
+    }
+    // Clang uses the library that comes with GCC.
+    if common::installed("clang") {
+        for flag in ["-O0", "-O1", "-O2"] {
+            round_trip(&format!("clang-arm64{flag}"), "clang", &["--target=aarch64-linux-gnu", flag], ARM64);
+        }
+    }
+}
+
+#[test]
+fn windows_arm64_programs() {
+    if cfg!(windows) || !common::makes_windows_arm64() || common::compiler().is_none() {
+        eprintln!("skipped: no compiler for Windows on ARM64");
+        return;
+    }
+    for flag in ["-O0", "-O2"] {
+        round_trip(&format!("windows-arm64{flag}"), "clang", &[flag], WINDOWS_ARM64);
     }
 }

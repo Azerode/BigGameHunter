@@ -377,10 +377,33 @@ fn structures(w: u32) -> Option<Vector> {
         };
         return Some(Vector { name, shape, m, ..plain });
     }
-    if bits(w, 24, 5) == 0b01101 && !after && bit(w, 22) && !bit(w, 21) && bits(w, 12, 4) == 0b1100 {
-        return Some(Vector { name: "ld1r", shape: Shape::LoadAll, ..plain });
+    if bits(w, 24, 5) != 0b01101 {
+        return None;
     }
-    None
+    // One element for each register.
+    let (load, kind, size) = (bit(w, 22), bits(w, 14, 2), bits(w, 10, 2));
+    let m = (bits(w, 13, 1) * 2 + bits(w, 21, 1) + 1) as u8;
+    let count = usize::from(m - 1);
+    if kind == 3 {
+        let name = ["ld1r", "ld2r", "ld3r", "ld4r"][count];
+        let shape = if after { Shape::LoadAllAfter } else { Shape::LoadAll };
+        return (load && !bit(w, 12)).then_some(Vector { name, shape, m, ..plain });
+    }
+    let place = bits(w, 30, 1) << 3 | bits(w, 12, 1) << 2 | size;
+    let (lane, index) = match (kind, size) {
+        (0, _) => (1, place),
+        (1, 0 | 2) => (2, place >> 1),
+        (2, 0) => (4, place >> 2),
+        (2, 1) if !bit(w, 12) => (8, place >> 3),
+        _ => return None,
+    };
+    let (name, shape) = match (load, after) {
+        (true, false) => (["ld1", "ld2", "ld3", "ld4"][count], Shape::LoadElement),
+        (true, true) => (["ld1", "ld2", "ld3", "ld4"][count], Shape::LoadElementAfter),
+        (false, false) => (["st1", "st2", "st3", "st4"][count], Shape::StoreElement),
+        (false, true) => (["st1", "st2", "st3", "st4"][count], Shape::StoreElementAfter),
+    };
+    Some(Vector { name, shape, lane, m, imm: index.into(), ..plain })
 }
 
 fn register(w: u32) -> Option<Op> {

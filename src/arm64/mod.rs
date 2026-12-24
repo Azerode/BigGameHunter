@@ -230,8 +230,14 @@ pub enum Shape {
     /// Same, and the base register moves after them.
     LoadAfter,
     StoreAfter,
-    /// Reads one element from memory into all elements.
+    /// Reads one element for each of `m` registers, into all its elements.
     LoadAll,
+    LoadAllAfter,
+    /// Reads or writes element `imm` of `m` registers.
+    LoadElement,
+    StoreElement,
+    LoadElementAfter,
+    StoreElementAfter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

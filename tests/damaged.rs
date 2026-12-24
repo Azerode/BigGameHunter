@@ -47,8 +47,8 @@ fn damaged_files_never_crash() {
     let mut originals = Vec::new();
     let mut compilers = vec![(cc, "-g0")];
     compilers.extend(Some((cc, "-m32")).filter(|_| common::makes_x86(cc)));
-    let windows = [("x86_64-w64-mingw32-gcc", "-g0"), ("i686-w64-mingw32-gcc", "-g0")];
-    compilers.extend(windows.into_iter().filter(|c| common::installed(c.0)));
+    let others = [("x86_64-w64-mingw32-gcc", "-g0"), ("i686-w64-mingw32-gcc", "-g0"), ("aarch64-linux-gnu-gcc", "-g0")];
+    compilers.extend(others.into_iter().filter(|c| common::installed(c.0)));
     for (i, (c, target)) in compilers.iter().enumerate() {
         for (name, flags) in [("switches", "-O0"), ("numbers", "-O2")] {
             let out = dir.join(format!("{name}{i}"));
