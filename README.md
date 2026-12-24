@@ -52,7 +52,7 @@ cargo build --release
 cargo test
 ```
 
-The result is `target/release/bgh`. For a Linux executable that runs on any distribution, add `--target x86_64-unknown-linux-musl`. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`), those for Windows need MinGW and Wine, and those for ARM64 need its GCC (`gcc-aarch64-linux-gnu`), QEMU and LLD. Tests whose tools are missing are skipped.
+The result is `target/release/bgh`. For a Linux executable that runs on any distribution, add `--target x86_64-unknown-linux-musl`. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`, or `gcc-13-multilib` next to the ARM64 compiler), those for Windows need MinGW and Wine, and those for ARM64 need its GCC (`gcc-aarch64-linux-gnu`), QEMU and LLD. Tests whose tools are missing are skipped.
 
 ## Add a language
 

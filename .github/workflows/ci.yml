@@ -17,11 +17,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # `gcc-multilib` itself refuses to be installed next to the ARM64 compiler.
       - name: Install the compilers used by the tests
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang gcc-multilib musl-tools \
+          sudo apt-get install -y --no-install-recommends clang gcc-13-multilib musl-tools \
             gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 wine64 wine32:i386 \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static lld llvm
       - run: rustup target add x86_64-unknown-linux-musl
