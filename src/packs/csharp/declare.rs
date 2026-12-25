@@ -4,12 +4,13 @@ use super::body::{initial, name_variables, parameters, prepare, printer, readonl
 use super::hidden::{is_gone, is_made, used_by};
 use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
+use super::record::{is_record, Head};
 use super::print::{character, declared_operator, float, quoted, Printer};
 use crate::decompile::{Called, Summary};
 use crate::dotnet::attributes::{Attribute, Value};
 use crate::dotnet::signature::Type;
 use crate::dotnet::tables;
-use crate::dotnet::tree::{Expr, Kind, Stmt};
+use crate::dotnet::tree::{Call, Expr, Kind, Stmt};
 use crate::dotnet::{Assembly, Generic, MethodRef, Param, TypeDef};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -99,7 +100,7 @@ impl<'a> Declarer<'a> {
         Scope { ty, method, head: false }
     }
 
-    fn printer(&self, ty: Option<usize>, method: Option<usize>) -> Printer<'a> {
+    pub fn printer(&self, ty: Option<usize>, method: Option<usize>) -> Printer<'a> {
         Printer { a: self.a, names: self.names, scope: self.scope(ty, method), vars: &[], var_names: Vec::new(), taken: HashSet::new(), is_unsafe: Cell::new(false), in_for: None, local_names: None, calls: RefCell::default() }
     }
 
@@ -283,13 +284,22 @@ impl<'a> Declarer<'a> {
             }
             .to_string()
         };
+        let mut codes = self.codes(index, only);
+        let is_record = is_record(a, index);
+        let kind = if is_record { kind.replace("struct", "record struct").replace("class", "record") } else { kind };
+        let head = if is_record && only.is_none() { self.record_head(index, &mut codes) } else { Head::default() };
+        // A record compares itself with others.
+        let itself = a.itself(index);
+        let own = |t: &Type| is_record && t.generic_args() == [itself.clone()] && a.is(t, "System", "IEquatable`1");
         let base = t.base.iter().filter(|b| **b != Type::Object && !a.is(b, "System", "ValueType"));
-        let above: Vec<String> = base.chain(&t.interfaces).map(|b| p.ty(b)).collect();
+        let mut above: Vec<String> = base.map(|b| format!("{}{}", p.ty(b), head.base)).collect();
+        above.extend(t.interfaces.iter().filter(|t| !own(t)).map(|b| p.ty(b)));
         let above = if above.is_empty() { String::new() } else { format!(" : {}", above.join(", ")) };
         self.layout(index, out);
-        out.line(&format!("{access}{kind} {name}{above}{constraints}"));
+        let line = format!("{access}{kind} {name}{}{above}{constraints}", head.params);
+        self.place([head.made_by], out, |_, out| out.push(&line, head.made_by.and_then(|m| codes.get(&m)).map(|c| c.addr).into_iter().collect()));
         out.open();
-        self.members(index, only, out);
+        self.members(index, only, codes, &head, out);
         out.close("");
     }
 
@@ -354,7 +364,8 @@ impl<'a> Declarer<'a> {
         }
     }
 
-    fn members(&mut self, index: usize, only: Option<&BTreeSet<usize>>, out: &mut Lines) {
+    /// The code of the methods of a type that are written.
+    fn codes(&mut self, index: usize, only: Option<&BTreeSet<usize>>) -> HashMap<usize, Code> {
         let a = self.a;
         let t = &a.types[index];
         let wanted = |m: usize| only.is_none_or(|o| o.contains(&m));
@@ -364,16 +375,30 @@ impl<'a> Declarer<'a> {
         }
         self.keep_used(&codes);
         codes.retain(|m, _| !self.absorbed.contains(m));
+        codes
+    }
+
+    fn members(&mut self, index: usize, only: Option<&BTreeSet<usize>>, mut codes: HashMap<usize, Code>, head: &Head, out: &mut Lines) {
+        let a = self.a;
+        let t = &a.types[index];
+        let wanted = |m: usize| only.is_none_or(|o| o.contains(&m));
+        let mut done: BTreeSet<usize> = head.hidden.clone();
+        done.iter().filter_map(|m| codes.remove(m)).for_each(|c| self.sum_up(&c));
         let first = if only.is_none() { self.initials(index, &mut codes) } else { HashMap::new() };
-        let mut done: BTreeSet<usize> = BTreeSet::new();
+        // The first line already says what this constructor does.
+        done.extend(head.made_by);
+        head.made_by.and_then(|m| codes.remove(&m)).iter().for_each(|c| self.sum_up(c));
         if only.is_none() {
             self.fields(index, &first, out);
         }
         for n in 0..t.properties.len() {
             let property = &t.properties[n];
             let parts = [property.getter, property.setter];
+            let is_known = head.properties.contains(&n) || parts.iter().flatten().all(|m| head.hidden.contains(m));
             done.extend(parts.iter().flatten());
-            if parts.iter().flatten().any(|m| wanted(*m)) {
+            if is_known {
+                parts.iter().flatten().filter_map(|m| codes.remove(m)).for_each(|c| self.sum_up(&c));
+            } else if parts.iter().flatten().any(|m| wanted(*m)) {
                 out.space();
                 self.place(parts, out, |d, out| d.property(index, n, &first, &mut codes, out));
             }
@@ -628,7 +653,7 @@ impl<'a> Declarer<'a> {
         out
     }
 
-    fn parameters(&self, method: usize, p: &Printer) -> String {
+    pub fn parameters(&self, method: usize, p: &Printer) -> String {
         let names = parameters(self.a, method);
         names.iter().enumerate().map(|(i, n)| self.parameter(method, i, n, p)).collect::<Vec<_>>().join(", ")
     }
@@ -912,10 +937,14 @@ fn finalizer(code: &mut Code) {
 
 impl Writer<'_, '_> {
     /// ` : base(...)` or ` : this(...)`
-    fn first(&self, c: &crate::dotnet::tree::Call, same: bool) -> String {
+    fn first(&self, c: &Call, same: bool) -> String {
+        format!(" : {}{}", if same { "this" } else { "base" }, self.arguments(c))
+    }
+
+    /// What a constructor gives to another one.
+    pub fn arguments(&self, c: &Call) -> String {
         let text = self.p.text(&Expr::new(Kind::New(Box::new(c.method.clone()), c.args.clone()), c.method.owner.clone(), 0));
         // The arguments are those of `new Base(...)`.
-        let args = text.find('(').map_or("()", |i| &text[i..]);
-        format!(" : {}{args}", if same { "this" } else { "base" })
+        text.find('(').map_or("()", |i| &text[i..]).to_string()
     }
 }

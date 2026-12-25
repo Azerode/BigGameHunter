@@ -11,6 +11,7 @@ mod locals;
 mod machine;
 mod names;
 mod print;
+mod record;
 mod sugar;
 
 use super::{Detection, ManagedPack, Manifest};
