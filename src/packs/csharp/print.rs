@@ -383,6 +383,9 @@ impl Printer<'_> {
             Kind::Default => self.default(&e.ty),
             Kind::Function(object, m) => (format!("&{}", self.method_name(object.as_deref(), m, false)), UNARY),
             Kind::Lambda(l) => (self.lambda(l), ASSIGN),
+            Kind::Await(e) => (format!("await {}", self.at(e, UNARY)), UNARY),
+            Kind::Yield(Some(e)) => (format!("yield return {}", self.text(e)), ASSIGN),
+            Kind::Yield(None) => ("yield break".into(), ASSIGN),
             Kind::Opens(_) => ("/* start */".into(), PRIMARY),
             Kind::Length(a) => (format!("{}.Length", self.at(a, PRIMARY)), PRIMARY),
             Kind::Assign(place, value) => {
@@ -423,6 +426,7 @@ impl Printer<'_> {
             })
             .collect();
         let params = if let ([one], false) = (&params[..], typed) { one.clone() } else { format!("({})", params.join(", ")) };
+        let params = if l.is_async { format!("async {params}") } else { params };
         let mut inside = Lines::default();
         let mut w = Writer::new(self, l.addr);
         match &l.body[..] {
@@ -430,7 +434,7 @@ impl Printer<'_> {
                 w.places([e]);
                 return format!("{params} => {}", self.at(e, ASSIGN));
             }
-            [Stmt::Do(e)] if e.ty == Type::Void || matches!(e.kind, Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. }) => {
+            [Stmt::Do(e)] if e.ty == Type::Void || matches!(e.kind, Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. }) && !matches!(e.kind, Kind::Yield(_)) => {
                 w.places([e]);
                 return format!("{params} => {}", self.text(e));
             }

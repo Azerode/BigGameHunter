@@ -4,8 +4,8 @@
 //! The compiler puts the shared variables in the fields of an object. Here each
 //! of these fields is a variable again, whatever the path to the object.
 
-use super::names::bare;
 use super::body::all_uses;
+use super::machine::{follow, is_machine, started, Form};
 use super::locals::{mentioned_in, starts_with};
 use crate::dotnet::code::Body;
 use crate::dotnet::lift::{lift, End, Lifted};
@@ -26,7 +26,7 @@ pub fn is_closure(a: &Assembly, index: usize) -> bool {
     t.outer.is_some() && (t.name.starts_with("<>c") || t.name == "<>O" || t.name.contains(">c__AnonStorey") || t.name.starts_with("_Closure$__"))
 }
 
-fn closure_of(a: &Assembly, ty: &Type) -> Option<usize> {
+pub fn closure_of(a: &Assembly, ty: &Type) -> Option<usize> {
     match ty {
         Type::Named(TypeId::Own(i), _) if is_closure(a, *i) => Some(*i),
         Type::Ref(t) | Type::Pointer(t) => closure_of(a, t),
@@ -38,6 +38,12 @@ fn closure_of(a: &Assembly, ty: &Type) -> Option<usize> {
 pub fn local_name(name: &str) -> Option<&str> {
     let rest = &name[name.find(">g__")? + 4..];
     Some(rest.split('|').next().unwrap_or(rest))
+}
+
+/// Whether a method is a function that was inside another one. Those of other
+/// libraries have no code to put back.
+fn is_local(a: &Assembly, method: usize) -> bool {
+    a.methods[method].body.is_some() && local_name(&a.methods[method].name).is_some()
 }
 
 fn is_lambda(a: &Assembly, method: usize) -> bool {
@@ -55,7 +61,7 @@ fn is_cache(a: &Assembly, f: &FieldRef) -> bool {
     })
 }
 
-fn is_this(name: &str) -> bool {
+pub fn is_this(name: &str) -> bool {
     name.ends_with("__this") || matches!(name, "$this" | "$VB$Me")
 }
 
@@ -63,6 +69,9 @@ fn is_this(name: &str) -> bool {
 pub fn source_name(field: &str) -> Option<String> {
     if let Some(name) = field.strip_prefix("$VB$Local_") {
         return Some(name.to_string());
+    }
+    if let Some(name) = field.strip_prefix("$VB$ResumableLocal_") {
+        return Some(name.split('$').next().unwrap_or(name).to_string());
     }
     let name = match field.strip_prefix('<') {
         Some(rest) => rest.split_once('>')?.0,
@@ -107,7 +116,7 @@ fn each_type(e: &mut Expr, f: &dyn Fn(&mut Type)) {
 }
 
 /// Calls `f` for an expression after everything inside, places included.
-fn each(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> Result<(), Refused>) -> Result<(), Refused> {
+pub fn each(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> Result<(), Refused>) -> Result<(), Refused> {
     if let Kind::Assign(place, _) | Kind::Compound { target: place, .. } | Kind::Step { target: place, .. } = &mut e.kind {
         each(place, f)?;
         if let Kind::Assign(_, value) | Kind::Compound { value, .. } = &mut e.kind {
@@ -131,8 +140,8 @@ pub struct Hidden<'a, 'b> {
     pub root: usize,
     pub vars: Vec<Var>,
     /// The variable that each field stands for.
-    fields: HashMap<usize, VarId>,
-    this: Option<VarId>,
+    pub fields: HashMap<usize, VarId>,
+    pub this: Option<VarId>,
     /// Functions inside the method. `None` while they are being read.
     pub locals: BTreeMap<usize, Option<Lambda>>,
     /// Methods that are now inside this one.
@@ -147,6 +156,7 @@ pub struct Opened {
     pub lifted: Lifted,
     pub params: Vec<VarId>,
     pub own: BTreeSet<VarId>,
+    pub form: Form,
 }
 
 impl<'a, 'b> Hidden<'a, 'b> {
@@ -160,11 +170,11 @@ impl<'a, 'b> Hidden<'a, 'b> {
         for e in all_exprs(lifted) {
             e.walk(&mut |e| {
                 found |= match &e.kind {
-                    Kind::Field(None, f) => is_cache(self.a, f),
+                    Kind::Field(_, f) if is_cache(self.a, f) => true,
                     Kind::Field(Some(_), f) => closure_of(self.a, &f.owner).is_some(),
                     Kind::New(m, _) => closure_of(self.a, &m.owner).is_some(),
-                    Kind::Function(_, m) => m.own.is_some_and(|m| is_lambda(self.a, m) || local_name(&self.a.methods[m].name).is_some()),
-                    Kind::Call(c) => c.method.own.is_some_and(|m| local_name(&self.a.methods[m].name).is_some()),
+                    Kind::Function(_, m) => m.own.is_some_and(|m| is_lambda(self.a, m) || is_local(self.a, m)),
+                    Kind::Call(c) => c.method.own.is_some_and(|m| is_local(self.a, m)),
                     _ => false,
                 }
             });
@@ -172,44 +182,59 @@ impl<'a, 'b> Hidden<'a, 'b> {
         found
     }
 
-    /// Reads a method, and puts back what it shares with others.
-    pub fn open(&mut self, method: usize, plain: bool) -> Result<Opened, Refused> {
+    /// Reads a method and puts its variables in the common list. `same` tells
+    /// that its object is that of the method around it.
+    pub fn raw(&mut self, method: usize, same: bool) -> Result<(Body, Lifted, BTreeSet<VarId>), Refused> {
         let a = self.a;
         let body = a.body(method).ok_or("a method without code")?;
         let mut lifted = lift(a, method, &body);
         let start = self.vars.len();
         let mut found = std::mem::take(&mut lifted.vars);
-        let is_root = method == self.root;
-        if !is_root {
+        if method != self.root {
             self.translate(method, &mut lifted, &mut found)?;
         }
         let this = found.iter().position(|v| v.origin == Origin::This);
-        let names: Vec<Option<String>> = a.methods[method].params.iter().map(|p| source_name(&p.name)).collect();
         for v in &mut found {
             if let Origin::Param(i) = v.origin {
-                v.name = names.get(i).cloned().flatten();
+                v.name = a.methods[method].params.get(i).and_then(|p| source_name(&p.name));
             }
         }
-        let params = (0..found.len()).filter(|v| matches!(found[*v].origin, Origin::Param(_)) && closure_of(a, &found[*v].ty).is_none()).map(|v| v + start).collect();
         let own = (start..start + found.len()).collect();
         self.vars.extend(found);
-        // The object of a lambda in the class itself is that of the method around it.
         let outer = self.this;
-        let same_this = !is_root && a.methods[method].owner == a.methods[self.root].owner;
-        if is_root {
-            self.this = this;
-        } else if same_this && this.is_some() && outer.is_none() {
+        if same && this.is_some() && outer.is_none() {
             return Err("a lambda has an object that its method does not have");
         }
-        let to = |v: VarId| if same_this && Some(v) == this { outer.unwrap_or(v) } else { v + start };
+        let to = |v: VarId| if same && Some(v) == this { outer.unwrap_or(v) } else { v + start };
         for b in lifted.blocks.values_mut() {
             for e in b.stmts.iter_mut().chain(b.end.expr_mut()) {
                 move_vars(e, &to);
             }
         }
         lifted.caught.values_mut().for_each(|v| *v = to(*v));
-        let mut opened = Opened { body, lifted, params, own };
-        if !plain && (!is_root || self.concerns(&opened.lifted)) {
+        Ok((body, lifted, own))
+    }
+
+    /// Reads a method, and puts back what it shares with others.
+    pub fn open(&mut self, method: usize, plain: bool) -> Result<Opened, Refused> {
+        let a = self.a;
+        let is_root = method == self.root;
+        let (body, lifted, own) = self.raw(method, !is_root && a.methods[method].owner == a.methods[self.root].owner)?;
+        if is_root {
+            self.this = own.iter().copied().find(|v| self.vars[*v].origin == Origin::This);
+        }
+        let params = own.iter().copied().filter(|v| matches!(self.vars[*v].origin, Origin::Param(_)) && closure_of(a, &self.vars[*v].ty).is_none()).collect();
+        let mut opened = Opened { body, lifted, params, own, form: Form::Plain };
+        if plain {
+            return Ok(opened);
+        }
+        let machine = started(a, method, &opened.lifted);
+        if let Some(machine) = machine {
+            let (body, lifted, own, form) = follow(self, machine, &opened.lifted)?;
+            opened.own.extend(own);
+            (opened.body, opened.lifted, opened.form) = (body, lifted, form);
+        }
+        if !is_root || machine.is_some() || self.concerns(&opened.lifted) {
             self.restore(&mut opened)?;
         }
         Ok(opened)
@@ -244,7 +269,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
             return Ok(*v);
         }
         let name = source_name(&self.a.fields[i].name);
-        self.vars.push(Var { origin: Origin::Local(usize::MAX), ty: f.ty.clone(), shared: true, pinned: false, captured: true, name });
+        self.vars.push(Var { origin: Origin::Local(usize::MAX), ty: f.ty.clone(), shared: true, pinned: false, captured: true, temporary: false, name });
         self.fields.insert(i, self.vars.len() - 1);
         Ok(self.vars.len() - 1)
     }
@@ -271,16 +296,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
     fn restore(&mut self, m: &mut Opened) -> Result<(), Refused> {
         let a = self.a;
         let defs = values(&m.lifted);
-        let known = |e: &Expr| -> Expr {
-            let mut e = e;
-            while let Kind::Var(v) = &e.kind {
-                match defs.get(v) {
-                    Some(value) => e = value,
-                    None => break,
-                }
-            }
-            e.clone()
-        };
+        let known = |e: &Expr| known(&defs, e).clone();
         self.shared_params(m, &known);
         // Delegates kept for the next time are made each time in the source.
         let mut read: BTreeSet<usize> = BTreeSet::new();
@@ -294,7 +310,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
                 },
                 _ => continue,
             };
-            if matches!(known(inner).kind, Kind::Field(None, ref f) if is_cache(a, f)) {
+            if matches!(known(inner).kind, Kind::Field(_, ref f) if is_cache(a, f)) {
                 b.end = End::Goto(if set { *f } else { *t });
             }
         }
@@ -303,11 +319,11 @@ impl<'a, 'b> Hidden<'a, 'b> {
         let mut filled: BTreeSet<usize> = BTreeSet::new();
         for e in all_exprs(&m.lifted) {
             e.walk(&mut |inner| match &inner.kind {
-                Kind::Field(None, f) if is_cache(a, f) => read.extend(f.own.filter(|f| filled.contains(f))),
+                Kind::Field(_, f) if is_cache(a, f) => read.extend(f.own.filter(|f| filled.contains(f))),
                 _ => {}
             });
             if let Kind::Assign(place, _) = &e.kind {
-                if let Kind::Field(None, f) = &place.kind {
+                if let Kind::Field(_, f) = &place.kind {
                     filled.extend(f.own);
                 }
             }
@@ -337,7 +353,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
                         let _ = closure;
                         continue;
                     }
-                    if let Kind::Field(None, f) = &place.kind {
+                    if let Kind::Field(_, f) = &place.kind {
                         if is_cache(a, f) {
                             if !f.own.is_some_and(|f| read.contains(&f)) {
                                 continue;
@@ -345,11 +361,11 @@ impl<'a, 'b> Hidden<'a, 'b> {
                         }
                     }
                     // Nothing is there the first time.
-                    if matches!(known(value).kind, Kind::Field(None, f) if is_cache(a, &f) && !f.own.is_some_and(|f| read.contains(&f))) {
+                    if matches!(known(value).kind, Kind::Field(_, f) if is_cache(a, &f) && !f.own.is_some_and(|f| read.contains(&f))) {
                         continue;
                     }
                     // Only the delegate made from it matters.
-                    if matches!(&value.kind, Kind::Function(_, f) if f.own.is_some_and(|f| is_lambda(a, f) || local_name(&a.methods[f].name).is_some())) {
+                    if matches!(&value.kind, Kind::Function(_, f) if f.own.is_some_and(|f| is_lambda(a, f) || is_local(a, f))) {
                         continue;
                     }
                 }
@@ -390,7 +406,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
         each(e, &mut |e| {
             let at = e.at;
             match &mut e.kind {
-                Kind::Field(Some(_), f) if closure_of(a, &f.owner).is_some() => {
+                Kind::Field(Some(_), f) if closure_of(a, &f.owner).is_some() && !is_cache(a, f) => {
                     if is_this(&f.name) {
                         let this = self.this.ok_or("a lambda has an object that its method does not have")?;
                         *e = Expr::new(Kind::Var(this), self.vars[this].ty.clone(), at);
@@ -399,7 +415,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
                         *e = Expr::new(Kind::Var(v), self.vars[v].ty.clone(), at);
                     }
                 }
-                Kind::Field(None, f) if is_cache(a, f) => {
+                Kind::Field(_, f) if is_cache(a, f) => {
                     let v = self.var_of(&f.clone())?;
                     (self.vars[v].origin, self.vars[v].shared, self.vars[v].captured, self.vars[v].name) = (Origin::Slot, false, false, None);
                     m.own.insert(v);
@@ -411,13 +427,13 @@ impl<'a, 'b> Hidden<'a, 'b> {
                     if is_lambda(a, own) {
                         let l = self.lambda(own)?;
                         *args = vec![Expr::new(Kind::Lambda(Box::new(l)), Type::I, at)];
-                    } else if local_name(&a.methods[own].name).is_some() {
+                    } else if is_local(a, own) {
                         self.local(own)?;
                         *args = vec![Expr::new(Kind::Null, Type::Null, at), Expr::new(Kind::Function(None, f), Type::I, at)];
                     }
                 }
                 Kind::Call(c) => {
-                    if let Some(own) = c.method.own.filter(|m| local_name(&a.methods[*m].name).is_some()) {
+                    if let Some(own) = c.method.own.filter(|m| is_local(a, *m)) {
                         self.local(own)?;
                         c.object = None;
                         c.args.retain(|arg| closure_of(a, &arg.ty).is_none());
@@ -451,7 +467,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
         self.depth += 1;
         self.absorbed.insert(method);
         let opened = self.open(method, false)?;
-        let (addr, params) = (opened.body.addr, opened.params.clone());
+        let (addr, params, is_async) = (opened.body.addr, opened.params.clone(), matches!(opened.form, Form::Async(_)));
         let returns = a.methods[method].signature.returns.clone();
         let (body, own) = super::body::statements(self, opened, &returns);
         for v in &own {
@@ -461,7 +477,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
         }
         self.check(&body)?;
         self.depth -= 1;
-        Ok(Lambda { method, addr, params, own, body })
+        Ok(Lambda { method, addr, params, own, body, is_async })
     }
 
     /// Whether nothing of the hidden types is left.
@@ -484,7 +500,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
 
     /// Puts the functions back in the method, where what they share exists.
     pub fn place_locals(&mut self, code: &mut Vec<Stmt>) {
-        let all: BTreeMap<usize, Lambda> = std::mem::take(&mut self.locals).into_iter().filter_map(|(m, l)| Some((m, l?))).collect();
+        let mut all: BTreeMap<usize, Lambda> = std::mem::take(&mut self.locals).into_iter().filter_map(|(m, l)| Some((m, l?))).collect();
         let mut needed: BTreeMap<usize, BTreeSet<VarId>> = BTreeMap::new();
         for (m, l) in &all {
             let mut used = BTreeSet::new();
@@ -498,6 +514,17 @@ impl<'a, 'b> Hidden<'a, 'b> {
                 let more: BTreeSet<VarId> = others.iter().filter_map(|o| needed.get(o)).flatten().copied().collect();
                 needed.get_mut(m).unwrap().extend(more);
             }
+        }
+        // A function can be inside another one, and use its variables.
+        let owner = |all: &BTreeMap<usize, Lambda>, m: usize| all.iter().find(|(o, l)| **o != m && needed[&m].iter().any(|v| l.own.contains(v))).map(|(o, _)| *o);
+        while let Some((m, o)) = {
+            let inside: Vec<(usize, usize)> = all.keys().filter_map(|m| Some((*m, owner(&all, *m)?))).collect();
+            inside.iter().copied().find(|(m, _)| !inside.iter().any(|(_, o)| o == m))
+        } {
+            let l = all.remove(&m).unwrap();
+            let body = &mut all.get_mut(&o).unwrap().body;
+            let left = put_local(body, &needed[&m], l, &self.vars);
+            body.extend(left.map(|l| Stmt::Local(Box::new(l))));
         }
         for (m, l) in all {
             let left = put_local(code, &needed[&m], l, &self.vars);
@@ -591,7 +618,7 @@ fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, l: Lambda, vars: &[
 }
 
 /// The values of the variables that only receive one, and nothing else.
-fn values(lifted: &Lifted) -> HashMap<VarId, Expr> {
+pub fn values(lifted: &Lifted) -> HashMap<VarId, Expr> {
     let mut out: HashMap<VarId, Option<Expr>> = HashMap::new();
     for e in all_exprs(lifted) {
         e.walk(&mut |e| {
@@ -603,6 +630,21 @@ fn values(lifted: &Lifted) -> HashMap<VarId, Expr> {
         });
     }
     out.into_iter().filter_map(|(v, e)| Some((v, e?))).collect()
+}
+
+/// An expression without the variables that only carry a value.
+pub fn known<'e>(defs: &'e HashMap<VarId, Expr>, e: &'e Expr) -> &'e Expr {
+    let mut e = e;
+    for _ in 0..50 {
+        match &e.kind {
+            Kind::Var(v) => match defs.get(v) {
+                Some(value) => e = value,
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    e
 }
 
 /// How many times the code reads each variable.
@@ -619,7 +661,7 @@ fn count_uses(lifted: &Lifted) -> HashMap<VarId, usize> {
     out
 }
 
-fn remove_unreachable(lifted: &mut Lifted) {
+pub fn remove_unreachable(lifted: &mut Lifted) {
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut waiting: Vec<u32> = lifted.starts.iter().copied().collect();
     while let Some(at) = waiting.pop() {
@@ -630,7 +672,7 @@ fn remove_unreachable(lifted: &mut Lifted) {
     lifted.blocks.retain(|at, _| seen.contains(at));
 }
 
-fn move_vars(e: &mut Expr, to: &impl Fn(VarId) -> VarId) {
+pub fn move_vars(e: &mut Expr, to: &impl Fn(VarId) -> VarId) {
     if let Kind::Var(v) = &mut e.kind {
         *v = to(*v);
     }
@@ -642,10 +684,42 @@ fn move_vars(e: &mut Expr, to: &impl Fn(VarId) -> VarId) {
     e.parts_mut().into_iter().for_each(|p| move_vars(p, to));
 }
 
+/// The methods and the types of the program that some code names.
+pub fn used_by(code: &[Stmt]) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    let (mut methods, mut types) = (BTreeSet::new(), BTreeSet::new());
+    let mut look = |e: &Expr| {
+        e.walk(&mut |e| match &e.kind {
+            Kind::Call(c) => methods.extend(c.method.own),
+            Kind::Function(_, m) | Kind::New(m, _) => methods.extend(m.own),
+            _ => {}
+        });
+        // Only to look at the types, so a copy is enough.
+        let mut e = e.clone();
+        let found = std::cell::RefCell::new(BTreeSet::new());
+        each_type(&mut e, &|t| {
+            t.walk(&mut |t| if let Type::Named(TypeId::Own(i), _) = t { found.borrow_mut().insert(*i); });
+        });
+        types.extend(found.into_inner());
+    };
+    for s in code {
+        s.walk(&mut |s| s.exprs().into_iter().for_each(&mut look));
+    }
+    lambdas(code, &mut |l| {
+        let (m, t) = used_by(&l.body);
+        methods.extend(m);
+        types.extend(t);
+    });
+    (methods, types)
+}
+
+/// Whether the compiler made a type for what other methods contain.
+pub fn is_made(a: &Assembly, index: usize) -> bool {
+    is_closure(a, index) || is_machine(a, index)
+}
+
 /// Whether the source has no trace of a type: all its methods went back to
 /// where they were.
 pub fn is_gone(a: &Assembly, index: usize, absorbed: &BTreeSet<usize>) -> bool {
     let trivial = |m: usize| matches!(a.methods[m].name.as_str(), ".ctor" | ".cctor");
-    let _ = bare;
-    is_closure(a, index) && a.types[index].methods.clone().all(|m| trivial(m) || absorbed.contains(&m))
+    is_made(a, index) && a.types[index].methods.clone().all(|m| trivial(m) || absorbed.contains(&m))
 }

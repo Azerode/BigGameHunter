@@ -8,6 +8,7 @@ mod hidden;
 mod library;
 mod lines;
 mod locals;
+mod machine;
 mod names;
 mod print;
 
@@ -78,4 +79,11 @@ impl ManagedPack for CSharpPack {
         }
         Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, calls: written.calls, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
     }
+}
+
+/// The methods that keep their long form, and why.
+pub fn refused(a: &Assembly) -> Vec<(usize, &'static str)> {
+    let all: Vec<body::Code> = (0..a.methods.len()).filter_map(|m| body::prepare(a, m)).collect();
+    let inside: BTreeSet<usize> = all.iter().flat_map(|c| &c.absorbed).copied().collect();
+    all.iter().filter(|c| !inside.contains(&c.method)).filter_map(|c| Some((c.method, c.refused?))).collect()
 }

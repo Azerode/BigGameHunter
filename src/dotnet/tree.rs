@@ -26,6 +26,8 @@ pub struct Var {
     pub pinned: bool,
     /// Several methods use it: the one that has it, and those inside.
     pub captured: bool,
+    /// The compiler added it.
+    pub temporary: bool,
     /// The name that something says it had.
     pub name: Option<String>,
 }
@@ -41,6 +43,8 @@ pub struct Lambda {
     /// The variables that belong to it.
     pub own: BTreeSet<VarId>,
     pub body: Vec<Stmt>,
+    /// It waits for results.
+    pub is_async: bool,
 }
 
 impl PartialEq for Lambda {
@@ -170,6 +174,10 @@ pub enum Kind {
     /// A method as a value, with its object when it can be replaced.
     Function(Option<Box<Expr>>, Box<MethodRef>),
     Lambda(Box<Lambda>),
+    /// Waits for a result.
+    Await(Box<Expr>),
+    /// Gives a value before going on, or stops.
+    Yield(Option<Box<Expr>>),
     /// These variables start to exist here, each time the code comes by.
     Opens(Vec<VarId>),
     Length(Box<Expr>),
@@ -251,8 +259,8 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use Kind::*;
         match &self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
-            Field(Some(e), _) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter().chain(&a.args).collect(),
             Element(a, i) => std::iter::once(&**a).chain(i).collect(),
@@ -273,8 +281,8 @@ impl Expr {
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use Kind::*;
         match &mut self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
-            Field(Some(e), _) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter_mut().chain(&mut a.args).collect(),
             Element(a, i) => std::iter::once(&mut **a).chain(i).collect(),
@@ -357,7 +365,7 @@ impl Stmt {
     /// of a loop is found by the caller.
     pub fn ends(&self) -> bool {
         match self {
-            Stmt::Return(..) | Stmt::Throw(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) => true,
+            Stmt::Return(..) | Stmt::Throw(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Do(Expr { kind: Kind::Yield(None), .. }) => true,
             Stmt::If(_, then, other) => ends(then) && ends(other),
             Stmt::Loop(body) => !breaks(body),
             Stmt::Fixed(_, _, body) => ends(body),

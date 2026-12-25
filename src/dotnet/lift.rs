@@ -106,7 +106,7 @@ struct Lifter<'a, 'b> {
 pub fn lift(a: &Assembly, method: usize, body: &Body) -> Lifted {
     let m = &a.methods[method];
     let mut vars = Vec::new();
-    let var = |origin, ty| Var { origin, ty, shared: false, pinned: false, captured: false, name: None };
+    let var = |origin, ty| Var { origin, ty, shared: false, pinned: false, captured: false, temporary: false, name: None };
     if m.signature.instance {
         let own = a.itself(m.owner);
         let by_address = a.is_value(&own) == Some(true);
@@ -273,7 +273,7 @@ impl Lifter<'_, '_> {
     }
 
     fn slot(&mut self, ty: Type) -> VarId {
-        self.vars.push(Var { origin: Origin::Slot, ty, shared: false, pinned: false, captured: false, name: None });
+        self.vars.push(Var { origin: Origin::Slot, ty, shared: false, pinned: false, captured: false, temporary: false, name: None });
         self.vars.len() - 1
     }
 

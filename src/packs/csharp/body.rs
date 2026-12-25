@@ -3,6 +3,7 @@
 use super::coerce::Typer;
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
+use super::machine::Form;
 use super::locals::{mentioned, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Printer};
@@ -34,8 +35,10 @@ pub struct Code {
     pub absorbed: BTreeSet<usize>,
     /// The names of the functions inside the method.
     local_names: HashMap<usize, String>,
-    /// It still uses what the compiler took out of it.
-    pub is_long: bool,
+    /// Why it still uses what the compiler took out of it, when it does.
+    pub refused: Option<Refused>,
+    /// It waits for results.
+    pub is_async: bool,
 }
 
 /// Whether a method returns `ref readonly`.
@@ -63,10 +66,10 @@ pub fn prepare(a: &Assembly, method: usize) -> Option<Code> {
     let mut h = Hidden::new(a, method);
     match whole(&mut h, false) {
         Ok(code) => Some(code),
-        Err(_) => {
+        Err(why) => {
             let mut h = Hidden::new(a, method);
             let mut code = whole(&mut h, true).ok()?;
-            code.is_long = true;
+            code.refused = Some(why);
             Some(code)
         }
     }
@@ -77,12 +80,13 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
     let returns = h.a.methods[method].signature.returns.clone();
     let opened = h.open(method, plain)?;
     let addr = opened.body.addr;
+    let is_async = matches!(opened.form, Form::Async(_));
     let (mut stmts, own) = statements(h, opened, &returns);
     if !plain {
         h.check(&stmts)?;
     }
     h.place_locals(&mut stmts);
-    let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), ..Code::default() };
+    let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), is_async, ..Code::default() };
     if h.a.methods[method].name == ".ctor" {
         take_first(h.a, &mut code, &mut stmts);
     }
@@ -94,6 +98,11 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
 /// belong to it.
 pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<Stmt>, BTreeSet<VarId>) {
     let a = h.a;
+    let returns = match &opened.form {
+        Form::Plain => returns,
+        Form::Async(ty) => ty,
+        Form::Iterator => &Type::Void,
+    };
     let lifted = &mut opened.lifted;
     let known = h.vars.len();
     lifted.vars = std::mem::take(&mut h.vars);
@@ -114,9 +123,27 @@ pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<St
     catches(&mut stmts, &vars, &times);
     pins(&mut stmts, &mut vars);
     fix(&Typer { a, vars: &vars }, &mut stmts, returns);
+    if opened.form == Form::Iterator {
+        let mut gives = false;
+        stmts.iter().for_each(|s| s.walk(&mut |s| gives |= matches!(s, Stmt::Do(Expr { kind: Kind::Yield(_), .. }))));
+        stops(&mut stmts);
+        if !gives {
+            stmts.push(Stmt::Do(Expr::new(Kind::Yield(None), Type::Void, 0)));
+        }
+    }
     h.vars = vars;
     h.notes.append(&mut lifted.notes);
     (stmts, own)
+}
+
+/// In a method that gives values one by one, `return` is `yield break`.
+fn stops(code: &mut [Stmt]) {
+    for s in code {
+        if let Stmt::Return(None, at) = s {
+            *s = Stmt::Do(Expr::new(Kind::Yield(None), Type::Void, *at));
+        }
+        s.blocks_mut().into_iter().for_each(|b| stops(b));
+    }
 }
 
 /// Every place where some code names a variable.
@@ -415,6 +442,7 @@ fn fix(typer: &Typer, code: &mut [Stmt], returns: &Type) {
         match s {
             Stmt::If(c, ..) | Stmt::While(c, _) | Stmt::DoWhile(_, c) | Stmt::For(_, Some(c), ..) => typer.settle(c, &Type::Bool),
             Stmt::Return(Some(e), _) => typer.settle(e, returns),
+            Stmt::Do(Expr { kind: Kind::Yield(Some(e)), ty, .. }) => typer.settle(e, ty),
             // An exception that the code kept as an object.
             Stmt::Throw(Some(e), _) if e.ty == Type::Object => {
                 let inner = std::mem::replace(e, Expr::int(0, 0));
@@ -696,6 +724,7 @@ impl<'p, 'a> Writer<'p, 'a> {
             Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. } | Kind::New(..) | Kind::CallPointer(..) => true,
             Kind::Call(c) => c.object.is_some() || !c.method.name.starts_with("op_") && !text.starts_with("typeof(") && !(c.method.name == "Concat" && !text.ends_with(')')),
             Kind::Helper(..) => e.ty == Type::Void,
+            Kind::Await(_) | Kind::Yield(_) => true,
             Kind::Lost(why) => return format!("/* {why} */;"),
             _ => false,
         };
@@ -836,7 +865,8 @@ impl<'p, 'a> Writer<'p, 'a> {
             .collect();
         let name = self.p.local_names.and_then(|n| n.get(&l.method)).cloned().unwrap_or_default();
         out.space();
-        out.push(&format!("{} {name}({})", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
+        let word = if l.is_async { "async " } else { "" };
+        out.push(&format!("{word}{} {name}({})", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
         out.open();
         Writer::new(self.p, l.addr).code(&l.body, out);
         out.close("");

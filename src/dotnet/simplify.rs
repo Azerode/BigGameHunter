@@ -64,6 +64,7 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
     s.copies(lifted);
     let regions: BTreeMap<u32, Vec<usize>> = lifted.blocks.keys().map(|at| (*at, regions(body, *at))).collect();
     s.split(body, lifted, &regions);
+    s.temporaries();
     s.numbers(lifted);
     for b in lifted.blocks.values_mut() {
         s.tidy(&mut b.stmts, Some(&mut b.end));
@@ -410,6 +411,27 @@ impl Simplifier<'_, '_> {
         self.recount(lifted);
     }
 
+    /// Variables that the compiler added are like the values on its stack.
+    fn temporaries(&mut self) {
+        for (v, var) in self.vars.iter_mut().enumerate() {
+            if var.temporary && !var.shared && self.defs[v] == 1 && matches!(var.origin, Origin::Local(_)) {
+                var.origin = Origin::Slot;
+            }
+        }
+    }
+
+    /// `kept = a; v = await b; use(kept, v)` is `use(a, await b)`: the compiler
+    /// only keeps the first value because the second one takes time.
+    fn awaited(&mut self, out: &[Expr], last: &Expr) {
+        let Some((v, Expr { kind: Kind::Await(_), .. })) = out.last().and_then(filled) else { return };
+        let once = !self.vars[v].shared && self.defs[v] == 1 && self.uses[v] == 1 && matches!(self.vars[v].origin, Origin::Local(_));
+        let mut all = Vec::new();
+        count_into(last, &mut all);
+        if once && all.iter().any(|(w, _)| *w == v) && all.iter().any(|(w, _)| self.vars[*w].temporary && *w != v) {
+            self.vars[v].origin = Origin::Slot;
+        }
+    }
+
     /// To call a method of a number, compilers first put it in a variable.
     fn numbers(&mut self, lifted: &mut Lifted) {
         let mut objects = BTreeSet::new();
@@ -511,7 +533,7 @@ impl Simplifier<'_, '_> {
             // A function that is made here runs later.
             Kind::New(_, args) if matches!(args[..], [Expr { kind: Kind::Lambda(_), .. }]) => {}
             Kind::Opens(_) => out.writes_memory = true,
-            Kind::Property(_) | Kind::Call(_) | Kind::CallPointer(..) | Kind::New(..) | Kind::StackAlloc(_) => (out.reads_memory, out.writes_memory) = (true, true),
+            Kind::Property(_) | Kind::Call(_) | Kind::CallPointer(..) | Kind::New(..) | Kind::StackAlloc(_) | Kind::Await(_) | Kind::Yield(_) => (out.reads_memory, out.writes_memory) = (true, true),
             Kind::Helper(name, _) if name.starts_with("__") => {}
             Kind::Helper(..) | Kind::Lost(_) => (out.reads_memory, out.writes_memory) = (true, true),
             Kind::Binary { op, checked, .. } if *checked || matches!(op, Op::Div | Op::Rem) => out.reads_memory = true,
@@ -605,6 +627,7 @@ impl Simplifier<'_, '_> {
     /// Tries to simplify the last statements. Whether something changed.
     fn settle(&mut self, out: &mut Vec<Expr>) -> bool {
         let Some(mut last) = out.pop() else { return false };
+        self.awaited(out, &last);
         let mut changed = self.bring(out, &mut last);
         clean(&mut last);
         changed |= self.compound(&mut last);

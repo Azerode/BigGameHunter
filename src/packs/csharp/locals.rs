@@ -254,7 +254,7 @@ impl Places<'_> {
             let _ = (c, step, body);
         }
         let own = s.exprs().iter().any(|e| in_expr(e, self.wanted(v)) != First::Nothing || mentions_expr(e, v));
-        !own && !s.blocks().is_empty() && s.blocks().iter().all(|b| in_code(b, self.wanted(v)) == First::Written || !b.iter().any(|s| mentions(s, v)))
+        !own && !s.blocks().is_empty() && s.blocks().iter().all(|b| in_code(b, self.wanted(v)) == First::Written || b.iter().filter(|s| mentions(s, v)).all(|s| self.is_apart(s, v)))
     }
 }
 

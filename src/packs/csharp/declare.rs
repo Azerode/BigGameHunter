@@ -1,7 +1,7 @@
 //! Declarations: namespaces, types, and their members.
 
 use super::body::{initial, name_variables, parameters, prepare, printer, readonly_result, Code, Writer};
-use super::hidden::is_gone;
+use super::hidden::{is_gone, is_made, used_by};
 use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
 use super::print::{character, declared_operator, float, quoted, Printer};
@@ -50,8 +50,6 @@ pub struct Declarer<'a> {
     auto: HashSet<usize>,
     /// Methods that were written inside others.
     absorbed: BTreeSet<usize>,
-    /// Types with a method in its long form.
-    long: BTreeSet<usize>,
     pub out: Written,
 }
 
@@ -94,7 +92,7 @@ fn rank(flags: u32) -> u32 {
 
 impl<'a> Declarer<'a> {
     pub fn new(a: &'a Assembly<'a>, names: &'a Names<'a>, auto: HashSet<usize>) -> Declarer<'a> {
-        Declarer { a, names, auto, absorbed: BTreeSet::new(), long: BTreeSet::new(), out: Written::default() }
+        Declarer { a, names, auto, absorbed: BTreeSet::new(), out: Written::default() }
     }
 
     fn scope(&self, ty: Option<usize>, method: Option<usize>) -> Scope {
@@ -341,6 +339,21 @@ impl<'a> Declarer<'a> {
 
     // Members.
 
+    /// A method in its long form uses what the compiler made: this must then be
+    /// written too, even when the methods that made it are complete.
+    fn keep_used(&mut self, codes: &HashMap<usize, Code>) {
+        let a = self.a;
+        let mut waiting: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = codes.values().filter(|c| c.refused.is_some() && !self.absorbed.contains(&c.method)).map(|c| used_by(&c.stmts)).collect();
+        while let Some((methods, types)) = waiting.pop() {
+            let inside = types.into_iter().filter(|t| is_made(a, *t)).flat_map(|t| a.types[t].methods.clone());
+            for m in methods.into_iter().chain(inside) {
+                if self.absorbed.remove(&m) {
+                    waiting.extend(prepare(a, m).map(|c| used_by(&c.stmts)));
+                }
+            }
+        }
+    }
+
     fn members(&mut self, index: usize, only: Option<&BTreeSet<usize>>, out: &mut Lines) {
         let a = self.a;
         let t = &a.types[index];
@@ -349,10 +362,8 @@ impl<'a> Declarer<'a> {
         for (_, c) in &codes {
             self.absorbed.extend(&c.absorbed);
         }
+        self.keep_used(&codes);
         codes.retain(|m, _| !self.absorbed.contains(m));
-        if codes.values().any(|c| c.is_long) {
-            self.long.insert(index);
-        }
         let first = if only.is_none() { self.initials(index, &mut codes) } else { HashMap::new() };
         let mut done: BTreeSet<usize> = BTreeSet::new();
         if only.is_none() {
@@ -377,7 +388,9 @@ impl<'a> Declarer<'a> {
             }
         }
         for m in t.methods.clone().filter(|m| !done.contains(m) && wanted(*m)) {
-            if self.absorbed.contains(&m) {
+            // The program starts there when `Main` waits for something.
+            let starts = a.methods[m].name == "<Main>" && t.methods.clone().any(|m| a.methods[m].name == "Main");
+            if starts || self.absorbed.contains(&m) {
                 continue;
             }
             if !self.is_implied(index, m, codes.get(&m)) {
@@ -388,7 +401,7 @@ impl<'a> Declarer<'a> {
             }
         }
         for n in &t.nested {
-            if self.is_hidden(*n) || !self.long.contains(&index) && is_gone(a, *n, &self.absorbed) || only.is_some_and(|o| !self.contains(*n, o)) {
+            if self.is_hidden(*n) || is_gone(a, *n, &self.absorbed) || only.is_some_and(|o| !self.contains(*n, o)) {
                 continue;
             }
             // The place that the compiler reserves for tables of the file.
@@ -699,6 +712,9 @@ impl<'a> Declarer<'a> {
                 let mut words = self.modifiers(method);
                 if code.is_none() && m.flags & flag::ABSTRACT == 0 && !a.is_interface(m.owner) {
                     words.push_str("extern ");
+                }
+                if code.as_ref().is_some_and(|c| c.is_async) {
+                    words.push_str("async ");
                 }
                 let special = m.flags & 0x800 != 0 && m.flags & flag::STATIC != 0;
                 let shown = match (n, declared_operator(n)) {

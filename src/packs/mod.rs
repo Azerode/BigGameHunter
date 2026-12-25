@@ -122,3 +122,9 @@ pub fn select(image: &Image) -> (&'static dyn LanguagePack, Detection) {
     }
     best.expect("at least one pack is compiled in")
 }
+
+/// The .NET methods whose source has a part that the compiler took out and that
+/// could not be put back, and why.
+pub fn refused(a: &crate::dotnet::Assembly) -> Vec<(usize, &'static str)> {
+    csharp::refused(a)
+}
