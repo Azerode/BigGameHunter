@@ -134,14 +134,14 @@ Solid packs belong to version 1, and dashed packs come later. VB6, C++, Rust and
 | .NET engine | Own metadata and intermediate language reader, and C# writer | No .NET installation needed to analyse a C# program |
 | Language packs | Version 1 packs compiled in; extra packs loaded as WebAssembly files | The same pack file works on Windows and Linux and runs in a sandbox |
 | Desktop interface | egui, compiled into the executable | No browser engine or separate interface framework to ship |
-| Project storage | One SQLite file per analysed program, with SQLite compiled in | Keeps user edits, history and results together, and is easy to copy |
+| Project storage | One text file per analysed program, with what the user decided | Easy to copy, to read and to compare. Results are not stored: computing them again takes seconds. SQLite, planned at first, was not needed |
 
 ### Independence rules
 
 - The application never calls another analysis tool, and never requires one to be installed.
 - The analysis engines are written in this project. [Ghidra](https://github.com/NationalSecurityAgency/ghidra), [ILSpy](https://github.com/icsharpcode/ILSpy) and [RetDec](https://github.com/avast/retdec) serve as references for features and methods.
 - Code may be adapted from an open-source project only if its licence is compatible with this project's MIT licence. Its notice is kept and its source lives in this repository.
-- General-purpose libraries, such as SQLite and the window toolkit, are allowed when they are permissively licensed and compiled into the executable.
+- General-purpose libraries, such as the window toolkit, are allowed when they are permissively licensed and compiled into the executable.
 
 ### Conversion by AI
 

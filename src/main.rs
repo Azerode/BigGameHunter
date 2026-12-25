@@ -20,6 +20,11 @@ Usage:
   bgh packs list                    supported languages
   bgh signatures LIBRARY... --out FILE
                                     learn to recognise static libraries (.a, .lib)
+  bgh project new FILE --out PROJECT
+                                    start a project, a text file that keeps your names,
+                                    types and comments
+  bgh project set PROJECT LINE...   add or replace lines of a project, for example
+                                    \"function 0x401000 int add(int a, int b)\"
 
 Options:
   --function NAME     only this function, by name or by address (0x401000)
@@ -27,6 +32,7 @@ Options:
                       themselves when they are next to it under the same name
   --signatures FILE   recognise one more library, from a file that `bgh signatures`
                       made; can be repeated
+  --project FILE      apply the names, types and comments of a project
   --name NAME         name of the library, for `bgh signatures`
   --all               also show functions of libraries and those added by the compiler
   --out DIR           where `decompile` writes; without it, C goes to the screen
@@ -47,6 +53,9 @@ struct Options {
     symbols: Option<PathBuf>,
     signatures: Vec<PathBuf>,
     libraries: Vec<PathBuf>,
+    project: Option<PathBuf>,
+    /// Lines to add to the project.
+    decisions: Vec<String>,
     out: Option<PathBuf>,
     force: bool,
     limits: Limits,
@@ -84,6 +93,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         symbols: None,
         signatures: Vec::new(),
         libraries: Vec::new(),
+        project: None,
+        decisions: Vec::new(),
         out: None,
         force: false,
         limits: Limits { seconds: 300, megabytes: 4096, isolated: true },
@@ -102,6 +113,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 flags.extend([a, name]);
             }
             "--signatures" => options.signatures.push(value()?.into()),
+            "--project" => options.project = Some(value()?.into()),
             "--symbols" => options.symbols = Some(value()?.into()),
             "--out" => options.out = Some(value()?.into()),
             "--force" => options.force = true,
@@ -127,6 +139,18 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "signatures"
         }
+        ["project", "new", file] => {
+            if options.out.is_none() {
+                return Err("`project new` needs --out PROJECT".into());
+            }
+            options.file = Some(file.into());
+            "project-new"
+        }
+        ["project", "set", project, ref lines @ ..] if !lines.is_empty() => {
+            options.project = Some(project.into());
+            options.decisions = lines.iter().map(|l| l.to_string()).collect();
+            "project-set"
+        }
         ["signatures"] => return Err("which library? See `bgh --help`".into()),
         [c @ ("identify" | "functions" | "disasm" | "decompile"), file] => {
             options.file = Some(file.into());
@@ -135,8 +159,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         ["identify" | "functions" | "disasm" | "decompile"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
-    if options.out.is_some() && !matches!(command, "decompile" | "signatures") {
-        return Err("--out only applies to `decompile` and `signatures`".into());
+    if options.out.is_some() && !matches!(command, "decompile" | "signatures" | "project-new") {
+        return Err("--out only applies to `decompile`, `signatures` and `project new`".into());
     }
     options.request.push(command.to_string());
     options.request.extend(flags);
@@ -178,15 +202,29 @@ fn run(mut options: Options) -> Result<(), String> {
         options.request.extend([how.to_string(), bytes.len().to_string()]);
         input.extend(bytes);
     }
+    if let Some(file) = &options.project {
+        let bytes = read(file)?;
+        options.request.extend([commands::PROJECT.to_string(), bytes.len().to_string()]);
+        input.extend(bytes);
+    }
+    for line in &options.decisions {
+        options.request.extend([commands::DECISION.to_string(), line.len().to_string()]);
+        input.extend(line.as_bytes());
+    }
     let answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
     if let Some(e) = answer.error {
         return Err(e);
     }
     if let Some(w) = answer.warning {
-        eprintln!("bgh: {}", printable(&w));
+        for line in w.lines() {
+            eprintln!("bgh: {}", printable(line));
+        }
+    }
+    if let (Some(file), false) = (&options.project, options.decisions.is_empty()) {
+        return replace(file, &answer.data);
     }
     match &options.out {
-        Some(file) if !options.libraries.is_empty() => {
+        Some(file) if !answer.data.is_empty() => {
             if file.exists() && !options.force {
                 return Err(format!("{} already exists. Use --force to replace it", file.display()));
             }
@@ -205,6 +243,15 @@ fn run(mut options: Options) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Writes a file whole, or leaves the old one as it is.
+fn replace(file: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut other = file.as_os_str().to_owned();
+    other.push(".new");
+    let failed = |e| format!("cannot write {}: {e}", file.display());
+    std::fs::write(&other, bytes).map_err(failed)?;
+    std::fs::rename(&other, file).map_err(failed)
 }
 
 fn save(dir: &Path, files: &[(String, String)], force: bool) -> Result<(), String> {

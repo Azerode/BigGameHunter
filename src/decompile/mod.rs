@@ -77,7 +77,8 @@ impl Context<'_> {
     /// Signature from the symbols, unless the code shows that the compiler
     /// passes the parameters in another way.
     fn described(&self, addr: u64, facts: &Facts) -> Option<Signature> {
-        let standard = self.program.is_standard(addr);
+        // The user knows better than what the code seems to read.
+        let standard = self.program.is_standard(addr) || self.program.is_declared(addr);
         if !standard {
             self.program.described(addr)?;
         }
@@ -91,6 +92,9 @@ impl Context<'_> {
         if on_x87 {
             s.returns = Some(Returns::Float(8));
         }
+        if self.program.is_declared(addr) && abi == Abi::X86 {
+            signature::use_registers(&mut s.params, &facts.params);
+        }
         for seen in &facts.params {
             match s.params.iter_mut().find(|p| p.place == seen.place) {
                 Some(p) => p.extent = seen.extent,
@@ -99,6 +103,18 @@ impl Context<'_> {
             }
         }
         Some(s)
+    }
+
+    /// What the code of a function does and the user did not declare.
+    fn disagreement(&self, addr: u64, facts: &Facts) -> Option<String> {
+        let s = self.signatures.get(&addr).filter(|_| self.program.is_declared(addr))?;
+        let name = &self.program.functions[&addr].name;
+        if s.prototype.is_none() {
+            let kind = if self.x87_results.get(&addr) == Some(&true) { "a" } else { "no" };
+            return Some(format!("0x{addr:x}: the declaration of {name} is not used, because its code returns {kind} floating point number"));
+        }
+        let more = facts.params.iter().filter(|seen| s.params.iter().all(|p| p.place != seen.place)).count();
+        (more > 0 && !s.variadic).then(|| format!("0x{addr:x}: {name} seems to read more parameters than its declaration has: {more} more"))
     }
 
     /// Whether a call leaves a result on the x87 stack, when it is known.
@@ -261,7 +277,9 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
     }
     cx.signatures.retain(|addr, _| !failed.contains(addr));
     let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
-    emit::write(&cx, bodies, failed)
+    let mut output = emit::write(&cx, bodies, failed);
+    output.refused.extend(facts.iter().filter_map(|(addr, f)| cx.disagreement(*addr, f)));
+    output
 }
 
 /// A loop stops at the end of the array it started in, even when another object

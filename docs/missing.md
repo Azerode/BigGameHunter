@@ -2,14 +2,14 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with library recognition.
+Last update: 25 December 2026, with projects.
 
 ## Reading programs
 
 - [ ] Recognition of the static runtime of Microsoft compilers: its files are not public. Anybody with Visual Studio can make the signatures with `bgh signatures`
 - [ ] Recognition of other versions of the C library than those included (GNU 2.27, 2.31, 2.35 and 2.39, musl, MinGW), and of libraries compiled with other options
 - [ ] Recognition of libraries built with link-time code generation (`/GL`), whose files contain no machine code
-- [ ] Structures of programs without symbols: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`
+- [ ] Structures of programs without symbols: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`, until a project describes them
 - [ ] Names of the local variables that an optimised program keeps in registers. Symbols give the others
 - [ ] Enumerations by name: symbols describe them, but they appear as integers
 - [ ] Parameters of functions called through a pointer: `func1(a, b)` works, but the pointer is declared without them
@@ -30,8 +30,9 @@ Last update: 25 December 2026, with library recognition.
 ## Using the application
 
 - [ ] Desktop interface: machine code and C side by side, search
-- [ ] Renaming, changing types and comments, kept when the analysis runs again
-- [ ] Projects that can be copied from one machine to another
+- [ ] Renaming, changing types and comments from a window. Projects do it from the command line
+- [ ] Projects: comments inside functions, types of local variables, enumerations, bit fields, structures passed by value or declared inside another one
+- [ ] Projects: a local variable is known by the name that this version gives it, such as `v1`, and another version can number them differently
 - [ ] List of who calls each function
 - [ ] Source written as several files, by feature or module. Everything is in one `program.c` for now
 - [ ] Published version to download

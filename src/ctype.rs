@@ -134,7 +134,7 @@ pub fn parse_prototype(text: &str, abi: Abi) -> Option<Prototype> {
     Some(Prototype { name: head[split..].to_string(), result: parse_type(&head[..split], abi)?, params, variadic })
 }
 
-fn parse_type(text: &str, abi: Abi) -> Option<CType> {
+pub(crate) fn parse_type(text: &str, abi: Abi) -> Option<CType> {
     let stars = text.matches('*').count();
     let long = abi.long();
     let base = text.replace('*', " ").replace("const ", " ");

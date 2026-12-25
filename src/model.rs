@@ -5,6 +5,7 @@ use crate::arm64;
 use crate::decompile::switch;
 use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::ctype::{CType, Prototype};
+use crate::project::{self, Declaration, Project, System};
 use crate::packs::{self, Detection, LanguagePack};
 use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols};
@@ -37,6 +38,7 @@ pub fn relative_entry(image: &Image, table: u64, index: u64) -> Option<u64> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Found {
+    User,
     Entry,
     Symbol,
     Export,
@@ -56,6 +58,7 @@ impl Found {
             Found::Unwind => "unwind table",
             Found::Called => "call",
             Found::Referenced => "reference",
+            Found::User => "project",
         }
     }
 }
@@ -128,6 +131,16 @@ pub struct Program {
     pub libraries: BTreeMap<String, usize>,
     /// Functions that come from them.
     recognised: HashMap<u64, String>,
+    /// Whether the program came with symbols of its own.
+    pub has_symbols: bool,
+    /// What the user decided.
+    pub project: Project,
+    /// Functions and variables that have a name from the user.
+    chosen: BTreeMap<u64, String>,
+    /// Functions whose declaration comes from the user.
+    declared: HashSet<u64>,
+    /// Decisions that cannot be applied, and why.
+    pub refused: Vec<String>,
     /// The program's own versions of functions that these libraries call.
     replaced: HashSet<u64>,
 }
@@ -138,7 +151,12 @@ impl Program {
     }
 
     /// Also recognises other libraries than the usual ones.
-    pub fn with_signatures(image: Image, mut signatures: Vec<signatures::Set>) -> Program {
+    pub fn with_signatures(image: Image, signatures: Vec<signatures::Set>) -> Program {
+        Program::with_project(image, signatures, Project::default())
+    }
+
+    /// Also applies what the user decided.
+    pub fn with_project(image: Image, mut signatures: Vec<signatures::Set>, project: Project) -> Program {
         signatures.extend(signatures::included(&image));
         let (pack, detection) = packs::select(&image);
         let symbol_names = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
@@ -163,12 +181,105 @@ impl Program {
             libraries: BTreeMap::new(),
             recognised: HashMap::new(),
             replaced: HashSet::new(),
+            has_symbols: false,
+            project,
+            chosen: BTreeMap::new(),
+            declared: HashSet::new(),
+            refused: Vec::new(),
         };
+        program.has_symbols = !program.symbols.is_empty();
+        program.read_project();
         for (&slot, import) in &program.image.imports {
             program.objects.insert(slot | IMPORTED, (identifier(&import.name), 8));
         }
         program.discover(&signatures);
+        program.check_project();
         program
+    }
+
+    /// Declarations take the way of the symbols, and win over them.
+    fn read_project(&mut self) {
+        let system = System { abi: self.image.abi, format: self.image.format };
+        let mut refused = Vec::new();
+        for (tag, text) in &self.project.structures {
+            let known = |n: &str| self.pack.library_type(n, &self.image).is_some();
+            match project::structure(text, system, &self.symbols, &known) {
+                Ok((name, record)) => drop(self.symbols.records.insert(name, record)),
+                Err(e) => refused.push(format!("{tag}: {e}")),
+            }
+        }
+        let sources = [("function", &self.project.functions), ("variable", &self.project.variables)];
+        let all = sources.iter().flat_map(|(kind, list)| list.iter().map(move |(a, text)| (*kind, *a, text)));
+        for (kind, addr, text) in all {
+            let known = |n: &str| self.pack.library_type(n, &self.image).is_some();
+            let read = match is_identifier(text) {
+                true => Ok(None),
+                false => project::declaration(text, system, &self.symbols, &known).map(Some),
+            };
+            let inside = if kind == "function" { self.image.is_code(addr) } else { self.image.section_at(addr).is_some() };
+            let name = match read {
+                _ if !inside => Err(format!("the program has no {kind} there")),
+                Ok(None) => Ok(text.clone()),
+                Ok(Some(Declaration::Function { name, result, params, variadic })) if kind == "function" => {
+                    let f = self.symbols.functions.entry(addr).or_default();
+                    f.name = name.clone();
+                    f.result = Some(result);
+                    f.params = params;
+                    f.variadic = variadic;
+                    f.changed = false;
+                    self.declared.insert(addr);
+                    Ok(name)
+                }
+                Ok(Some(Declaration::Variable(v))) if kind == "variable" => {
+                    let name = v.name.clone();
+                    if self.symbols.size(&v.t) == 0 {
+                        Err(format!("the size of {} is not known", v.t.name()))
+                    } else {
+                        self.symbols.variables.insert(addr, v);
+                        Ok(name)
+                    }
+                }
+                Ok(Some(_)) => Err(format!("this is not the declaration of a {kind}")),
+                Err(e) => Err(e),
+            };
+            match name {
+                Ok(n) if self.chosen.values().any(|o| *o == n) => refused.push(format!("0x{addr:x}: the name `{n}` is used twice")),
+                Ok(n) => {
+                    if let Some(f) = self.symbols.functions.get_mut(&addr) {
+                        f.name.clone_from(&n);
+                    }
+                    if let Some(v) = self.symbols.variables.get_mut(&addr) {
+                        v.name.clone_from(&n);
+                    }
+                    self.chosen.insert(addr, n);
+                }
+                Err(e) => refused.push(format!("0x{addr:x}: {e}")),
+            }
+        }
+        self.refused = refused;
+    }
+
+    /// Tells which decisions concern nothing that the program has.
+    fn check_project(&mut self) {
+        let mut refused = Vec::new();
+        for addr in self.project.functions.keys().filter(|a| self.chosen.contains_key(a)) {
+            match self.functions.get_mut(addr) {
+                Some(Function { forwards: Some(name), .. }) => {
+                    refused.push(format!("0x{addr:x}: this function only leads to `{name}`, of a library"));
+                }
+                Some(f) => f.library = false,
+                None => refused.push(format!("0x{addr:x}: no function starts there")),
+            }
+        }
+        for addr in self.project.locals.keys().filter(|a| !self.functions.contains_key(a)) {
+            refused.push(format!("0x{addr:x}: no function starts there"));
+        }
+        self.refused.extend(refused);
+    }
+
+    /// Whether the user declared a function.
+    pub fn is_declared(&self, addr: u64) -> bool {
+        self.declared.contains(&addr)
     }
 
     pub fn decode(&self, at: u64) -> Option<Insn> {
@@ -220,8 +331,16 @@ impl Program {
     }
 
     fn discover(&mut self, signatures: &[signatures::Set]) {
-        let mut names: BTreeMap<u64, String> = BTreeMap::new();
+        // The names of the user come first.
+        let mut names: BTreeMap<u64, String> = self.chosen.clone();
         let mut starts: BTreeMap<u64, Found> = BTreeMap::new();
+        for addr in self.project.functions.keys().filter(|a| names.contains_key(a)) {
+            starts.insert(*addr, Found::User);
+        }
+        for (addr, name) in names.iter().filter(|n| self.project.variables.contains_key(n.0)) {
+            let symbol = self.image.symbols.iter().find(|s| s.addr == *addr && matches!(s.kind, SymbolKind::Object));
+            self.objects.insert(*addr, (name.clone(), symbol.map_or(0, |s| s.size)));
+        }
         let mut add = |addr: u64, how: Found| {
             let entry = starts.entry(addr).or_insert(how);
             *entry = (*entry).min(how);
@@ -310,7 +429,7 @@ impl Program {
     fn recognise(&mut self, signatures: &[signatures::Set], names: &mut BTreeMap<u64, String>) {
         let starts: Vec<u64> = self.functions.keys().copied().collect();
         let found = signatures::search(&self.image, signatures, &starts);
-        for (addr, (name, set)) in found.names {
+        for (addr, (name, set)) in found.names.into_iter().filter(|n| !self.chosen.contains_key(&n.0)) {
             let name = names.entry(addr).or_insert(name).clone();
             self.symbol_names.entry(addr).or_insert_with(|| name.clone());
             if set.is_none() {
@@ -708,8 +827,9 @@ impl Program {
     fn assign_names(&mut self, names: &BTreeMap<u64, String>) {
         let mut used: HashSet<String> = HashSet::new();
         // Described functions keep their exact name.
-        let (first, others): (Vec<u64>, Vec<u64>) = self.functions.keys().partition(|a| self.symbols.functions.contains_key(a));
-        for addr in first.iter().chain(&others) {
+        let (first, others): (Vec<u64>, Vec<u64>) = self.functions.keys().partition(|a| self.chosen.contains_key(a) || self.symbols.functions.contains_key(a));
+        let (chosen, first): (Vec<u64>, Vec<u64>) = first.into_iter().partition(|a| self.chosen.contains_key(a));
+        for addr in chosen.iter().chain(&first).chain(&others) {
             let Some(f) = self.functions.get_mut(addr) else { continue };
             let mut name = match names.get(addr) {
                 Some(n) => identifier(n),
@@ -731,7 +851,7 @@ impl Program {
         // Compilers give such names to copies that take other parameters.
         let name = self.symbol_names.get(&addr).map_or("", String::as_str);
         let copy = [".constprop", ".isra", ".part", ".cold"].iter().any(|s| name.contains(s));
-        self.symbols.functions.get(&addr).filter(|f| !f.changed && !copy)
+        self.symbols.functions.get(&addr).filter(|f| self.is_declared(addr) || !f.changed && !copy)
     }
 
     /// Whether a function is the program's own version of a standard one. The
@@ -795,6 +915,11 @@ const KEYWORDS: &[&str] = &[
     "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
     "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while",
 ];
+
+/// Whether a text can be the name of something in C.
+pub fn is_identifier(name: &str) -> bool {
+    name.len() <= 200 && !name.is_empty() && identifier(name) == name
+}
 
 /// Turns a symbol into a valid C identifier.
 pub fn identifier(name: &str) -> String {

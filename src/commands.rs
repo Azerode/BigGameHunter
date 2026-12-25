@@ -6,6 +6,7 @@ use bgh::decompile::decompile;
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
 use bgh::packs;
+use bgh::project::{fingerprint, Project};
 use bgh::signatures::Set;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -25,6 +26,9 @@ pub const BESIDE: &str = "--symbols-beside";
 /// Signatures of a library, and a library to make signatures from.
 pub const SIGNATURES: &str = "--signatures-file";
 pub const LIBRARY: &str = "--library-file";
+/// What the user decided, and lines to add to it.
+pub const PROJECT: &str = "--project-file";
+pub const DECISION: &str = "--decision";
 
 #[derive(Default)]
 pub struct Answer {
@@ -124,26 +128,46 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     }
     // Other files follow the program, in the order of the request.
     let mut attached: Vec<(&str, usize)> = Vec::new();
-    for (i, how) in request.iter().enumerate().filter(|a| [ASKED, BESIDE, SIGNATURES, LIBRARY].contains(&a.1.as_str())) {
+    for (i, how) in request.iter().enumerate().filter(|a| [ASKED, BESIDE, SIGNATURES, LIBRARY, PROJECT, DECISION].contains(&a.1.as_str())) {
         attached.push((how, request.get(i + 1).and_then(|n| n.parse().ok()).ok_or("wrong request")?));
     }
     let total: usize = attached.iter().map(|a| a.1).sum();
     let (input, mut rest) = input.split_at_checked(input.len().wrapping_sub(total)).ok_or("wrong request")?;
     let mut symbols = None;
     let (mut sets, mut libraries) = (Vec::new(), Vec::new());
+    let mut project = None;
+    let mut decisions = Vec::new();
     for (how, length) in attached {
         let file;
         (file, rest) = rest.split_at(length);
         match how {
             SIGNATURES => sets.push(bgh::signatures::decode(file).map_err(|e| e.to_string())?),
             LIBRARY => libraries.push(file),
+            PROJECT => {
+                let text = std::str::from_utf8(file).map_err(|_| "the project is not a text file in UTF-8")?;
+                project = Some(Project::parse(text)?);
+            }
+            DECISION => decisions.push(std::str::from_utf8(file).map_err(|_| "wrong request")?),
             _ => symbols = Some((how, file)),
         }
     }
     if command == "signatures" {
         return make_signatures(&libraries, request);
     }
+    if command == "project-set" {
+        let mut project = project.ok_or("wrong request")?;
+        for d in &decisions {
+            project.set(d).map_err(|e| format!("{d}: {e}"))?;
+        }
+        return Ok(Answer { data: project.write().into_bytes(), ..Answer::default() });
+    }
     let mut image = Image::load(input).map_err(|e| e.to_string())?;
+    if command == "project-new" {
+        return Ok(Answer { data: Project::new(input).write().into_bytes(), ..Answer::default() });
+    }
+    if project.as_ref().is_some_and(|p| p.program != fingerprint(input)) {
+        return Err("this project was made for another program, or another version of it".into());
+    }
     let mut warning = None;
     if let Some((how, symbols)) = symbols {
         match image.attach_symbols(symbols) {
@@ -152,11 +176,12 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
             Err(e) => warning = Some(format!("the symbols next to the program are not used: {e}")),
         }
     }
-    let answer = analyse(image, sets, command, &options)?;
-    Ok(Answer { warning, ..answer })
+    let answer = analyse(image, sets, project.unwrap_or_default(), command, &options)?;
+    let warnings: Vec<String> = warning.into_iter().chain(answer.warning).collect();
+    Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
 }
 
-fn analyse(image: Image, sets: Vec<Set>, command: &str, options: &Request) -> Result<Answer, String> {
+fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, options: &Request) -> Result<Answer, String> {
     if command == "identify" {
         return Ok(identify(&image, sets, options));
     }
@@ -166,17 +191,19 @@ fn analyse(image: Image, sets: Vec<Set>, command: &str, options: &Request) -> Re
             image.arch.describe()
         ));
     }
-    let program = Program::with_signatures(image, sets);
+    let program = Program::with_project(image, sets, project);
     let chosen = match options.function {
         Some(name) => Some(program.find(name).ok_or(format!("no function `{name}`. `bgh functions` lists them"))?),
         None => None,
     };
-    match command {
-        "functions" => Ok(functions(&program, chosen, options)),
-        "disasm" => Ok(disassemble(&program, chosen, options)),
-        "decompile" => Ok(source(&program, chosen, options)),
-        _ => Err("unknown command".to_string()),
-    }
+    let answer = match command {
+        "functions" => functions(&program, chosen, options),
+        "disasm" => disassemble(&program, chosen, options),
+        "decompile" => source(&program, chosen, options),
+        _ => return Err("unknown command".to_string()),
+    };
+    let refused: Vec<String> = program.refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).chain(answer.warning).collect();
+    Ok(Answer { warning: Some(refused.join("\n")).filter(|r| !r.is_empty()), ..answer })
 }
 
 fn make_signatures(libraries: &[&[u8]], request: &[String]) -> Result<Answer, String> {
@@ -398,6 +425,8 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
 fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
     let only = chosen.map(|f| BTreeSet::from([f.addr]));
     let output = decompile(program, only.as_ref());
+    let refused: Vec<String> = output.refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).collect();
+    let warning = Some(refused.join("\n")).filter(|r| !r.is_empty());
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();
     let report = Json::Object(vec![
@@ -428,7 +457,7 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
         format!("{total} functions written.{jumps}{others}\n")
     };
     files.push((REPORT.to_string(), report + "\n"));
-    Answer { text, files, ..Answer::default() }
+    Answer { text, files, warning, ..Answer::default() }
 }
 
 #[cfg(test)]
