@@ -3,10 +3,84 @@
 
 use crate::commands::{json, text, Answer, Request};
 use crate::json::Json;
-use bgh::decompile::{decompile, Called, Link, Output, SourceFile};
+use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, View};
+use bgh::decompile::{decompile, Called, Link, Output, SourceFile, Summary};
 use bgh::model::{Function, Program};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+
+/// Everything the window shows.
+/// With it, what the project says and nothing can use.
+pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
+    let mut output = decompile(program, None);
+    let mut found = Vec::new();
+    strings(program, &output, "", &mut found);
+    let shown = |found: Vec<Found>| found.into_iter().map(|f| ShownData { addr: f.address.unwrap_or(0), text: f.text, users: f.users }).collect();
+    let strings = shown(found);
+    let mut found = Vec::new();
+    names(program, &output, "", &mut found);
+    found.retain(|f| f.kind == "variable");
+    let variables = shown(found);
+    let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
+    let mut file = |name: &str| output.files.iter().position(|f| f.name == name).map(|i| output.files.swap_remove(i));
+    let (source, header) = (file("program.c"), file("program.h"));
+    let (source, links) = source.map(|f| (f.text, f.links)).unwrap_or_default();
+    let places = places(&source, &links, &output.functions);
+    let functions = program.functions.values().map(|f| ShownFunction {
+        addr: f.addr,
+        name: f.name.clone(),
+        found: f.found.describe().to_string(),
+        own: own.contains(&f.addr),
+        lines: places.get(&f.addr).copied().unwrap_or_default(),
+        code: f.code.iter().map(|(a, i)| insn(program, f, *a, i)).collect(),
+    });
+    let view = View {
+        summary,
+        functions: functions.collect(),
+        source,
+        header: header.map(|f| f.text).unwrap_or_default(),
+        links: links.into_iter().map(|l| (l.line - 1, l.addresses)).collect(),
+        strings,
+        variables,
+        calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
+    };
+    (view, output.refused)
+}
+
+fn insn(program: &Program, f: &Function, addr: u64, i: &bgh::x64::Insn) -> ShownInsn {
+    let target = i.target().filter(|t| *t != f.addr && !f.code.contains_key(t));
+    let known = target.and_then(|t| program.functions.get(&t));
+    let note = known.map(|f| format!("  ; {}", f.name)).unwrap_or_default();
+    ShownInsn { addr, text: format!("{i}{note}"), target: known.map(|f| f.addr) }
+}
+
+/// First line and number of lines of each function, with its comments.
+fn places(source: &str, links: &[Link], functions: &[Summary]) -> BTreeMap<u64, (usize, usize)> {
+    let lines: Vec<&str> = source.lines().collect();
+    let starts: BTreeSet<u64> = functions.iter().map(|f| f.addr).collect();
+    let mut out = BTreeMap::new();
+    let mut add = |addr: u64, at: usize| {
+        let first = lines[..at].iter().rposition(|l| l.is_empty()).map_or(0, |i| i + 1);
+        // The declarations of a function end with an empty line too.
+        let end = (at..lines.len()).find(|&i| lines[i] == "}" || lines[i].starts_with("//") && lines.get(i + 1).is_none_or(|l| l.is_empty()));
+        out.insert(addr, (first, end.unwrap_or(lines.len() - 1) + 1 - first));
+    };
+    for l in links {
+        if let ([a], line) = (&l.addresses[..], l.line - 1) {
+            if starts.contains(a) && !lines[line].starts_with(' ') {
+                add(*a, line);
+            }
+        }
+    }
+    // The others only have a comment that says why.
+    let missing: BTreeMap<String, u64> = functions.iter().filter(|f| f.level == "L0").map(|f| (format!("// {}, at 0x{:x}", f.name, f.addr), f.addr)).collect();
+    for (i, line) in lines.iter().enumerate().filter(|_| !missing.is_empty()) {
+        if let Some(&a) = missing.get(*line) {
+            add(a, i);
+        }
+    }
+    out
+}
 
 /// Shortest string of the data worth showing.
 const SHORTEST: usize = 4;
@@ -100,6 +174,8 @@ struct Found {
     text: String,
     /// Functions that use it, or the one that contains it.
     functions: Vec<String>,
+    /// The same, by address, for data.
+    users: Vec<u64>,
     line: Option<usize>,
 }
 
@@ -142,10 +218,14 @@ pub fn search(program: &Program, chosen: Option<&Function>, options: &Request) -
 }
 
 /// Functions that use an address between two others.
-fn users(program: &Program, output: &Output, start: u64, end: u64) -> Vec<String> {
+fn users(output: &Output, start: u64, end: u64) -> Vec<u64> {
     let first = output.uses.partition_point(|u| u.0 < start);
     let functions: BTreeSet<u64> = output.uses[first..].iter().take_while(|u| u.0 < end).map(|u| u.1).collect();
-    functions.into_iter().filter_map(|a| Some(program.functions.get(&a)?.name.clone())).collect()
+    functions.into_iter().collect()
+}
+
+fn named(program: &Program, functions: &[u64]) -> Vec<String> {
+    functions.iter().filter_map(|a| Some(program.functions.get(a)?.name.clone())).collect()
 }
 
 fn names(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Found>) {
@@ -158,15 +238,15 @@ fn names(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Found
     let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
     for f in program.functions.values().filter(|f| own.contains(&f.addr) && matches(&f.name)) {
         let functions = callers.remove(f.name.as_str()).unwrap_or_default().into_iter().collect();
-        found.push(Found { kind: "function", address: Some(f.addr), text: f.name.clone(), functions, line: None });
+        found.push(Found { kind: "function", address: Some(f.addr), text: f.name.clone(), functions, users: Vec::new(), line: None });
     }
     for (name, functions) in callers {
-        found.push(Found { kind: "library", address: None, text: name.to_string(), functions: functions.into_iter().collect(), line: None });
+        found.push(Found { kind: "library", address: None, text: name.to_string(), functions: functions.into_iter().collect(), users: Vec::new(), line: None });
     }
     let placed = |a: &u64| program.image.section_at(*a).is_some_and(|s| !s.exec);
     for (addr, (name, size)) in program.objects.iter().filter(|o| placed(o.0) && matches(&o.1 .0)) {
-        let functions = users(program, output, *addr, addr + size.max(&1));
-        found.push(Found { kind: "variable", address: Some(*addr), text: name.clone(), functions, line: None });
+        let users = users(output, *addr, addr.saturating_add(*size.max(&1)));
+        found.push(Found { kind: "variable", address: Some(*addr), text: name.clone(), functions: named(program, &users), users, line: None });
     }
 }
 
@@ -179,8 +259,8 @@ fn strings(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Fou
         let mut add = |start: usize, end: usize, text: &str| {
             if text.chars().count() >= SHORTEST && text.to_lowercase().contains(wanted) {
                 let (from, to) = (s.addr + start as u64, s.addr + end as u64);
-                let functions = users(program, output, from, to);
-                found.push(Found { kind: "string", address: Some(from), text: shorten(&format!("{text:?}")), functions, line: None });
+                let users = users(output, from, to);
+                found.push(Found { kind: "string", address: Some(from), text: shorten(&format!("{text:?}")), functions: named(program, &users), users, line: None });
             }
         };
         let mut at = 0;
@@ -221,6 +301,7 @@ fn lines(program: &Program, chosen: Option<&Function>, output: &Output, wanted: 
                 address: link.addresses.first().copied(),
                 text: shorten(line.trim()),
                 functions: function.map(|f| f.name.clone()).into_iter().collect(),
+                users: Vec::new(),
                 line: Some(i + 1),
             });
         }
@@ -233,3 +314,6 @@ fn shorten(text: &str) -> String {
         None => text.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests;

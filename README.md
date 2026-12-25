@@ -16,9 +16,11 @@ int gcd(int a1, int a2)
 
 The goal is reading and understanding a program. The C is not guaranteed to compile.
 
+![The window, with Bash open](docs/window.png)
+
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, has started: projects, and links between C and machine code. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, has a window that shows C and machine code side by side; changing names and types from it comes next. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
@@ -26,10 +28,19 @@ Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, 
 | Symbols | DWARF, PDB | |
 | Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
 | Languages | C | C++, C#, VB6, and others through language packs |
-| Interface | Command line | Desktop application |
+| Interface | Window to read, command line for everything | Changes from the window |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 
 ## Use
+
+Start `bgh` without arguments, or drop a program on it. The window lists the functions on the left, with the C of the chosen one in the middle and its machine code on the right.
+
+- A click on a line selects its instructions, and a click on an instruction selects its lines.
+- A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
+- `Ctrl+F` searches in names, strings and C. `Ctrl+O` opens another program.
+- `bgh window app.exe --project app.bgh` uses the names, types and comments of a project.
+
+Everything also works from the command line:
 
 ```
 bgh identify app.exe                     format, architecture, sections, language
@@ -76,14 +87,14 @@ The file is analysed in a separate process with limited memory and time. On Linu
 
 ## Build
 
-With [Rust](https://rustup.rs) 1.82 or later:
+With [Rust](https://rustup.rs) 1.95 or later:
 
 ```
 cargo build --release
 cargo test
 ```
 
-The result is `target/release/bgh`. For a Linux executable that runs on any distribution, add `--target x86_64-unknown-linux-musl`. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`, or `gcc-13-multilib` next to the ARM64 compiler), those for Windows need MinGW and Wine, and those for ARM64 need its GCC (`gcc-aarch64-linux-gnu`), QEMU and LLD. Those for PDB files need Clang, LLD and `llvm-dlltool`. Tests whose tools are missing are skipped.
+The result is `target/release/bgh`. On Windows it is a single file that needs nothing else. On Linux, the window needs a desktop with OpenGL, and a system at least as recent as the one that built it. For a Linux server, `cargo build --release --no-default-features --target x86_64-unknown-linux-musl` gives a version without window that runs on any distribution. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`, or `gcc-13-multilib` next to the ARM64 compiler), those for Windows need MinGW and Wine, and those for ARM64 need its GCC (`gcc-aarch64-linux-gnu`), QEMU and LLD. Those for PDB files need Clang, LLD and `llvm-dlltool`. Tests whose tools are missing are skipped.
 
 ## Add a language
 

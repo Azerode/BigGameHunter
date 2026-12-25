@@ -4,6 +4,11 @@ mod commands;
 mod json;
 mod links;
 mod sandbox;
+// Without the window, nobody reads the answer.
+#[cfg_attr(not(feature = "window"), allow(dead_code))]
+mod view;
+#[cfg(feature = "window")]
+mod window;
 
 use sandbox::Limits;
 use std::io::Write;
@@ -14,6 +19,8 @@ const HELP: &str = "\
 BigGameHunter turns compiled programs into C that people can read.
 
 Usage:
+  bgh                               open the window; `bgh FILE` opens it with a program
+  bgh window FILE [options]         the same, with a project, symbols or other options
   bgh identify FILE                 format, architecture, sections and language
   bgh functions FILE                every function found, and how it was found
   bgh disasm FILE --function NAME   machine code of one function
@@ -50,6 +57,7 @@ Options:
 The file is only read, never run.
 ";
 
+#[derive(Clone)]
 struct Options {
     /// What the worker is asked to do.
     request: Vec<String>,
@@ -71,15 +79,26 @@ fn main() -> ExitCode {
         return commands::worker(args.skip(1));
     }
     let args: Vec<String> = args.collect();
+    #[cfg(feature = "window")]
+    if args.is_empty() || matches!(&args[..], [file] if Path::new(file).is_file()) {
+        return open_window(parse(["window".to_string()].into_iter().chain(args).collect()));
+    }
     if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h" || a == "help") {
-        print(HELP);
+        // The first two lines are about a window that this version may not have.
+        let window = |l: &&str| l.starts_with("  bgh window") || l.starts_with("  bgh   ");
+        print(&HELP.split_inclusive('\n').filter(|l| cfg!(feature = "window") || !window(l)).collect::<String>());
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--version") {
         print(concat!("bgh ", env!("CARGO_PKG_VERSION"), "\n"));
         return ExitCode::SUCCESS;
     }
-    match parse(args).and_then(run) {
+    let options = parse(args);
+    #[cfg(feature = "window")]
+    if options.as_ref().is_ok_and(|o| o.request[0] == "window") {
+        return open_window(options);
+    }
+    match options.and_then(run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("bgh: {}", printable(&e));
@@ -101,7 +120,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         decisions: Vec::new(),
         out: None,
         force: false,
-        limits: Limits { seconds: 300, megabytes: 4096, isolated: true },
+        limits: Limits { seconds: 300, megabytes: 4096, isolated: true, stop: Default::default() },
     };
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -156,6 +175,12 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "project-set"
         }
         ["signatures"] => return Err("which library? See `bgh --help`".into()),
+        ["window"] if cfg!(feature = "window") => "window",
+        ["window", file] if cfg!(feature = "window") => {
+            options.file = Some(file.into());
+            "window"
+        }
+        ["window", ..] => return Err("this version of bgh has no window".into()),
         ["search", file, text] => {
             options.file = Some(file.into());
             flags.extend([commands::TEXT.to_string(), text.to_string()]);
@@ -190,7 +215,8 @@ fn symbols_beside(file: &Path, limits: &Limits) -> Option<PathBuf> {
     places.into_iter().find(|p| p != file && fits(p))
 }
 
-fn run(mut options: Options) -> Result<(), String> {
+/// Sends the files and the request to the restricted process.
+fn ask(options: &mut Options) -> Result<commands::Answer, String> {
     let read = |file: &Path| std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()));
     let mut input = match &options.file {
         Some(file) => read(file)?,
@@ -224,10 +250,42 @@ fn run(mut options: Options) -> Result<(), String> {
         options.request.extend([commands::DECISION.to_string(), line.len().to_string()]);
         input.extend(line.as_bytes());
     }
-    let answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
-    if let Some(e) = answer.error {
-        return Err(e);
+    let mut answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
+    match answer.error.take() {
+        Some(e) => Err(e),
+        None => Ok(answer),
     }
+}
+
+/// Shows the window. Errors go to the console when there is one.
+#[cfg(feature = "window")]
+fn open_window(options: Result<Options, String>) -> ExitCode {
+    let shown = options.and_then(|options| {
+        let first = options.file.clone();
+        let start = first.clone();
+        let open = move |file: &Path, stop| {
+            // The project and the symbols only belong to the first program.
+            let mut options = if first.as_deref() == Some(file) { options.clone() } else { Options { symbols: None, project: None, ..options.clone() } };
+            options.request = vec!["view".to_string()];
+            options.file = Some(file.to_path_buf());
+            options.limits.stop = stop;
+            let answer = ask(&mut options)?;
+            let warnings = answer.warning.unwrap_or_default().lines().map(printable).collect();
+            Ok((view::View::decode(&answer.data)?, warnings))
+        };
+        window::run(start, open)
+    });
+    match shown {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("bgh: {}", printable(&e));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(mut options: Options) -> Result<(), String> {
+    let answer = ask(&mut options)?;
     if let Some(w) = answer.warning {
         for line in w.lines() {
             eprintln!("bgh: {}", printable(line));

@@ -1,0 +1,137 @@
+//! Colours of C and machine code.
+
+use eframe::egui::{self, text::LayoutJob, Color32, FontId, TextFormat};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Plain,
+    Keyword,
+    Function,
+    Text,
+    Number,
+    Comment,
+}
+
+const KEYWORDS: &[&str] = &[
+    "auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",
+    "if", "int", "long", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void",
+    "volatile", "while", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "size_t", "NULL",
+];
+
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Cuts a line of C into parts of one kind. The parts put together give the line.
+pub fn parts<'a>(line: &'a str, is_function: &dyn Fn(&str) -> bool) -> Vec<(Kind, &'a str)> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        let (kind, length) = match c {
+            '#' if out.iter().all(|p: &(Kind, &str)| p.1.trim().is_empty()) => (Kind::Keyword, rest.len()),
+            '/' if rest.starts_with("//") => (Kind::Comment, rest.len()),
+            '/' if rest.starts_with("/*") => (Kind::Comment, rest.find("*/").map_or(rest.len(), |i| i + 2)),
+            '"' | '\'' => (Kind::Text, quoted(rest, c)),
+            c if in_word(c) => {
+                let length = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
+                let word = &rest[..length];
+                let kind = match word {
+                    _ if c.is_ascii_digit() => Kind::Number,
+                    _ if KEYWORDS.contains(&word) => Kind::Keyword,
+                    _ if is_function(word) => Kind::Function,
+                    _ => Kind::Plain,
+                };
+                (kind, length)
+            }
+            _ => (Kind::Plain, rest.find(|c| in_word(c) || matches!(c, '"' | '\'' | '/')).filter(|i| *i > 0).unwrap_or(c.len_utf8())),
+        };
+        let (part, next) = rest.split_at(length);
+        out.push((kind, part));
+        rest = next;
+    }
+    out
+}
+
+/// Length of a quoted text, up to the end of the line when it is not closed.
+fn quoted(text: &str, quote: char) -> usize {
+    let mut escaped = false;
+    for (i, c) in text.char_indices().skip(1) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            c if c == quote => return i + c.len_utf8(),
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// Cuts an instruction: its name, numbers, and the function it leads to.
+pub fn insn_parts(text: &str) -> Vec<(Kind, &str)> {
+    let (code, note) = text.find("  ; ").map_or((text, ""), |i| text.split_at(i));
+    let (name, rest) = code.split_at(code.find(' ').unwrap_or(code.len()));
+    let mut out = vec![(Kind::Keyword, name)];
+    out.extend(parts(rest, &|_| false).into_iter().filter(|p| !p.1.is_empty()));
+    if let Some(function) = note.strip_prefix("  ; ") {
+        out.extend([(Kind::Comment, "  ; "), (Kind::Function, function)]);
+    }
+    out
+}
+
+pub fn colour(kind: Kind, dark: bool, plain: Color32) -> Color32 {
+    let (on_dark, on_light) = match kind {
+        Kind::Plain => return plain,
+        Kind::Keyword => (0x7aa2f7, 0x1f4fbf),
+        Kind::Function => (0xe0af68, 0x8a5300),
+        Kind::Text => (0x9ece6a, 0x2f6f1f),
+        Kind::Number => (0xd19a9a, 0xa02a2a),
+        Kind::Comment => (0x8089a8, 0x626a80),
+    };
+    let c: u32 = if dark { on_dark } else { on_light };
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+pub fn job(parts: &[(Kind, &str)], font: &FontId, visuals: &egui::Visuals) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    for (kind, text) in parts {
+        let color = colour(*kind, visuals.dark_mode, visuals.text_color());
+        job.append(text, 0.0, TextFormat { font_id: font.clone(), color, ..TextFormat::default() });
+    }
+    job
+}
+
+/// The word at a character of a line.
+pub fn word_at(parts: &[(Kind, &str)], at: usize) -> Option<String> {
+    let mut start = 0;
+    for (kind, text) in parts {
+        let end = start + text.chars().count();
+        if (start..end).contains(&at) {
+            return (*kind == Kind::Function).then(|| text.to_string());
+        }
+        start = end;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_are_cut_by_kind() {
+        let line = r#"    v1 = read("a\"b // c", 0x10) / 'x'; // done"#;
+        let parts = parts(line, &|w| w == "read");
+        assert_eq!(parts.iter().map(|p| p.1).collect::<String>(), line);
+        let of = |k| parts.iter().filter(|p| p.0 == k).map(|p| p.1).collect::<Vec<_>>();
+        assert_eq!(of(Kind::Text), [r#""a\"b // c""#, "'x'"]);
+        assert_eq!((of(Kind::Number), of(Kind::Comment), of(Kind::Function)), (vec!["0x10"], vec!["// done"], vec!["read"]));
+        assert_eq!(word_at(&parts, 10).as_deref(), Some("read"));
+        assert_eq!(word_at(&parts, 5), None);
+        for odd in ["", "\"open", "/", "a/b", "é = '\\", "/* a */ int"] {
+            assert_eq!(super::parts(odd, &|_| false).iter().map(|p| p.1).collect::<String>(), odd);
+        }
+        let insn = insn_parts("call 0x1080  ; malloc");
+        assert_eq!(insn.last(), Some(&(Kind::Function, "malloc")));
+    }
+}
