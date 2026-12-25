@@ -45,7 +45,7 @@ pub fn split_flags(func: &mut Func) {
             let mut args = func.blocks[b].phis[i].args.clone();
             for (from, e) in &mut args {
                 let test = func.new_var(1, Origin::Temp);
-                func.blocks[*from].stmts.push(Stmt::Assign(test, Expr::Cond(code, Box::new(e.clone()))));
+                func.blocks[*from].stmts.push(Stmt::Assign(test, Expr::Cond(code, Box::new(e.clone())), Origins::default()));
                 *e = Expr::Var(test);
             }
             func.blocks[b].phis.push(Phi { var: result, args });
@@ -96,7 +96,7 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
     let mut definitions: BTreeMap<VarId, Vec<BlockId>> = BTreeMap::new();
     for (id, b) in func.blocks.iter().enumerate() {
         for s in &b.stmts {
-            if let Stmt::Assign(v, _) = s {
+            if let Stmt::Assign(v, _, _) = s {
                 if versioned(func, *v) {
                     definitions.entry(*v).or_default().push(id);
                 }
@@ -175,7 +175,7 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
                     }
                 });
             }
-            if let Stmt::Assign(v, _) = s {
+            if let Stmt::Assign(v, _, _) = s {
                 if renamed(func, *v) {
                     let new = fresh(func, *v);
                     current.entry(*v).or_default().push(new);
@@ -239,7 +239,7 @@ pub fn destruct(func: &mut Func) {
     for b in 0..func.blocks.len() {
         let mut now = live_out(func, b, &live);
         for s in func.blocks[b].stmts.iter().rev() {
-            if let Stmt::Assign(v, _) = s {
+            if let Stmt::Assign(v, _, _) = s {
                 defined[*v] = true;
                 if related[*v] {
                     now.ones().filter(|&o| related[o]).for_each(|o| conflict(*v, o));
@@ -345,10 +345,11 @@ pub fn destruct(func: &mut Func) {
             }
         })
     });
-    let mut edges: BTreeMap<BlockId, Vec<(VarId, Expr)>> = BTreeMap::new();
+    let mut edges: BTreeMap<BlockId, Vec<(VarId, Expr, Origins)>> = BTreeMap::new();
+    let addresses: Vec<u64> = func.blocks.iter().map(|b| b.addr).collect();
     for b in &mut func.blocks {
         for s in &mut b.stmts {
-            if let Stmt::Assign(v, _) = s {
+            if let Stmt::Assign(v, _, _) = s {
                 *v = name(*v);
             }
         }
@@ -356,11 +357,12 @@ pub fn destruct(func: &mut Func) {
             let var = name(p.var);
             for (from, e) in p.args {
                 if e != Expr::Var(var) {
-                    edges.entry(from).or_default().push((var, e));
+                    let origins = func.inputs.get(&(p.var, addresses[from])).cloned().unwrap_or_default();
+                    edges.entry(from).or_default().push((var, e, origins));
                 }
             }
         }
-        b.stmts.retain(|s| !matches!(s, Stmt::Assign(v, Expr::Var(w)) if v == w));
+        b.stmts.retain(|s| !matches!(s, Stmt::Assign(v, Expr::Var(w), _) if v == w));
     }
     for (b, copies) in edges {
         let stmts = sequence(func, copies);
@@ -369,7 +371,7 @@ pub fn destruct(func: &mut Func) {
 }
 
 /// Orders assignments that happen at the same time.
-fn sequence(func: &mut Func, mut copies: Vec<(VarId, Expr)>) -> Vec<Stmt> {
+fn sequence(func: &mut Func, mut copies: Vec<(VarId, Expr, Origins)>) -> Vec<Stmt> {
     let mut out = Vec::new();
     // An undetermined value does not need an assignment.
     copies.retain(|c| !matches!(c.1, Expr::Unknown(..)));
@@ -381,8 +383,8 @@ fn sequence(func: &mut Func, mut copies: Vec<(VarId, Expr)>) -> Vec<Stmt> {
         });
         match free {
             Some(i) => {
-                let (v, e) = copies.remove(i);
-                out.push(Stmt::Assign(v, e));
+                let (v, e, from) = copies.remove(i);
+                out.push(Stmt::Assign(v, e, from));
             }
             None => {
                 // A cycle such as a swap: keep one value aside.
@@ -390,7 +392,7 @@ fn sequence(func: &mut Func, mut copies: Vec<(VarId, Expr)>) -> Vec<Stmt> {
                 let var = Var { origin: Origin::Temp, param: None, ..func.vars[v].clone() };
                 func.vars.push(var);
                 let saved = func.vars.len() - 1;
-                out.push(Stmt::Assign(saved, Expr::Var(v)));
+                out.push(Stmt::Assign(saved, Expr::Var(v), Origins::default()));
                 for c in &mut copies {
                     c.1.visit_mut(&mut |e| {
                         if *e == Expr::Var(v) {
@@ -417,9 +419,13 @@ pub fn split_critical_edges(func: &mut Func) {
             }
             let middle = func.blocks.len();
             let addr = func.blocks[t].addr;
-            func.blocks.push(Block { addr, phis: Vec::new(), stmts: Vec::new(), term: Term::Jump(t) });
+            func.blocks.push(Block { addr, phis: Vec::new(), stmts: Vec::new(), term: Term::Jump(t), from: Origins::default() });
             func.blocks[b].term.targets_mut().into_iter().filter(|x| **x == t).for_each(|x| *x = middle);
+            let before = func.blocks[b].addr;
             for p in &mut func.blocks[t].phis {
+                if let Some(from) = func.inputs.get(&(p.var, before)).cloned() {
+                    func.inputs.entry((p.var, addr)).or_default().add(&from);
+                }
                 p.args.iter_mut().filter(|a| a.0 == b).for_each(|a| a.0 = middle);
             }
         }

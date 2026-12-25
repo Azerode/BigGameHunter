@@ -177,7 +177,7 @@ pub fn live_out(func: &Func, b: BlockId, live_in: &[Bits]) -> Bits {
 }
 
 pub fn step_back(s: &Stmt, live: &mut Bits) {
-    if let Stmt::Assign(v, _) = s {
+    if let Stmt::Assign(v, _, _) = s {
         live.set(*v, false);
     }
     s.exprs().into_iter().for_each(|e| read(e, live));

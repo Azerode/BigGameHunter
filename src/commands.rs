@@ -29,6 +29,8 @@ pub const LIBRARY: &str = "--library-file";
 /// What the user decided, and lines to add to it.
 pub const PROJECT: &str = "--project-file";
 pub const DECISION: &str = "--decision";
+/// What to search.
+pub const TEXT: &str = "--text";
 
 #[derive(Default)]
 pub struct Answer {
@@ -112,16 +114,20 @@ pub fn worker(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-struct Request<'a> {
-    json: bool,
-    all: bool,
+pub struct Request<'a> {
+    pub json: bool,
+    pub all: bool,
+    /// Machine code under each line of C.
+    asm: bool,
     function: Option<&'a str>,
+    pub text: &'a str,
 }
 
 fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     let has = |flag: &str| request.iter().any(|a| a == flag);
-    let function = request.iter().position(|a| a == "--function").and_then(|i| request.get(i + 1));
-    let options = Request { json: has("--json"), all: has("--all"), function: function.map(String::as_str) };
+    let value = |flag: &str| request.iter().position(|a| a == flag).and_then(|i| request.get(i + 1)).map(String::as_str);
+    let options =
+        Request { json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), text: value(TEXT).unwrap_or_default() };
     let command = request.first().map_or("", String::as_str);
     if command == "packs" {
         return Ok(list_packs(&options));
@@ -200,6 +206,8 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
         "functions" => functions(&program, chosen, options),
         "disasm" => disassemble(&program, chosen, options),
         "decompile" => source(&program, chosen, options),
+        "calls" => crate::links::calls(&program, chosen, options),
+        "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
     };
     let refused: Vec<String> = program.refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).chain(answer.warning).collect();
@@ -226,11 +234,11 @@ fn make_signatures(libraries: &[&[u8]], request: &[String]) -> Result<Answer, St
     Ok(Answer { text, data: bgh::signatures::encode(&set), ..Answer::default() })
 }
 
-fn text(text: String) -> Answer {
+pub fn text(text: String) -> Answer {
     Answer { text, ..Answer::default() }
 }
 
-fn json(value: Json) -> Answer {
+pub fn json(value: Json) -> Answer {
     text(format!("{value}\n"))
 }
 
@@ -429,7 +437,7 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
     let warning = Some(refused.join("\n")).filter(|r| !r.is_empty());
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();
-    let report = Json::Object(vec![
+    let report = || vec![
         ("tool", Json::text(concat!("bgh ", env!("CARGO_PKG_VERSION")))),
         ("language", Json::text(program.pack.manifest().name)),
         (
@@ -444,11 +452,19 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
                 ])
             }),
         ),
-    ])
-    .to_string();
-    let mut files: Vec<(String, String)> = output.files.into_iter().map(|f| (f.name, f.text)).collect();
+    ];
+    let lines = Json::list(&output.files, |f| {
+        let lines = Json::list(&f.links, |l| {
+            Json::Object(vec![("line", Json::Number(l.line as u64)), ("addresses", Json::list(&l.addresses, |a| Json::address(*a)))])
+        });
+        Json::Object(vec![("name", Json::text(&f.name)), ("lines", lines)])
+    });
+    let text_of = |f: bgh::decompile::SourceFile| if options.asm { crate::links::with_code(program, &f) } else { f.text };
+    let mut files: Vec<(String, String)> = output.files.into_iter().map(|f| (f.name.clone(), text_of(f))).collect();
     let text = if options.json {
-        format!("{report}\n")
+        let mut all = report();
+        all.push(("files", lines));
+        format!("{}\n", Json::Object(all))
     } else {
         let rest = total - complete;
         let others = if rest > 0 { format!(" {rest} are incomplete; {REPORT} says why.") } else { String::new() };
@@ -456,7 +472,7 @@ fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> An
         let jumps = if jumps > 0 { format!(" {jumps} use goto.") } else { String::new() };
         format!("{total} functions written.{jumps}{others}\n")
     };
-    files.push((REPORT.to_string(), report + "\n"));
+    files.push((REPORT.to_string(), format!("{}\n", Json::Object(report()))));
     Answer { text, files, warning, ..Answer::default() }
 }
 

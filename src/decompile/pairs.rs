@@ -37,7 +37,7 @@ impl Lifter<'_> {
     fn replace_low(&mut self, old: &Expr, whole: &Expr) {
         for r in 0..8 {
             let last = self.stmts.iter().rev().find_map(|s| match s {
-                Stmt::Assign(v, e) if *v == r => Some(e == old),
+                Stmt::Assign(v, e, _) if *v == r => Some(e == old),
                 _ => None,
             });
             if last == Some(true) {
@@ -55,7 +55,7 @@ impl Lifter<'_> {
             let push = Expr::Var(RSP as usize);
             let same = self.stmts[i.min(j)..].iter().all(|s| match s {
                 Stmt::Store { addr, .. } => *addr == push,
-                Stmt::Assign(v, e) => !e.has_call() && !a.any(&mut |x| *x == Expr::Var(*v)) && !b.any(&mut |x| *x == Expr::Var(*v)),
+                Stmt::Assign(v, e, _) => !e.has_call() && !a.any(&mut |x| *x == Expr::Var(*v)) && !b.any(&mut |x| *x == Expr::Var(*v)),
                 _ => false,
             });
             if same {

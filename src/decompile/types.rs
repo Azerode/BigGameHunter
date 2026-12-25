@@ -426,7 +426,7 @@ impl Inference<'_> {
             for s in &b.stmts {
                 s.exprs().into_iter().for_each(|e| self.walk(e));
                 match s {
-                    Stmt::Assign(v, e) => {
+                    Stmt::Assign(v, e, _) => {
                         if let Some(t) = self.type_of(e) {
                             self.set_declared(&Expr::Var(*v), &t);
                         }
@@ -440,7 +440,7 @@ impl Inference<'_> {
                             }
                         }
                     }
-                    Stmt::Store { addr, size, float, value } => {
+                    Stmt::Store { addr, size, float, value, .. } => {
                         let t = self.type_of(value);
                         self.access(addr, *size, *float || self.body.func_is_float(value), t);
                         if self.cx.symbols() {
@@ -743,13 +743,13 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
         for b in &body.func.blocks {
             for s in &b.stmts {
                 match s {
-                    Stmt::Store { addr, size, float, value } => {
+                    Stmt::Store { addr, size, float, value, .. } => {
                         let float = *float || body.func_is_float(value);
                         let access = Expr::Load { addr: Box::new(addr.clone()), size: *size, float };
                         look(&access, simple_type(value, t, body, cx));
                         look(value, None);
                     }
-                    Stmt::Assign(v, e) => look(e, Some(t.vars[*v].clone())),
+                    Stmt::Assign(v, e, _) => look(e, Some(t.vars[*v].clone())),
                     _ => s.exprs().into_iter().for_each(|e| look(e, None)),
                 }
             }

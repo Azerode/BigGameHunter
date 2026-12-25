@@ -97,12 +97,12 @@ impl<'a> Lifter<'a> {
         }
         let size = self.func.size_of(&value);
         let v = self.func.new_var(size, Origin::Temp);
-        self.stmts.push(Stmt::Assign(v, value));
+        self.stmts.push(Stmt::Assign(v, value, Origins::default()));
         Expr::Var(v)
     }
 
     pub(super) fn set(&mut self, location: usize, value: Expr) {
-        self.stmts.push(Stmt::Assign(location, value));
+        self.stmts.push(Stmt::Assign(location, value, Origins::default()));
     }
 
     pub(super) fn address(&self, m: &Mem) -> Expr {
@@ -151,7 +151,7 @@ impl<'a> Lifter<'a> {
     pub fn push_word(&mut self, value: Expr) {
         let size = self.func.word;
         self.move_stack(-i64::from(size));
-        self.stmts.push(Stmt::Store { addr: reg(RSP), size, float: false, value });
+        self.stmts.push(Stmt::Store { addr: reg(RSP), size, float: false, value, from: Origins::default() });
     }
 
     fn read_reg(&self, r: &Reg) -> Expr {
@@ -214,7 +214,7 @@ impl<'a> Lifter<'a> {
             Operand::Reg(r) => self.write_reg(r, value),
             Operand::Mem(m) => {
                 let addr = self.address(m);
-                self.stmts.push(Stmt::Store { addr, size: m.size, float: false, value });
+                self.stmts.push(Stmt::Store { addr, size: m.size, float: false, value, from: Origins::default() });
             }
             _ => {}
         }
@@ -311,7 +311,7 @@ impl<'a> Lifter<'a> {
                 let v = self.read(&op(0), size);
                 let v = self.temp(v);
                 self.move_stack(-i64::from(size));
-                self.stmts.push(Stmt::Store { addr: reg(RSP), size, float: false, value: v });
+                self.stmts.push(Stmt::Store { addr: reg(RSP), size, float: false, value: v, from: Origins::default() });
             }
             "pop" => {
                 let v = self.temp(Expr::load(reg(RSP), size));
@@ -608,7 +608,7 @@ impl<'a> Lifter<'a> {
                 self.intrinsic("memcpy", vec![to.clone(), from.clone(), bytes.clone()]);
             } else {
                 let value = Expr::load(from.clone(), i.size);
-                self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value });
+                self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value, from: Origins::default() });
             }
             self.set(RSI as usize, self.after(from, bytes.clone()));
         } else {
@@ -619,7 +619,7 @@ impl<'a> Lifter<'a> {
                 let value = if size == 1 { Expr::cast(Cast::Zext, 1, 4, value) } else { value };
                 self.intrinsic(name, vec![to.clone(), value, bytes.clone()]);
             } else {
-                self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value });
+                self.stmts.push(Stmt::Store { addr: to.clone(), size: i.size, float: false, value, from: Origins::default() });
             }
         }
         self.set(RDI as usize, self.after(to, bytes));
@@ -632,7 +632,7 @@ impl<'a> Lifter<'a> {
         let guessed_from = args.len();
         let callee = Callee::Import(name.to_string());
         let call = Call { site: self.at, callee, args, types: Vec::new(), guessed_from, size: self.func.word, float: false };
-        self.stmts.push(Stmt::Eval(Expr::Call(Box::new(call))));
+        self.stmts.push(Stmt::Eval(Expr::Call(Box::new(call)), Origins::default()));
     }
 
     pub(super) fn vector_bits(&mut self, o: &Operand, size: u8) -> Expr {
@@ -717,8 +717,8 @@ impl<'a> Lifter<'a> {
                         let a = self.address(&m);
                         let (low, high) = (self.temp(low), self.temp(high));
                         let second = self.after(a.clone(), self.word(8));
-                        self.stmts.push(Stmt::Store { addr: a, size: 8, float: false, value: low });
-                        self.stmts.push(Stmt::Store { addr: second, size: 8, float: false, value: high });
+                        self.stmts.push(Stmt::Store { addr: a, size: 8, float: false, value: low, from: Origins::default() });
+                        self.stmts.push(Stmt::Store { addr: second, size: 8, float: false, value: high, from: Origins::default() });
                     }
                     _ => {
                         let Some(n) = xmm(&x) else { return false };

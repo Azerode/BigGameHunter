@@ -185,7 +185,7 @@ fn check_messages(program: &Stripped) {
         "the name `same` is used twice",
         "missing",
         "same has no variable `zz`",
-        "0x2: this comment belongs to no function",
+        "0x2: this comment belongs to no function, instruction or variable",
         "`argc` cannot be called `loops`",
         "`argv` cannot be called `argc`",
     ];

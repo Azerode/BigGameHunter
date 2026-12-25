@@ -503,7 +503,7 @@ impl Lifter<'_> {
                             loaded[i].push(value);
                         } else {
                             let value = registers[i][element].clone();
-                            self.stmts.push(Stmt::Store { addr: place, size, float: false, value });
+                            self.stmts.push(Stmt::Store { addr: place, size, float: false, value, from: Origins::default() });
                         }
                     }
                     for (i, lanes) in loaded.into_iter().enumerate().filter(|_| load) {
@@ -519,7 +519,7 @@ impl Lifter<'_> {
                             self.set(place + register, value);
                         } else if by < step {
                             let value = Expr::Var(place + register);
-                            self.stmts.push(Stmt::Store { addr: at, size: 8, float: false, value });
+                            self.stmts.push(Stmt::Store { addr: at, size: 8, float: false, value, from: Origins::default() });
                         }
                     }
                 }
@@ -551,7 +551,7 @@ impl Lifter<'_> {
                         }
                         _ => {
                             let value = self.lane(register.into(), imm as u8, size);
-                            self.stmts.push(Stmt::Store { addr: at, size, float: false, value });
+                            self.stmts.push(Stmt::Store { addr: at, size, float: false, value, from: Origins::default() });
                         }
                     }
                 }

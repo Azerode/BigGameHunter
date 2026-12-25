@@ -9,18 +9,19 @@ use super::ir::*;
 use super::simplify::not;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Statements of C. The origins are those of the condition or of the result.
 #[derive(Debug, Clone)]
 pub enum Node {
     Stmt(Stmt),
-    If(Expr, Vec<Node>, Vec<Node>),
-    While(Expr, Vec<Node>),
-    DoWhile(Vec<Node>, Expr),
-    For(Option<Stmt>, Expr, Stmt, Vec<Node>),
+    If(Expr, Vec<Node>, Vec<Node>, Origins),
+    While(Expr, Vec<Node>, Origins),
+    DoWhile(Vec<Node>, Expr, Origins),
+    For(Option<Stmt>, Expr, Stmt, Vec<Node>, Origins),
     Loop(Vec<Node>),
-    Switch(Expr, Vec<Case>),
+    Switch(Expr, Vec<Case>, Origins),
     Break,
     Continue,
-    Return(Option<Expr>),
+    Return(Option<Expr>, Origins),
     Goto(BlockId),
     Label(BlockId),
 }
@@ -166,7 +167,7 @@ impl Builder<'_> {
         let block = &self.func.blocks[b];
         match &block.term {
             Term::Return(values) if block.stmts.is_empty() && values.iter().all(|v| v.nodes() <= 2) => {
-                Some(Node::Return(values.first().cloned()))
+                Some(Node::Return(values.first().cloned(), block.from.clone()))
             }
             _ => None,
         }
@@ -231,14 +232,15 @@ impl Builder<'_> {
             return out;
         }
         let first = merges.first().copied().or(next);
+        let from = self.func.blocks[b].from.clone();
         match &self.func.blocks[b].term {
             Term::Jump(t) => out.extend(self.jump(*t, first, place)),
             Term::Branch(c, yes, no) => {
                 let a = self.jump(*yes, first, place);
                 let b = self.jump(*no, first, place);
-                out.extend(make_if(c.clone(), a, b));
+                out.extend(make_if(c.clone(), a, b, &from));
             }
-            Term::Return(values) => out.push(Node::Return(values.first().cloned())),
+            Term::Return(values) => out.push(Node::Return(values.first().cloned(), from)),
             Term::Switch(..) | Term::Stop => {}
         }
         self.append_merges(&mut out, &merges, next, place);
@@ -297,7 +299,7 @@ impl Builder<'_> {
                 last.body.push(Node::Break);
             }
         }
-        Node::Switch(e.clone(), out)
+        Node::Switch(e.clone(), out, self.func.blocks[b].from.clone())
     }
 
     /// The block where execution continues after the loop.
@@ -343,7 +345,7 @@ impl Builder<'_> {
                 match &block.term {
                     // `for`: the last block only advances the loop variable.
                     Term::Jump(_) if header_exits && func.blocks[h].stmts.is_empty() => {
-                        if let (Term::Branch(c, ..), [step @ Stmt::Assign(v, e)]) =
+                        if let (Term::Branch(c, ..), [step @ Stmt::Assign(v, e, _)]) =
                             (&func.blocks[h].term, &block.stmts[..])
                         {
                             if c.any(&mut |e| *e == Expr::Var(*v)) && !e.has_call() {
@@ -377,28 +379,28 @@ impl Builder<'_> {
         // A jump to the start of the loop from an unusual place needs a label.
         let mut out = vec![Node::Label(h)];
         let leaves_at = |n: Option<&Node>| match n {
-            Some(Node::If(c, a, b)) if b.is_empty() && matches!(a[..], [Node::Break]) => Some(not(c)),
+            Some(Node::If(c, a, b, from)) if b.is_empty() && matches!(a[..], [Node::Break]) => Some((not(c), from.clone())),
             _ => None,
         };
         let node = match tail {
-            Some((_, _, Some(c))) => Node::DoWhile(nodes, c),
+            Some((latch, _, Some(c))) => Node::DoWhile(nodes, c, func.blocks[latch].from.clone()),
             Some((_, Some(step), _)) => match leaves_at(nodes.first()) {
-                Some(c) => {
+                Some((c, from)) => {
                     nodes.remove(0);
-                    Node::For(None, c, step, nodes)
+                    Node::For(None, c, step, nodes, from)
                 }
                 None => {
                     // Should not happen; keep the meaning anyway.
-                    Node::For(None, Expr::int(1, 1), step, nodes)
+                    Node::For(None, Expr::int(1, 1), step, nodes, Origins::default())
                 }
             },
             _ => {
-                if let Some(c) = leaves_at(nodes.first()) {
+                if let Some((c, from)) = leaves_at(nodes.first()) {
                     nodes.remove(0);
-                    Node::While(c, nodes)
-                } else if let Some(c) = leaves_at(nodes.last()).filter(|_| !has_continue(&nodes)) {
+                    Node::While(c, nodes, from)
+                } else if let Some((c, from)) = leaves_at(nodes.last()).filter(|_| !has_continue(&nodes)) {
                     nodes.pop();
-                    Node::DoWhile(nodes, c)
+                    Node::DoWhile(nodes, c, from)
                 } else {
                     Node::Loop(nodes)
                 }
@@ -423,35 +425,35 @@ impl Builder<'_> {
 /// True when execution never reaches the end of these statements.
 fn ends(nodes: &[Node]) -> bool {
     match nodes.last() {
-        Some(Node::Break | Node::Continue | Node::Return(_) | Node::Goto(_)) => true,
-        Some(Node::If(_, a, b)) => ends(a) && ends(b),
+        Some(Node::Break | Node::Continue | Node::Return(..) | Node::Goto(_)) => true,
+        Some(Node::If(_, a, b, _)) => ends(a) && ends(b),
         _ => false,
     }
 }
 
-fn make_if(c: Expr, mut a: Vec<Node>, mut b: Vec<Node>) -> Vec<Node> {
+fn make_if(c: Expr, mut a: Vec<Node>, mut b: Vec<Node>, from: &Origins) -> Vec<Node> {
     if a.is_empty() && b.is_empty() {
-        return if c.has_call() { vec![Node::Stmt(Stmt::Eval(c))] } else { Vec::new() };
+        return if c.has_call() { vec![Node::Stmt(Stmt::Eval(c, from.clone()))] } else { Vec::new() };
     }
     if a.is_empty() {
-        return vec![Node::If(not(&c), b, a)];
+        return vec![Node::If(not(&c), b, a, from.clone())];
     }
     if b.is_empty() {
-        return vec![Node::If(c, a, b)];
+        return vec![Node::If(c, a, b, from.clone())];
     }
     // Leave early instead of nesting the rest in an `else`.
     let (first, second) = (ends(&a), ends(&b));
     if first && (!second || size(&a) <= size(&b)) {
-        let mut out = vec![Node::If(c, a, Vec::new())];
+        let mut out = vec![Node::If(c, a, Vec::new(), from.clone())];
         out.append(&mut b);
         return out;
     }
     if second {
-        let mut out = vec![Node::If(not(&c), b, Vec::new())];
+        let mut out = vec![Node::If(not(&c), b, Vec::new(), from.clone())];
         out.append(&mut a);
         return out;
     }
-    vec![Node::If(c, a, b)]
+    vec![Node::If(c, a, b, from.clone())]
 }
 
 pub fn count_gotos(nodes: &[Node]) -> usize {
@@ -459,9 +461,9 @@ pub fn count_gotos(nodes: &[Node]) -> usize {
         .iter()
         .map(|n| match n {
             Node::Goto(_) => 1,
-            Node::If(_, a, b) => count_gotos(a) + count_gotos(b),
-            Node::While(_, a) | Node::DoWhile(a, _) | Node::For(_, _, _, a) | Node::Loop(a) => count_gotos(a),
-            Node::Switch(_, cases) => cases.iter().map(|c| count_gotos(&c.body)).sum(),
+            Node::If(_, a, b, _) => count_gotos(a) + count_gotos(b),
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => count_gotos(a),
+            Node::Switch(_, cases, _) => cases.iter().map(|c| count_gotos(&c.body)).sum(),
             _ => 0,
         })
         .sum()
@@ -471,9 +473,9 @@ fn size(nodes: &[Node]) -> usize {
     nodes
         .iter()
         .map(|n| match n {
-            Node::If(_, a, b) => 1 + size(a) + size(b),
-            Node::While(_, a) | Node::DoWhile(a, _) | Node::For(_, _, _, a) | Node::Loop(a) => 1 + size(a),
-            Node::Switch(_, cases) => 1 + cases.iter().map(|c| size(&c.body)).sum::<usize>(),
+            Node::If(_, a, b, _) => 1 + size(a) + size(b),
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => 1 + size(a),
+            Node::Switch(_, cases, _) => 1 + cases.iter().map(|c| size(&c.body)).sum::<usize>(),
             _ => 1,
         })
         .sum()
@@ -483,8 +485,8 @@ fn size(nodes: &[Node]) -> usize {
 fn has_continue(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
         Node::Continue => true,
-        Node::If(_, a, b) => has_continue(a) || has_continue(b),
-        Node::Switch(_, cases) => cases.iter().any(|c| has_continue(&c.body)),
+        Node::If(_, a, b, _) => has_continue(a) || has_continue(b),
+        Node::Switch(_, cases, _) => cases.iter().any(|c| has_continue(&c.body)),
         _ => false,
     })
 }
@@ -494,11 +496,11 @@ fn has_continue(nodes: &[Node]) -> bool {
 fn initializer(before: &[Node], v: VarId) -> Option<usize> {
     let mut later: Vec<&Stmt> = Vec::new();
     for (i, n) in before.iter().enumerate().rev().take(6) {
-        let Node::Stmt(s @ Stmt::Assign(x, e)) = n else { return None };
+        let Node::Stmt(s @ Stmt::Assign(x, e, _)) = n else { return None };
         if *x == v {
             let safe = !e.has_call() && e.nodes() < 12 && (later.is_empty() || !e.reads_memory());
             let kept = later.iter().all(|s| {
-                let changes = matches!(s, Stmt::Assign(y, _) if e.any(&mut |e| *e == Expr::Var(*y)));
+                let changes = matches!(s, Stmt::Assign(y, _, _) if e.any(&mut |e| *e == Expr::Var(*y)));
                 !changes && !s.exprs().into_iter().any(|e| e.any(&mut |e| *e == Expr::Var(v)))
             });
             return (safe && kept).then_some(i);
@@ -514,21 +516,21 @@ fn tidy(nodes: &mut Vec<Node>, labels: &BTreeSet<BlockId>) {
     nodes.dedup_by(|b, a| matches!((a, b), (Node::Label(x), Node::Label(y)) if x == y));
     for n in nodes.iter_mut() {
         match n {
-            Node::If(_, a, b) => {
+            Node::If(_, a, b, _) => {
                 tidy(a, labels);
                 tidy(b, labels);
             }
-            Node::While(_, a) | Node::DoWhile(a, _) | Node::For(_, _, _, a) | Node::Loop(a) => tidy(a, labels),
-            Node::Switch(_, cases) => cases.iter_mut().for_each(|c| tidy(&mut c.body, labels)),
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => tidy(a, labels),
+            Node::Switch(_, cases, _) => cases.iter_mut().for_each(|c| tidy(&mut c.body, labels)),
             _ => {}
         }
     }
     let mut i = 0;
     while i < nodes.len() {
         // `while` with a loop variable is a `for`.
-        if let Node::While(c, body) = &mut nodes[i] {
+        if let Node::While(c, body, from) = &mut nodes[i] {
             let step = match body.last() {
-                Some(Node::Stmt(s @ Stmt::Assign(v, e))) => {
+                Some(Node::Stmt(s @ Stmt::Assign(v, e, _))) => {
                     let uses = |e: &Expr| e.any(&mut |e| *e == Expr::Var(*v));
                     (uses(c) && uses(e) && !e.has_call() && body.len() > 1 && !has_continue(body)).then(|| s.clone())
                 }
@@ -536,11 +538,11 @@ fn tidy(nodes: &mut Vec<Node>, labels: &BTreeSet<BlockId>) {
             };
             if let Some(step) = step {
                 body.pop();
-                let (c, body) = (c.clone(), std::mem::take(body));
-                nodes[i] = Node::For(None, c, step, body);
+                let (c, body, from) = (c.clone(), std::mem::take(body), std::mem::take(from));
+                nodes[i] = Node::For(None, c, step, body, from);
             }
         }
-        if let Node::For(None, _, Stmt::Assign(v, _), _) = &nodes[i] {
+        if let Node::For(None, _, Stmt::Assign(v, _, _), ..) = &nodes[i] {
             if let Some(at) = initializer(&nodes[..i], *v) {
                 if let Node::Stmt(first) = nodes.remove(at) {
                     i -= 1;

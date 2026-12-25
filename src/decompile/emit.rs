@@ -1,6 +1,7 @@
 //! Writes C source files.
 
 use super::ir::*;
+use super::links::{self, mark, Called, Link};
 use super::structure::{structure, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Body, Context};
@@ -15,6 +16,8 @@ use std::fmt::Write;
 pub struct SourceFile {
     pub name: String,
     pub text: String,
+    /// Machine code behind the lines that have some.
+    pub links: Vec<Link>,
 }
 
 /// What the report says about one function.
@@ -32,6 +35,9 @@ pub struct Output {
     pub functions: Vec<Summary>,
     /// Decisions of the user that found nothing to apply to.
     pub refused: Vec<String>,
+    pub calls: Vec<Called>,
+    /// Addresses of data, and the functions that use them.
+    pub uses: Vec<(u64, u64)>,
 }
 
 /// The text stored at an address, when it looks like a string.
@@ -1254,8 +1260,8 @@ impl Printer<'_> {
 
     fn statement(&self, s: &Stmt) -> String {
         match s {
-            Stmt::Assign(v, e) => self.assignment(*v, e),
-            Stmt::Store { addr, size, float, value } => {
+            Stmt::Assign(v, e, _) => self.assignment(*v, e),
+            Stmt::Store { addr, size, float, value, .. } => {
                 // A constant for a number of a structure, moved as raw bits.
                 if let (Some(c), 4 | 8) = (value.as_const(), *size) {
                     let place = self.known_place(addr, *size, true);
@@ -1273,7 +1279,7 @@ impl Printer<'_> {
                     format!("{} = {};", place.s, self.assigned(value, &place.t).s)
                 })
             }
-            Stmt::Eval(e) => format!("{};", self.expr(e).s),
+            Stmt::Eval(e, _) => format!("{};", self.expr(e).s),
             Stmt::Asm(addr, text) => {
                 *self.asm.borrow_mut() = true;
                 format!("/* 0x{addr:x}: {} */", text.replace("*/", "* /"))
@@ -1348,6 +1354,8 @@ impl Printer<'_> {
         Some(format!("{} {s} {};", place.s, right.s))
     }
 
+    /// Each line that comes from machine code starts with its addresses, which
+    /// `take_links` removes from the finished text.
     fn nodes(&self, nodes: &[Node], depth: usize, out: &mut String) {
         let pad = "    ".repeat(depth);
         // Braces are left out around a single simple statement.
@@ -1355,7 +1363,7 @@ impl Printer<'_> {
             let mut inner = String::new();
             self.nodes(body, depth + 1, &mut inner);
             let simple = matches!(body, [Node::Stmt(s)] if !matches!(s, Stmt::Asm(..)))
-                || matches!(body, [Node::Return(_) | Node::Break | Node::Continue | Node::Goto(_)]);
+                || matches!(body, [Node::Return(..) | Node::Break | Node::Continue | Node::Goto(_)]);
             if simple && inner.lines().count() == 1 {
                 let _ = write!(out, "\n{inner}");
                 false
@@ -1367,36 +1375,39 @@ impl Printer<'_> {
         for n in nodes {
             match n {
                 Node::Stmt(s) => {
-                    let _ = writeln!(out, "{pad}{}", self.statement(s));
+                    let _ = writeln!(out, "{}{pad}{}", mark(&s.origins()), self.statement(s));
                 }
-                Node::If(..) => {
-                    let _ = write!(out, "{pad}");
+                Node::If(_, _, _, from) => {
+                    let _ = write!(out, "{}{pad}", mark(from));
                     self.branch(n, depth, out);
                 }
-                Node::While(c, body) => {
+                Node::While(c, body, from) => {
+                    let at = mark(from);
                     if body.is_empty() {
-                        let _ = writeln!(out, "{pad}while ({})\n{pad}    ;", self.condition(c).s);
+                        let _ = writeln!(out, "{at}{pad}while ({})\n{pad}    ;", self.condition(c).s);
                         continue;
                     }
-                    let _ = write!(out, "{pad}while ({})", self.condition(c).s);
+                    let _ = write!(out, "{at}{pad}while ({})", self.condition(c).s);
                     if block(body, out) {
                         out.push('\n');
                     }
                 }
-                Node::DoWhile(body, c) => {
+                Node::DoWhile(body, c, from) => {
                     let mut inner = String::new();
                     self.nodes(body, depth + 1, &mut inner);
-                    let _ = writeln!(out, "{pad}do {{\n{inner}{pad}}} while ({});", self.condition(c).s);
+                    let _ = writeln!(out, "{pad}do {{\n{inner}{}{pad}}} while ({});", mark(from), self.condition(c).s);
                 }
-                Node::For(init, c, step, body) => {
+                Node::For(init, c, step, body, from) => {
+                    let first = init.as_ref().map(Stmt::origins).unwrap_or_default();
+                    let at = mark(&first.with(from).with(&step.origins()));
                     let init = init.as_ref().map(|s| self.statement(s)).unwrap_or(";".to_string());
                     let step = self.statement(step);
                     let head = format!("for ({init} {}; {})", self.condition(c).s, step.trim_end_matches(';'));
                     if body.is_empty() {
-                        let _ = writeln!(out, "{pad}{head}\n{pad}    ;");
+                        let _ = writeln!(out, "{at}{pad}{head}\n{pad}    ;");
                         continue;
                     }
-                    let _ = write!(out, "{pad}{head}");
+                    let _ = write!(out, "{at}{pad}{head}");
                     if block(body, out) {
                         out.push('\n');
                     }
@@ -1406,14 +1417,14 @@ impl Printer<'_> {
                     self.nodes(body, depth + 1, &mut inner);
                     let _ = writeln!(out, "{pad}while (1) {{\n{inner}{pad}}}");
                 }
-                Node::Switch(e, cases) => {
+                Node::Switch(e, cases, from) => {
                     let subject = self.exact(e);
                     let size = self.body.func.size_of(e);
                     let letters = subject.t == CType::Char
                         || cases.iter().flat_map(|c| &c.values).all(|v| (0x20..0x7f).contains(v))
                             && cases.iter().flat_map(|c| &c.values).any(|v| (0x41..0x7b).contains(v));
                     let subject = if subject.t.is_pointer() { subject.cast(self.address_int()) } else { subject };
-                    let _ = writeln!(out, "{pad}switch ({}) {{", subject.s);
+                    let _ = writeln!(out, "{}{pad}switch ({}) {{", mark(from), subject.s);
                     for c in cases {
                         for v in &c.values {
                             let text = character(*v as u64).filter(|_| letters);
@@ -1433,11 +1444,11 @@ impl Printer<'_> {
                 Node::Continue => {
                     let _ = writeln!(out, "{pad}continue;");
                 }
-                Node::Return(None) => {
-                    let _ = writeln!(out, "{pad}return;");
+                Node::Return(None, from) => {
+                    let _ = writeln!(out, "{}{pad}return;", mark(from));
                 }
-                Node::Return(Some(e)) => {
-                    let _ = writeln!(out, "{pad}return {};", self.assigned(e, &self.typed.result).s);
+                Node::Return(Some(e), from) => {
+                    let _ = writeln!(out, "{}{pad}return {};", mark(from), self.assigned(e, &self.typed.result).s);
                 }
                 Node::Goto(b) => {
                     let _ = writeln!(out, "{pad}goto {};", self.label(*b));
@@ -1454,12 +1465,12 @@ impl Printer<'_> {
     }
 
     fn branch(&self, n: &Node, depth: usize, out: &mut String) {
-        let Node::If(c, yes, no) = n else { return };
+        let Node::If(c, yes, no, _) = n else { return };
         let pad = "    ".repeat(depth);
         let _ = write!(out, "if ({})", self.condition(c).s);
         let single = |b: &[Node]| {
             matches!(b, [Node::Stmt(s)] if !matches!(s, Stmt::Asm(..)))
-                || matches!(b, [Node::Return(_) | Node::Break | Node::Continue | Node::Goto(_)])
+                || matches!(b, [Node::Return(..) | Node::Break | Node::Continue | Node::Goto(_)])
         };
         let braces = !single(yes) || !(no.is_empty() || single(no) || matches!(no[..], [Node::If(..)]));
         let mut inner = String::new();
@@ -1475,7 +1486,13 @@ impl Printer<'_> {
             }
             return;
         }
-        let _ = write!(out, "{}else", if braces { " ".to_string() } else { pad.clone() });
+        // The marks of `else if` come before the brace that closes the first part.
+        if let ([Node::If(_, _, _, from)], true) = (&no[..], braces) {
+            let line = out.rfind('\n').map_or(0, |i| i + 1);
+            out.insert_str(line, &mark(from));
+        }
+        let at = if let ([Node::If(_, _, _, from)], false) = (&no[..], braces) { mark(from) } else { String::new() };
+        let _ = write!(out, "{at}{}else", if braces { " ".to_string() } else { pad.clone() });
         if let [next @ Node::If(..)] = &no[..] {
             out.push(' ');
             self.branch(next, depth, out);
@@ -1633,9 +1650,9 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
 
     let mut refused = files.refused.take();
     if cx.program.own_functions().all(|f| functions.iter().any(|o| o.0 == f.addr)) {
-        let shown = |a: &u64| cx.program.functions.contains_key(a) || files.globals.contains_key(a);
+        let shown = |a: &u64| files.globals.contains_key(a) || cx.program.functions.values().any(|f| f.code.contains_key(a));
         let lost = cx.program.project.comments.keys().filter(|a| !shown(a));
-        refused.extend(lost.map(|a| format!("0x{a:x}: this comment belongs to no function or variable of the C")));
+        refused.extend(lost.map(|a| format!("0x{a:x}: this comment belongs to no function, instruction or variable of the C")));
     }
     refused.sort();
     let mut source = format!("// Generated by BigGameHunter.\n#include \"{base}.h\"\n");
@@ -1648,13 +1665,20 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
     for (_, text, _) in &functions {
         let _ = write!(source, "\n{text}");
     }
+    let (source, links) = links::take(&source);
+    let (mut calls, mut uses) = (BTreeSet::new(), BTreeSet::new());
+    for body in &bodies {
+        links::references(cx.program, &body.func, &mut calls, &mut uses);
+    }
     Output {
         files: vec![
-            SourceFile { name: format!("{base}.h"), text: header },
-            SourceFile { name: format!("{base}.c"), text: source },
+            SourceFile { name: format!("{base}.h"), text: header, links: Vec::new() },
+            SourceFile { name: format!("{base}.c"), text: source, links },
         ],
         functions: functions.into_iter().map(|f| f.2).collect(),
         refused,
+        calls: calls.into_iter().collect(),
+        uses: uses.into_iter().collect(),
     }
 }
 
@@ -1688,8 +1712,13 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let mut code = String::new();
     printer.nodes(&nodes, 1, &mut code);
     // A final `return;` adds nothing.
-    if let Some(rest) = code.strip_suffix("    return;\n").filter(|r| r.is_empty() || r.ends_with(";\n") || r.ends_with("}\n")) {
-        code = rest.to_string();
+    let last = code.trim_end().rfind('\n').map_or(0, |i| i + 1);
+    if links::split(&code[last..]).1 == "    return;\n" && (last == 0 || code[..last].ends_with(";\n") || code[..last].ends_with("}\n")) {
+        code.truncate(last);
+    }
+    let inside = files.cx.program.project.comments.iter().filter(|c| *c.0 != body.addr && source.code.contains_key(c.0));
+    for (addr, text) in inside {
+        links::comment(&mut code, *addr, &one_line(text));
     }
     let mut used: BTreeSet<VarId> = BTreeSet::new();
     let mut objects: BTreeSet<usize> = BTreeSet::new();
@@ -1705,7 +1734,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         })
     });
     for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
-        if let Stmt::Assign(v, _) = s {
+        if let Stmt::Assign(v, _, _) = s {
             used.insert(*v);
         }
     }
@@ -1766,7 +1795,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         let _ = writeln!(text, "// {}", one_line(comment));
     }
     let gap = if declarations.is_empty() || code.is_empty() { "" } else { "\n" };
-    let _ = writeln!(text, "{prototype}\n{{\n{declarations}{gap}{code}}}");
+    let _ = writeln!(text, "{}{prototype}\n{{\n{declarations}{gap}{code}}}", mark(&Origins::at(body.addr)));
     let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes, gotos };
     (prototype, text, summary)
 }
@@ -1813,7 +1842,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
         })
     });
     for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
-        if let Stmt::Assign(v, _) = s {
+        if let Stmt::Assign(v, _, _) = s {
             used[*v] = true;
         }
     }
@@ -1839,18 +1868,18 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     fn counters(nodes: &[Node], out: &mut Vec<VarId>) {
         for n in nodes {
             match n {
-                Node::For(_, _, Stmt::Assign(v, _), body) => {
+                Node::For(_, _, Stmt::Assign(v, _, _), body, _) => {
                     if !out.contains(v) {
                         out.push(*v);
                     }
                     counters(body, out);
                 }
-                Node::For(_, _, _, b) | Node::While(_, b) | Node::DoWhile(b, _) | Node::Loop(b) => counters(b, out),
-                Node::If(_, a, b) => {
+                Node::For(_, _, _, b, _) | Node::While(_, b, _) | Node::DoWhile(b, ..) | Node::Loop(b) => counters(b, out),
+                Node::If(_, a, b, _) => {
                     counters(a, out);
                     counters(b, out);
                 }
-                Node::Switch(_, cases) => cases.iter().for_each(|c| counters(&c.body, out)),
+                Node::Switch(_, cases, _) => cases.iter().for_each(|c| counters(&c.body, out)),
                 _ => {}
             }
         }
@@ -1885,7 +1914,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     };
     for b in &body.func.blocks {
         for s in &b.stmts {
-            if let Stmt::Assign(v, _) = s {
+            if let Stmt::Assign(v, _, _) = s {
                 see(*v);
             }
             for e in s.exprs() {
