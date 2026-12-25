@@ -5,7 +5,7 @@
 use bgh::features::{Feature, Member};
 
 /// Announces the format, so that two versions never mix.
-const MAGIC: &[u8] = b"BGH view 3\n";
+const MAGIC: &[u8] = b"BGH view 4\n";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct View {
@@ -22,6 +22,17 @@ pub struct View {
     pub variables: Vec<ShownData>,
     pub calls: Vec<ShownCall>,
     pub features: Vec<Feature>,
+    pub triggers: Vec<ShownTrigger>,
+}
+
+/// A menu item, a button or another start of a feature.
+#[derive(Debug, Default, PartialEq)]
+pub struct ShownTrigger {
+    pub id: String,
+    pub group: String,
+    pub title: String,
+    /// Functions and instructions where its code starts.
+    pub places: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -174,6 +185,13 @@ impl View {
                 w.list(&m.evidence, |w, e| w.text(e));
             });
         });
+        w.list(&self.triggers, |w, t| {
+            [&t.id, &t.group, &t.title].into_iter().for_each(|text| w.text(text));
+            w.list(&t.places, |w, (function, at)| {
+                w.number(*function);
+                w.number(*at);
+            });
+        });
         w.0
     }
 
@@ -201,12 +219,14 @@ impl View {
         let calls = r.list(|r| Some(ShownCall { from: r.number()?, site: r.number()?, name: r.text()?, to: r.option()? }))?;
         let member = |r: &mut Reader| Some(Member { addr: r.number()?, deduced: r.flag()?, evidence: r.list(Reader::text)? });
         let features = r.list(|r| Some(Feature { id: r.text()?, title: r.text()?, members: r.list(member)? }))?;
+        let place = |r: &mut Reader| Some((r.number()?, r.number()?));
+        let triggers = r.list(|r| Some(ShownTrigger { id: r.text()?, group: r.text()?, title: r.text()?, places: r.list(place)? }))?;
         let count = source.lines().count();
         let inside = |(first, length): (usize, usize)| first.checked_add(length).is_some_and(|end| end <= count);
         let ordered = links.is_sorted_by(|a, b| a.0 < b.0) && links.last().is_none_or(|l| l.0 < count);
         let sorted = functions.is_sorted_by(|a, b| a.addr < b.addr) && functions.iter().all(|f| f.code.is_sorted_by(|a, b| a.addr < b.addr));
         let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines));
-        whole.then_some(View { program, summary, functions, source, header, links, strings, variables, calls, features })
+        whole.then_some(View { program, summary, functions, source, header, links, strings, variables, calls, features, triggers })
     }
 }
 
@@ -227,6 +247,7 @@ mod tests {
             variables: Vec::new(),
             calls: vec![ShownCall { from: 16, site: 17, name: "f".into(), to: Some(32) }],
             features: vec![Feature { id: "network".into(), title: "Network".into(), members: vec![Member { addr: 16, evidence: vec!["calls connect".into()], deduced: true }] }],
+            triggers: vec![ShownTrigger { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Open".into(), places: vec![(16, 17)] }],
         }
     }
 

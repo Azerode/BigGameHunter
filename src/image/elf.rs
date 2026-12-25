@@ -149,6 +149,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         debug: BTreeMap::new(),
         build: Vec::new(),
         dotnet: false,
+        resources: Default::default(),
     };
 
     load_sections(&elf, &mut image, sh_offset, sh_size, sh_count, sh_names);

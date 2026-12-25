@@ -25,6 +25,22 @@ use std::time::{Duration, Instant};
 /// Reads a program in the restricted process: what to show and warnings.
 type Opened = Result<(View, Vec<String>), String>;
 type Open = dyn Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync;
+/// Writes a part of a program into a folder, and says what was written.
+type Export = dyn Fn(&Asked, &Part, &Path, Arc<AtomicBool>) -> Result<String, String> + Send + Sync;
+
+/// What the restricted process does for the window.
+pub struct Asker {
+    pub open: Box<Open>,
+    pub export: Box<Export>,
+}
+
+/// A part of a program that is exported alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// The option of `bgh export`, and its value.
+    pub option: &'static str,
+    pub value: String,
+}
 
 /// What a view is made from.
 #[derive(Debug, Clone, Default)]
@@ -37,12 +53,12 @@ pub struct Asked {
 const WIDEST: usize = 2000;
 
 /// Opens the window and returns when it is closed.
-pub fn run(files: Option<(PathBuf, Option<PathBuf>)>, open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Result<(), String> {
+pub fn run(files: Option<(PathBuf, Option<PathBuf>)>, asker: Asker) -> Result<(), String> {
     system::leave_console();
     let viewport = egui::ViewportBuilder::default().with_title("BigGameHunter").with_app_id("biggamehunter").with_inner_size([1280.0, 800.0]);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let create = move |cc: &eframe::CreationContext| {
-        let mut app = App::new(Arc::new(open));
+        let mut app = App::new(Arc::new(asker));
         if let Some((program, project)) = files {
             app.open(&cc.egui_ctx, program, project);
         }
@@ -70,10 +86,18 @@ struct Loading {
     answer: Receiver<Opened>,
 }
 
+/// An export that is being written.
+struct Exporting {
+    since: Instant,
+    stop: Arc<AtomicBool>,
+    answer: Receiver<Result<String, String>>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Calls,
     Features,
+    Triggers,
     Search,
     Messages,
 }
@@ -82,6 +106,8 @@ enum Tab {
 enum Action {
     /// Shows the list of files, for a project or for a program.
     Browse(Purpose),
+    /// Chooses where to export a part of the program.
+    Alone(Part),
     /// Something that the list of files gave.
     Chosen(PathBuf, Purpose),
     CloseProject,
@@ -106,9 +132,14 @@ enum Action {
 }
 
 struct App {
-    opener: Arc<Open>,
+    asker: Arc<Asker>,
     browser: files::Browser,
     loading: Option<Loading>,
+    /// What the next export writes, when it is not everything.
+    part: Option<Part>,
+    exporting: Option<Exporting>,
+    /// What the last export wrote.
+    exported: Option<String>,
     error: Option<String>,
     program: Option<PathBuf>,
     edit: Editing,
@@ -149,11 +180,14 @@ struct App {
 }
 
 impl App {
-    fn new(opener: Arc<Open>) -> App {
+    fn new(asker: Arc<Asker>) -> App {
         App {
-            opener,
+            asker,
             browser: files::Browser::new(),
             loading: None,
+            part: None,
+            exporting: None,
+            exported: None,
             error: None,
             program: None,
             edit: Editing::default(),
@@ -209,10 +243,10 @@ impl App {
         self.stop();
         let (send, answer) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let (opener, ctx, copy, flag) = (self.opener.clone(), ctx.clone(), asked.clone(), stop.clone());
+        let (asker, ctx, copy, flag) = (self.asker.clone(), ctx.clone(), asked.clone(), stop.clone());
         std::thread::spawn(move || {
             // The window may have gone on to something else.
-            let _ = send.send(opener(&copy, flag));
+            let _ = send.send((asker.open)(&copy, flag));
             ctx.request_repaint();
         });
         self.loading = Some(Loading { asked, path, again, since: Instant::now(), stop, answer });
@@ -258,6 +292,7 @@ impl App {
         self.document = Some(document);
         self.program = Some(loading.asked.program);
         self.stale = false;
+        self.exported = None;
         self.filter.clear();
         self.feature = None;
         self.wanted.clear();
@@ -336,17 +371,57 @@ impl App {
         }
     }
 
-    fn export(&mut self, folder: &Path) {
+    fn export(&mut self, ctx: &egui::Context, folder: PathBuf) {
         let Some(d) = &self.document else { return };
+        self.exported = None;
+        if let (Some(part), Some(program)) = (self.part.take(), self.program.clone()) {
+            self.stop_export();
+            self.error = None;
+            let (send, answer) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let asked = Asked { program, project: Some(self.edit.project.clone()) };
+            let (asker, ctx, flag) = (self.asker.clone(), ctx.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let done = (asker.export)(&asked, &part, &folder, flag);
+                let _ = send.send(done.map(|text| format!("{text}\nIn {}", folder.display())));
+                ctx.request_repaint();
+            });
+            self.exporting = Some(Exporting { since: Instant::now(), stop, answer });
+            return;
+        }
         let files = [("program.c".to_string(), d.view.source.clone()), ("program.h".to_string(), d.view.header.clone())];
-        self.error = crate::save(folder, &files, true).err();
+        self.error = crate::save(&folder, &files, true).err();
+        if self.error.is_none() {
+            self.exported = Some(format!("The C was written\nIn {}", folder.display()));
+        }
+    }
+
+    fn stop_export(&mut self) {
+        if let Some(e) = self.exporting.take() {
+            e.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn receive_export(&mut self, ctx: &egui::Context) {
+        let Some(exporting) = &self.exporting else { return };
+        match exporting.answer.try_recv() {
+            Err(TryRecvError::Empty) => return ctx.request_repaint_after(Duration::from_millis(200)),
+            Ok(Ok(text)) => self.exported = Some(text),
+            Ok(Err(e)) => self.error = Some(format!("nothing was exported: {e}")),
+            Err(TryRecvError::Disconnected) => self.error = Some("the export stopped without an answer".into()),
+        }
+        self.can_undo = false;
+        self.exporting = None;
     }
 
     fn browse(&mut self, purpose: Purpose) {
         let program = self.program.as_deref();
         let name = program.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
         let name = match purpose {
-            Purpose::Export => format!("{name}-src"),
+            Purpose::Export => match &self.part {
+                Some(p) => format!("{name}-{}", p.value.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect::<String>()),
+                None => format!("{name}-src"),
+            },
             _ => format!("{name}.bgh"),
         };
         let near = self.edit.path.as_deref().filter(|_| purpose != Purpose::Program).or(program);
@@ -405,7 +480,13 @@ impl App {
         match action {
             Action::Browse(purpose) => {
                 self.after_save = None;
+                self.part = None;
                 self.browse(purpose);
+            }
+            Action::Alone(part) => {
+                self.after_save = None;
+                self.part = Some(part);
+                self.browse(Purpose::Export);
             }
             Action::Chosen(program, Purpose::Program) => self.open(ctx, program, None),
             Action::Chosen(project, Purpose::Project) => match self.program.clone() {
@@ -413,7 +494,7 @@ impl App {
                 None => self.error = Some("open the program first, then its project".into()),
             },
             Action::Chosen(path, Purpose::SaveProject) => self.write(ctx, path),
-            Action::Chosen(folder, Purpose::Export) => self.export(&folder),
+            Action::Chosen(folder, Purpose::Export) => self.export(ctx, folder),
             Action::CloseProject => {
                 if let Some(program) = self.program.clone() {
                     self.open(ctx, program, None);
@@ -445,7 +526,10 @@ impl App {
                     self.update(ctx);
                 }
             }
-            Action::Stop => self.stop(),
+            Action::Stop => {
+                self.stop();
+                self.stop_export();
+            }
             Action::Go(page, line) => self.go(page, line),
             Action::GoTo(f, addr) => {
                 let page = Page::Function(f);
@@ -531,6 +615,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut actions = Vec::new();
         self.receive(&ctx);
+        self.receive_export(&ctx);
         self.keys(&ctx, &mut actions);
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing && self.edit.unsaved() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -668,6 +753,15 @@ impl App {
     fn progress(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         if self.stale && self.loading.is_none() && ui.button("Update the C").on_hover_text("The last changes are not in it yet").clicked() {
             actions.push(Action::Update);
+        }
+        if let Some(e) = &self.exporting {
+            ui.spinner();
+            ui.label(format!("Exporting, {} s", e.since.elapsed().as_secs()));
+            if self.loading.is_none() && ui.button("Stop").clicked() {
+                actions.push(Action::Stop);
+            }
+        } else if let Some(text) = self.exported.as_ref().filter(|_| self.loading.is_none()) {
+            ui.add(egui::Label::new(RichText::new(text.lines().next().unwrap_or_default()).weak()).truncate()).on_hover_text(text);
         }
         if let Some(l) = &self.loading {
             ui.spinner();
@@ -841,6 +935,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Calls, "Calls");
             ui.selectable_value(&mut self.tab, Tab::Features, format!("Features ({})", d.view.features.len()));
+            ui.selectable_value(&mut self.tab, Tab::Triggers, format!("Menus and exports ({})", d.view.triggers.len()));
             ui.selectable_value(&mut self.tab, Tab::Search, "Search results");
             let title = if d.warnings.is_empty() { "Program".to_string() } else { format!("Program ({} warnings)", d.warnings.len()) };
             ui.selectable_value(&mut self.tab, Tab::Messages, title);
@@ -849,6 +944,7 @@ impl App {
         match self.tab {
             Tab::Calls => calls(ui, d, self.page, actions),
             Tab::Features => features(ui, d, &mut self.feature, actions),
+            Tab::Triggers => triggers(ui, d, actions),
             Tab::Search => results(ui, d, &self.hits, actions),
             Tab::Messages => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -876,6 +972,10 @@ impl Drop for App {
             l.stop.store(true, Ordering::Relaxed);
             let _ = l.answer.recv_timeout(Duration::from_secs(2));
         }
+        if let Some(e) = self.exporting.take() {
+            e.stop.store(true, Ordering::Relaxed);
+            let _ = e.answer.recv_timeout(Duration::from_secs(2));
+        }
     }
 }
 
@@ -892,6 +992,8 @@ struct Wishes {
     comment: Option<u64>,
     /// The function whose group can be chosen.
     feature: Option<u64>,
+    /// The function that can be exported alone.
+    alone: Option<u64>,
 }
 
 fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &Project) -> Wishes {
@@ -921,7 +1023,8 @@ fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &
         (_, Page::Function(f)) => Some(d.view.functions[f].addr),
         _ => None,
     };
-    Wishes { feature, rename: target.map(|t| Question::Rename(t, name)), declare, comment }
+    let alone = feature.filter(|a| d.function(*a).is_some_and(|f| d.view.functions[f].own));
+    Wishes { feature, alone, rename: target.map(|t| Question::Rename(t, name)), declare, comment }
 }
 
 fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
@@ -931,6 +1034,7 @@ fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
         ("Change the declaration…".to_string(), "Y", wishes.declare.filter(|a| !matches!(a, Action::Refuse(_)))),
         ("Comment…".to_string(), ";", wishes.comment.map(|a| Action::Ask(Question::Comment(a)))),
         ("Feature…".to_string(), "", wishes.feature.map(|a| Action::Ask(Question::Feature(a)))),
+        ("Export with what it needs…".to_string(), "", wishes.alone.map(|a| Action::Alone(Part { option: "--function", value: format!("0x{a:x}") }))),
         ("Structures…".to_string(), "", Some(Action::Structures)),
     ];
     for (text, keys, action) in entries {
@@ -1073,6 +1177,9 @@ fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mu
                     if ui.button("Rename the group…").clicked() {
                         actions.push(Action::Ask(Question::Group(g.id.clone())));
                     }
+                    if ui.button("Export alone…").clicked() {
+                        actions.push(Action::Alone(Part { option: "--feature", value: g.id.clone() }));
+                    }
                 });
                 if answer.clicked() {
                     *chosen = if on { None } else { Some(g.id.clone()) };
@@ -1097,6 +1204,46 @@ fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mu
                 });
             }
         });
+    });
+}
+
+/// Menu items, buttons, shortcuts and exported functions, and their code.
+fn triggers(ui: &mut Ui, d: &Document, actions: &mut Vec<Action>) {
+    let all = &d.view.triggers;
+    if all.is_empty() {
+        ui.label("No menu, button or exported function was found in this program.");
+        return;
+    }
+    let height = ui.text_style_height(&TextStyle::Body) + 4.0;
+    egui::ScrollArea::vertical().id_salt("triggers").auto_shrink(false).show_rows(ui, height, all.len(), |ui, rows| {
+        for (i, t) in all.iter().enumerate().take(rows.end).skip(rows.start) {
+            ui.horizontal(|ui| {
+                // The name of a group is only shown once.
+                let first = i == rows.start || all[i - 1].group != t.group;
+                let group = RichText::new(if first { t.group.as_str() } else { "" }).weak();
+                ui.add_sized([180.0, height], egui::Label::new(group).truncate());
+                let known = t.places.iter().filter_map(|p| Some((d.function(p.0)?, p.1)));
+                let places: Vec<(usize, u64)> = known.collect();
+                let title = if t.title.is_empty() { t.id.as_str() } else { t.title.as_str() };
+                let answer = ui.add_enabled(!places.is_empty(), egui::Button::new(shortened(title)).frame(false));
+                answer.context_menu(|ui| {
+                    if ui.button("Export alone…").clicked() {
+                        actions.push(Action::Alone(Part { option: "--trigger", value: t.id.clone() }));
+                    }
+                });
+                if let Some((f, at)) = places.first().filter(|_| answer.clicked()) {
+                    actions.push(Action::GoTo(*f, *at));
+                }
+                for (f, at) in &places {
+                    if ui.link(RichText::new(&d.view.functions[*f].name).monospace()).on_hover_text(format!("0x{at:x}")).clicked() {
+                        actions.push(Action::GoTo(*f, *at));
+                    }
+                }
+                if places.is_empty() {
+                    ui.weak("no code was found for it");
+                }
+            });
+        }
     });
 }
 

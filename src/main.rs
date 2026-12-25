@@ -28,6 +28,10 @@ Usage:
   bgh calls FILE                    who calls what, with the address of each call
   bgh features FILE                 what the program does: files, network, cryptography
                                     and others, with the evidence
+  bgh triggers FILE                 menus, buttons, shortcuts and exported functions, and the
+                                    code that they run
+  bgh export FILE                   write one feature alone, with all that it needs:
+                                    --feature ID, --trigger ID or --function NAME
   bgh search FILE TEXT              look for a text in names, strings and C
   bgh packs list                    supported languages
   bgh signatures LIBRARY... --out FILE
@@ -40,6 +44,9 @@ Usage:
 
 Options:
   --function NAME     only this function, by name or by address (0x401000)
+  --feature ID        what `export` writes, as `bgh features` calls it
+  --trigger ID        the same for `bgh triggers`
+  --depth N           `export` follows N calls, and only declares what is further
   --symbols FILE      separate symbols of this program (.pdb or .debug); found by
                       themselves when they are next to it under the same name
   --signatures FILE   recognise one more library, from a file that `bgh signatures`
@@ -48,7 +55,7 @@ Options:
   --name NAME         name of the library, for `bgh signatures`
   --asm               write the machine code of each line under it, in comments
   --all               also show functions of libraries and those added by the compiler
-  --out DIR           where `decompile` writes; without it, C goes to the screen
+  --out DIR           where `decompile` and `export` write; without it, C goes to the screen
   --force             replace files that exist
   --json              answer in JSON
   --time-limit N      stop the analysis after N seconds (default 300)
@@ -136,7 +143,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         };
         match a.as_str() {
             "--json" | "--all" | "--asm" => flags.push(a),
-            "--function" | "--name" => {
+            "--function" | "--name" | "--feature" | "--trigger" | "--depth" => {
                 let name = value()?;
                 flags.extend([a, name]);
             }
@@ -192,18 +199,21 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "search"
         }
         ["search", ..] => return Err("`search` needs a file and a text. See `bgh --help`".into()),
-        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features"), file] => {
+        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "export"), file] => {
             options.file = Some(file.into());
             c
         }
-        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features"] => return Err("which file? See `bgh --help`".into()),
+        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "export"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
-    if options.out.is_some() && !matches!(command, "decompile" | "signatures" | "project-new") {
-        return Err("--out only applies to `decompile`, `signatures` and `project new`".into());
+    if options.out.is_some() && !matches!(command, "decompile" | "export" | "signatures" | "project-new") {
+        return Err("--out only applies to `decompile`, `export`, `signatures` and `project new`".into());
     }
-    if flags.iter().any(|f| f == "--asm") && command != "decompile" {
-        return Err("--asm only applies to `decompile`".into());
+    if flags.iter().any(|f| f == "--asm") && !matches!(command, "decompile" | "export") {
+        return Err("--asm only applies to `decompile` and `export`".into());
+    }
+    if flags.iter().any(|f| ["--feature", "--trigger", "--depth"].contains(&f.as_str())) && command != "export" {
+        return Err("--feature, --trigger and --depth only apply to `export`".into());
     }
     options.request.push(command.to_string());
     options.request.extend(flags);
@@ -272,20 +282,33 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
     let shown = options.and_then(|options| {
         let first = options.file.clone();
         let start = first.clone().map(|program| (program, options.project.clone()));
-        let open = move |asked: &window::Asked, stop| {
+        let request = move |asked: &window::Asked, request: Vec<String>, stop| {
             let mut options = options.clone();
             // The symbols only belong to the first program.
             options.symbols = options.symbols.filter(|_| first.as_ref() == Some(&asked.program));
             options.project = None;
             options.project_text = asked.project.as_ref().map(|p| p.write());
-            options.request = vec!["view".to_string()];
+            options.request = request;
             options.file = Some(asked.program.clone());
             options.limits.stop = stop;
-            let answer = ask(&mut options)?;
-            let warnings = answer.warning.unwrap_or_default().lines().map(printable).collect();
-            Ok((view::View::decode(&answer.data)?, warnings))
+            ask(&mut options)
         };
-        window::run(start, open)
+        let asker = window::Asker {
+            open: Box::new({
+                let request = request.clone();
+                move |asked, stop| {
+                    let answer = request(asked, vec!["view".to_string()], stop)?;
+                    let warnings = answer.warning.unwrap_or_default().lines().map(printable).collect();
+                    Ok((view::View::decode(&answer.data)?, warnings))
+                }
+            }),
+            export: Box::new(move |asked, part, folder, stop| {
+                let answer = request(asked, vec!["export".to_string(), part.option.to_string(), part.value.clone()], stop)?;
+                save(folder, &answer.files, true)?;
+                Ok(printable(answer.text.trim()))
+            }),
+        };
+        window::run(start, asker)
     });
     match shown {
         Ok(()) => ExitCode::SUCCESS,

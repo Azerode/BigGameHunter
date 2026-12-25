@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with the map of features.
+Last update: 25 December 2026, with the export of one feature alone.
 
 ## Reading programs
 
@@ -15,9 +15,9 @@ Last update: 25 December 2026, with the map of features.
 - [ ] Parameters of functions called through a pointer: `func1(a, b)` works, but the pointer is declared without them
 - [ ] Symbols split into `.dwo` or `dwz` files, and symbols downloaded from servers
 - [ ] Named constants, such as `GENERIC_READ` instead of `0x80000000`
-- [ ] Types of the parameters of most Windows functions. Only about 50 are declared; the others show their name and arguments
+- [ ] Types of the parameters of most Windows functions. About 130 are declared; the others show their name, and sometimes lose arguments
 - [ ] Detection of the compiler, and of packed or obfuscated files
-- [ ] Windows resources: icons, dialogs, version data
+- [ ] Windows resources: icons, texts and version data. Menus, dialogs and shortcuts are read
 
 ## Languages
 
@@ -45,11 +45,13 @@ Last update: 25 December 2026, with the map of features.
 
 ## Finding features
 
-- [ ] Map of features: resources of Windows programs are not used, and a library built into the program without being recognised looks like its own code
+- [ ] Map of features: a library built into the program without being recognised looks like its own code
 - [ ] Map of features: on ARM64, cryptography that is only known by numbers in the code is not found. Tables in the data are
 - [ ] Map of features: functions called through a pointer kept in a table are not linked to those that call them
-- [ ] Tracing a feature from a menu, a button or an exported function
-- [ ] Export of one feature alone
+- [ ] Triggers: menus and windows that a program builds without resources, those of Qt, network messages, and options of command line programs
+- [ ] Triggers: a command that a program passes on with `SendMessage`, or finds in a table of its own. Tables of the Microsoft Foundation Classes and signals of GTK are read, but were only tried on small programs made for the test
+- [ ] Export of one feature: one that can report an error often needs a large part of the program. `--depth` limits it, but nothing chooses the limit
+- [ ] Export of one feature: the C does not always compile when the program uses system functions or structures that are not declared yet
 - [ ] List of behaviours that matter for malware
 - [ ] Bundle for conversion by an AI
 

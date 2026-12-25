@@ -47,3 +47,30 @@ Each part is one pull request, with its own plan below, written before the work 
 - Bash: 3 functions out of 2,320 are about the network, and they are the right ones: `/dev/tcp`, the check for a remote shell, and the name of the machine. Terminal and files come first, with 62 and 101.
 - GnuPG: 21 functions about its SQLite database, out of about 1,000. The `zlib` library for Windows: 10 about compression, found by the tables and messages of the standard, without any name.
 - The first version put 48 more functions of Bash in the network, because a long function that asks for the name of the machine also calls everything else. Only functions that are mostly about a feature now bring in those that they call.
+
+## Part 2 in detail: one feature alone
+
+### Steps
+
+1. **Resources.** The menus, the dialogs and the keyboard shortcuts of Windows programs, for each architecture, with the number of the command that each item sends.
+2. **Procedures.** The functions that receive the messages of the windows. The program gives the one of a dialog to the system when it opens it. The others are the functions that nothing calls directly and that react to a command.
+3. **From the command to the code.** Instead of looking for a test on the number of the command, the application computes what the procedure does when it receives this command, and compares with a command that does not exist. The difference is the code of the menu item. This works with `if`, `switch`, tables of jumps, and with a procedure that passes the command to another function.
+4. **Tables of commands.** Many programs made with the Microsoft Foundation Classes keep a table of commands and functions in their data. It is read directly.
+5. **Other triggers.** The exported functions of a library, and the signals of GTK programs.
+6. **Export alone.** `bgh export app.exe --out DIR` with `--feature`, `--trigger` or `--function`. It writes the chosen functions in `feature.c`, and in `needed.c` everything that they need, step by step: functions, data, and functions that this data points to. The header only has the types, libraries and declarations in use. The procedure of a window is written with only the part that answers the chosen command; otherwise it would bring in the whole program.
+7. **Window.** A tab lists the triggers. A choice shows the code. A right click on a trigger, a feature or a function exports it alone.
+8. **Tests.** A Windows program with menus, a dialog and shortcuts, compiled for x64 and x86, optimised or not. What is exported compiles, contains the right functions and none of the others.
+
+### Limits accepted in this part
+
+- Menus and windows that the program builds itself, without resources, are not found. Neither are those of Qt.
+- A network message is not a trigger yet.
+
+### Results of part 2
+
+- The program made for the test has 14 menu items and buttons with code, and one without: 10 menu items of a window, one of a table of commands, and 3 buttons. In 16 builds of it, x64 and x86, from `-O0` to `-O2` and `-Os`, with and without names, all of them lead to the right place. In two stripped x86 builds, a function of a few instructions is shown as part of its caller, as the compiler wrote it.
+- Notepad of Wine, optimised, x64 and x86: its 29 menu items and buttons all lead to their code: the function called has a name that says the same as the menu. "Time/Date" exports 2 functions out of 45. In its registry editor, 54 out of 60 are found; the 6 others are check boxes that the program only reads later.
+- A function exported from a library, compiled again without the library, gives the same results as the original.
+- Looking at Notepad showed a wrong reading of some tables of jumps: `switch` appeared on the content of the table instead of the index. It is corrected for all programs.
+- What a feature needs can be large. One command of Bash needs 1,207 functions, because reporting an error can end up almost anywhere in the program. `--depth N` stops after N calls, and only declares the rest.
+- Nearly 80 functions of Windows interfaces are now declared, so their arguments appear in the C.

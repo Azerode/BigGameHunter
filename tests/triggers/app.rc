@@ -1,0 +1,57 @@
+#include <windows.h>
+
+101 MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&Open...\tCtrl+O", 40001
+        MENUITEM "&Save", 40002
+        MENUITEM "&Print", 40003
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit", 40004
+    END
+    POPUP "&View"
+    BEGIN
+        POPUP "&Zoom"
+        BEGIN
+            MENUITEM "&In", 45001
+            MENUITEM "&Out", 45002
+        END
+        MENUITEM "Next &colour", 45077
+        MENUITEM "Nothing", 45500
+    END
+    POPUP "&Help"
+    BEGIN
+        MENUITEM "&Settings", 40005
+        MENUITEM "&About", 40006
+        MENUITEM "&Help", 40007
+        MENUITEM "&Tables", 46000
+    END
+END
+
+102 DIALOGEX 0, 0, 180, 80
+STYLE DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Settings"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    GROUPBOX "Choices", 199, 4, 4, 170, 40
+    EDITTEXT 200, 8, 16, 100, 12
+    DEFPUSHBUTTON "OK", IDOK, 8, 60, 40, 14
+    PUSHBUTTON "&Reset", 201, 60, 60, 40, 14
+END
+
+ABOUT DIALOG 0, 0, 100, 50
+STYLE WS_POPUP | WS_CAPTION
+CAPTION "About"
+FONT 8, "Helv"
+BEGIN
+    LTEXT "A program for tests", -1, 4, 4, 90, 10
+    PUSHBUTTON "OK", IDOK, 30, 30, 40, 14
+END
+
+103 ACCELERATORS
+BEGIN
+    "O", 40001, VIRTKEY, CONTROL
+    VK_F5, 45077, VIRTKEY
+    VK_F1, 40007, VIRTKEY
+END

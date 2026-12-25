@@ -523,6 +523,18 @@ impl Func {
         self.vars.len() - 1
     }
 
+    /// Gives a variable its value, everywhere.
+    pub fn set(&mut self, v: VarId, value: u64) {
+        let size = self.vars[v].size;
+        self.for_each_expr_mut(&mut |e| {
+            e.visit_mut(&mut |e| {
+                if *e == Expr::Var(v) {
+                    *e = Expr::int(value, size);
+                }
+            })
+        });
+    }
+
     pub fn predecessors(&self) -> Vec<Vec<BlockId>> {
         let mut out = vec![Vec::new(); self.blocks.len()];
         for (i, b) in self.blocks.iter().enumerate() {

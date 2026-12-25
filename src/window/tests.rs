@@ -2,7 +2,7 @@
 
 use super::*;
 use bgh::features::{Feature, Member};
-use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn};
+use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, ShownTrigger};
 use egui::epaint::Shape;
 use egui::{pos2, vec2, Event, Pos2, RawInput, Rect};
 
@@ -23,6 +23,10 @@ fn example() -> View {
     let group = |id: &str, members| Feature { id: id.into(), title: id.to_uppercase(), members };
     View {
         features: vec![group("text", vec![member(0x10, "calls puts at 0x1a")]), group("count", vec![member(0x20, "uses counter")])],
+        triggers: vec![
+            ShownTrigger { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Count".into(), places: vec![(0x20, 0x26)] },
+            ShownTrigger { id: "menu-1-3".into(), group: "menu 1".into(), title: "File > Lost".into(), places: Vec::new() },
+        ],
         program: (1, 2),
         summary: "Format  a test".into(),
         functions,
@@ -33,6 +37,15 @@ fn example() -> View {
         variables: vec![ShownData { addr: 0x90, text: "counter".into(), users: vec![0x20] }],
         calls: vec![call(0x10, 0x15, "helper", 0x20), call(0x10, 0x1a, "puts", 0x30)],
     }
+}
+
+/// Writes what it was asked for instead of a program.
+fn asker(open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Asker {
+    let export = |_: &Asked, part: &Part, folder: &Path, _: Arc<AtomicBool>| {
+        crate::save(folder, &[("feature.c".to_string(), format!("{} {}", part.option, part.value))], true)?;
+        Ok("1 functions written.".to_string())
+    };
+    Asker { open: Box::new(open), export: Box::new(export) }
 }
 
 struct Screen {
@@ -51,7 +64,7 @@ fn texts(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
 
 impl Screen {
     fn new(open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Screen {
-        let mut screen = Screen { ctx: egui::Context::default(), app: App::new(Arc::new(open)), texts: Vec::new() };
+        let mut screen = Screen { ctx: egui::Context::default(), app: App::new(Arc::new(asker(open))), texts: Vec::new() };
         screen.frame(Vec::new());
         screen
     }
@@ -621,4 +634,45 @@ fn features_limit_the_list_and_can_be_corrected() {
     s.click("Rename the group…", "Rename");
     s.answer("");
     assert_eq!(s.project(), "feature 0x20 Licence check");
+}
+
+#[test]
+fn menus_lead_to_code_that_is_exported_alone() {
+    let folder = Folder::new("alone");
+    let program = folder.0.join("program.exe");
+    std::fs::write(&program, "").unwrap();
+    let mut s = editable(&program);
+    let written = |name: &str| std::fs::read_to_string(folder.0.join(name).join("feature.c")).unwrap();
+    s.click("Menus and exports (2)", "Menus");
+    assert!(s.sees("menu 1") && s.sees("no code was found for it"));
+    s.click("File > Count", "Count");
+    assert!(s.sees("counter = a;") && s.app.insns == [0x26].into());
+
+    let export = |s: &mut Screen, entry: &str| {
+        s.click(entry, entry);
+        s.click("Save", "Save");
+        for _ in 0..500 {
+            s.frame(Vec::new());
+            if s.app.exporting.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.frame(Vec::new());
+        assert!(s.sees("1 functions written.") && s.app.error.is_none(), "{:?} {:?}", s.app.error, s.texts);
+    };
+    s.right_click("File > Count", "Count");
+    export(&mut s, "Export alone…");
+    assert_eq!(written("program.exe-menu-1-2"), "--trigger menu-1-2");
+    s.right_click("void helper(int a)", "helper");
+    export(&mut s, "Export with what it needs…");
+    assert_eq!(written("program.exe-0x20"), "--function 0x20");
+    s.click("Features (2)", "Features");
+    s.right_click("COUNT (1)", "COUNT");
+    export(&mut s, "Export alone…");
+    assert_eq!(written("program.exe-count"), "--feature count");
+    // The whole program is still there.
+    s.choose("File", "Export the C…");
+    s.click("Save", "Save");
+    assert!(folder.0.join("program.exe-src/program.c").exists());
 }
