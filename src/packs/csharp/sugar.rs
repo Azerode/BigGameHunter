@@ -33,9 +33,12 @@ fn lends(code: &[Stmt], v: VarId) -> bool {
     let mut found = false;
     let mut look = |e: &Expr| {
         e.walk(&mut |e| {
-            if let Kind::Call(Call { args, .. }) | Kind::New(_, args) = &e.kind {
-                found |= args.iter().any(|a| matches!(&a.kind, Kind::Address(p) | Kind::Given(p) if is_var(p, v)));
-            }
+            let args = match &e.kind {
+                Kind::Call(c) => &c.args,
+                Kind::New(_, args) => args,
+                _ => return,
+            };
+            found |= args.iter().any(|a| matches!(&a.kind, Kind::Address(p) | Kind::Given(p) if is_var(p, v)));
         });
     };
     code.iter().for_each(|s| s.walk(&mut |s| s.exprs().into_iter().for_each(&mut look)));
