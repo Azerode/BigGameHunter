@@ -66,6 +66,8 @@ struct Options {
     signatures: Vec<PathBuf>,
     libraries: Vec<PathBuf>,
     project: Option<PathBuf>,
+    /// The same, when the window has it in memory.
+    project_text: Option<String>,
     /// Lines to add to the project.
     decisions: Vec<String>,
     out: Option<PathBuf>,
@@ -117,6 +119,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         signatures: Vec::new(),
         libraries: Vec::new(),
         project: None,
+        project_text: None,
         decisions: Vec::new(),
         out: None,
         force: false,
@@ -241,8 +244,12 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
         options.request.extend([how.to_string(), bytes.len().to_string()]);
         input.extend(bytes);
     }
-    if let Some(file) = &options.project {
-        let bytes = read(file)?;
+    let project = match (&options.project_text, &options.project) {
+        (Some(text), _) => Some(text.clone().into_bytes()),
+        (None, Some(file)) => Some(read(file)?),
+        (None, None) => None,
+    };
+    if let Some(bytes) = project {
         options.request.extend([commands::PROJECT.to_string(), bytes.len().to_string()]);
         input.extend(bytes);
     }
@@ -262,14 +269,15 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
 fn open_window(options: Result<Options, String>) -> ExitCode {
     let shown = options.and_then(|options| {
         let first = options.file.clone();
-        let start = first.clone().map(|program| window::Files { program, project: options.project.clone() });
-        let open = move |files: &window::Files, stop| {
+        let start = first.clone().map(|program| (program, options.project.clone()));
+        let open = move |asked: &window::Asked, stop| {
             let mut options = options.clone();
             // The symbols only belong to the first program.
-            options.symbols = options.symbols.filter(|_| first.as_ref() == Some(&files.program));
-            options.project = files.project.clone();
+            options.symbols = options.symbols.filter(|_| first.as_ref() == Some(&asked.program));
+            options.project = None;
+            options.project_text = asked.project.as_ref().map(|p| p.write());
             options.request = vec!["view".to_string()];
-            options.file = Some(files.program.clone());
+            options.file = Some(asked.program.clone());
             options.limits.stop = stop;
             let answer = ask(&mut options)?;
             let warnings = answer.warning.unwrap_or_default().lines().map(printable).collect();

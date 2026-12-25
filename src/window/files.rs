@@ -1,33 +1,59 @@
-//! The list of files to open a program from.
+//! The list of files, to open one or to choose where to write.
 
-use eframe::egui;
+use eframe::egui::{self, Key};
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Purpose {
+    Program,
+    Project,
+    SaveProject,
+    /// A new folder for the C.
+    Export,
+}
+
+impl Purpose {
+    fn title(self) -> &'static str {
+        match self {
+            Purpose::Program => "Open a program",
+            Purpose::Project => "Open a project (.bgh)",
+            Purpose::SaveProject => "Save the project",
+            Purpose::Export => "Export the C into a folder",
+        }
+    }
+
+    fn writes(self) -> bool {
+        matches!(self, Purpose::SaveProject | Purpose::Export)
+    }
+}
 
 pub struct Browser {
     pub open: bool,
-    /// Looks for a project, not for a program.
-    project: bool,
+    purpose: Purpose,
     folder: PathBuf,
     /// Name, whether it is a folder.
     entries: Vec<(String, bool)>,
     problem: Option<String>,
     typed: String,
+    /// Name of what is written.
+    name: String,
 }
 
 impl Browser {
     pub fn new() -> Browser {
-        Browser { open: false, project: false, folder: PathBuf::new(), entries: Vec::new(), problem: None, typed: String::new() }
+        let empty = String::new();
+        Browser { open: false, purpose: Purpose::Program, folder: PathBuf::new(), entries: Vec::new(), problem: None, typed: empty.clone(), name: empty }
     }
 
     /// Shows the list, first next to a file that is already known.
-    pub fn show_near(&mut self, file: Option<&Path>, project: bool) {
+    pub fn show_near(&mut self, file: Option<&Path>, purpose: Purpose, name: String) {
         self.open = true;
-        self.project = project;
-        if self.folder.as_os_str().is_empty() || file.is_some() {
-            let near = file.and_then(|f| std::path::absolute(f).ok()?.parent().map(Path::to_path_buf));
-            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-            self.enter(near.or(home).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into()));
-        }
+        self.purpose = purpose;
+        self.name = name;
+        let near = file.and_then(|f| std::path::absolute(f).ok()?.parent().map(Path::to_path_buf));
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+        let known = Some(self.folder.clone()).filter(|f| !f.as_os_str().is_empty());
+        self.enter(near.or(known).or(home).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| "/".into()));
     }
 
     pub fn enter(&mut self, folder: PathBuf) {
@@ -48,26 +74,52 @@ impl Browser {
         self.folder = folder;
     }
 
-    /// Returns the file that was chosen, and whether it is a project.
-    pub fn ui(&mut self, ctx: &egui::Context) -> Option<(PathBuf, bool)> {
+    fn shows(&self, name: &str, dir: bool) -> bool {
+        dir || match self.purpose {
+            Purpose::Program => true,
+            Purpose::Project | Purpose::SaveProject => super::is_project(Path::new(name)),
+            Purpose::Export => false,
+        }
+    }
+
+    /// Where the typed name leads, and whether something would be replaced.
+    fn written(&self) -> Option<(PathBuf, bool)> {
+        let name = self.name.trim();
+        // The folder is chosen above. A name with one inside would surprise.
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
+            return None;
+        }
+        let mut path = self.folder.join(name);
+        if self.purpose == Purpose::Export {
+            let there = crate::commands::FILES.iter().any(|f| path.join(f).exists());
+            return Some((path, there));
+        }
+        if !super::is_project(&path) {
+            path = self.folder.join(format!("{name}.bgh"));
+        }
+        let there = path.exists();
+        Some((path, there))
+    }
+
+    /// Returns the path that was chosen, and what for.
+    pub fn ui(&mut self, ctx: &egui::Context) -> Option<(PathBuf, Purpose)> {
         if !self.open {
             return None;
         }
         let (mut open, mut chosen, mut next) = (true, None, None);
-        let title = if self.project { "Open a project (.bgh)" } else { "Open a program" };
-        let kept = |e: &&(String, bool)| e.1 || !self.project || super::is_project(Path::new(&e.0));
-        let entries: Vec<(String, bool)> = self.entries.iter().filter(kept).cloned().collect();
-        egui::Window::new(title).id(egui::Id::unique("files")).open(&mut open).collapsible(false).default_size([560.0, 420.0]).show(ctx, |ui| {
+        let entries: Vec<(String, bool)> = self.entries.iter().filter(|(name, dir)| self.shows(name, *dir)).cloned().collect();
+        let window = egui::Window::new(self.purpose.title()).id(egui::Id::unique("files"));
+        window.open(&mut open).collapsible(false).default_size([560.0, 420.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Up").clicked() {
                     next = self.folder.parent().map(Path::to_path_buf);
                 }
                 let line = ui.add(egui::TextEdit::singleline(&mut self.typed).desired_width(f32::INFINITY));
-                if line.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if line.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     let path = PathBuf::from(self.typed.trim().trim_matches('"'));
                     if path.is_dir() {
                         next = Some(path);
-                    } else if path.is_file() {
+                    } else if path.is_file() && !self.purpose.writes() {
                         chosen = Some(path);
                     } else {
                         self.problem = Some("there is no such file or folder".into());
@@ -83,6 +135,20 @@ impl Browser {
                     }
                 });
             }
+            if self.purpose.writes() {
+                ui.horizontal(|ui| {
+                    ui.label(if self.purpose == Purpose::Export { "New folder" } else { "Name" });
+                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(260.0));
+                    let target = self.written();
+                    let there = target.as_ref().is_some_and(|t| t.1);
+                    if ui.add_enabled(target.is_some(), egui::Button::new(if there { "Replace" } else { "Save" })).clicked() {
+                        chosen = target.map(|t| t.0);
+                    }
+                    if there {
+                        ui.colored_label(ui.visuals().warn_fg_color, "It already exists");
+                    }
+                });
+            }
             if let Some(p) = &self.problem {
                 ui.colored_label(ui.visuals().error_fg_color, p);
             }
@@ -92,8 +158,11 @@ impl Browser {
                 for (name, dir) in &entries[rows] {
                     let label = if *dir { format!("{name}/") } else { name.clone() };
                     if super::left(ui, height, egui::Button::selectable(false, label).truncate()).clicked() {
-                        let path = self.folder.join(name);
-                        if *dir { next = Some(path) } else { chosen = Some(path) }
+                        match (dir, self.purpose.writes()) {
+                            (true, _) => next = Some(self.folder.join(name)),
+                            (false, true) => self.name = name.clone(),
+                            (false, false) => chosen = Some(self.folder.join(name)),
+                        }
                     }
                 }
             });
@@ -102,6 +171,6 @@ impl Browser {
         if let Some(folder) = next {
             self.enter(folder);
         }
-        chosen.map(|file| (file, self.project))
+        chosen.map(|file| (file, self.purpose))
     }
 }

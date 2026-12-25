@@ -19,6 +19,7 @@ fn example() -> View {
     ];
     let call = |from, site, name: &str, to| ShownCall { from, site, name: name.into(), to: Some(to) };
     View {
+        program: (1, 2),
         summary: "Format  a test".into(),
         functions,
         source: source.into(),
@@ -45,7 +46,7 @@ fn texts(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
 }
 
 impl Screen {
-    fn new(open: impl Fn(&Files, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Screen {
+    fn new(open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Screen {
         let mut screen = Screen { ctx: egui::Context::default(), app: App::new(Arc::new(open)), texts: Vec::new() };
         screen.frame(Vec::new());
         screen
@@ -71,7 +72,7 @@ impl Screen {
     }
 
     fn open(&mut self, file: &str) {
-        self.app.open(&self.ctx.clone(), Files { program: file.into(), project: None });
+        self.app.open(&self.ctx.clone(), file.into(), None);
     }
 
     fn wait(&mut self) {
@@ -91,12 +92,23 @@ impl Screen {
         self.texts.iter().any(|t| t.0.contains(text))
     }
 
-    /// Clicks on a part of the first text that contains another one.
     fn click(&mut self, text: &str, part: &str) {
-        let (whole, rect) = self.texts.iter().find(|t| t.0.contains(text)).unwrap_or_else(|| panic!("no {text:?} in {:?}", self.texts)).clone();
+        let pos = self.find(text, part);
+        self.press(pos, PointerButton::Primary);
+    }
+
+    /// Place of a part of the first text that contains another one.
+    fn find(&self, text: &str, part: &str) -> Pos2 {
+        let exact = self.texts.iter().find(|t| t.0 == text);
+        let (whole, rect) = exact.or_else(|| self.texts.iter().find(|t| t.0.contains(text))).unwrap_or_else(|| panic!("no {text:?} in {:?}", self.texts)).clone();
         let before = whole[..whole.find(text).unwrap() + text.find(part).unwrap()].chars().count();
         let at = (before as f32 + part.chars().count() as f32 / 2.0) / whole.chars().count() as f32;
-        self.press(pos2(rect.left() + rect.width() * at, rect.center().y), PointerButton::Primary);
+        pos2(rect.left() + rect.width() * at, rect.center().y)
+    }
+
+    fn right_click(&mut self, text: &str, part: &str) {
+        let pos = self.find(text, part);
+        self.press(pos, PointerButton::Secondary);
     }
 
     fn press(&mut self, pos: Pos2, button: PointerButton) {
@@ -194,7 +206,7 @@ fn a_function_without_c_says_so() {
 
 #[test]
 fn errors_leave_the_window_usable() {
-    let mut s = Screen::new(|files, _| if files.program.ends_with("bad") { Err("not a program".into()) } else { Ok((example(), vec!["odd".into()])) });
+    let mut s = Screen::new(|asked, _| if asked.program.ends_with("bad") { Err("not a program".into()) } else { Ok((example(), vec!["odd".into()])) });
     assert!(s.sees("Choose a program"));
     s.open("/x/bad");
     s.wait();
@@ -229,7 +241,7 @@ fn files_can_be_chosen() {
     let folder = std::env::temp_dir().join(format!("bgh-window-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("inside")).unwrap();
     std::fs::write(folder.join("inside/some.exe"), "x").unwrap();
-    let mut s = Screen::new(|files, _| if files.program.ends_with("some.exe") { Ok((example(), Vec::new())) } else { Err("another file".into()) });
+    let mut s = Screen::new(|asked, _| if asked.program.ends_with("some.exe") { Ok((example(), Vec::new())) } else { Err("another file".into()) });
     s.key(Key::O, Modifiers::COMMAND);
     s.app.browser.enter(folder.clone());
     (0..3).for_each(|_| s.frame(Vec::new()));
@@ -245,7 +257,7 @@ fn an_empty_or_odd_program_is_shown() {
     let long = "x".repeat(50_000);
     let source = format!("int f(void)\n{{\n    {long};\n}}\n");
     let odd = move || View { functions: vec![function(1, "f", true, (0, 4), &[(1, &long, None)])], source: source.clone(), links: vec![(2, vec![1, 5])], ..View::default() };
-    let mut s = Screen::new(move |files, _| Ok((if files.program.ends_with("odd") { odd() } else { View::default() }, Vec::new())));
+    let mut s = Screen::new(move |asked, _| Ok((if asked.program.ends_with("odd") { odd() } else { View::default() }, Vec::new())));
     for name in ["/x/empty", "/x/odd"] {
         s.open(name);
         s.wait();
@@ -254,42 +266,330 @@ fn an_empty_or_odd_program_is_shown() {
     assert!(s.sees("xxx"));
 }
 
+/// Does with a project what the analysis does, for the program of the example.
+fn applied(project: &Project) -> (View, Vec<String>) {
+    let mut view = example();
+    let mut warnings = Vec::new();
+    let mut document = Document::new(view, Vec::new());
+    for (at, text) in project.functions.iter().chain(&project.variables) {
+        let old = match at {
+            0x10 => "main",
+            0x20 => "helper",
+            _ => "counter",
+        };
+        let name = text.split('(').next().unwrap().split([' ', '*']).next_back().unwrap();
+        document = document.renamed(&edit::Rename { function: None, old: old.into(), new: name.into() });
+    }
+    for (at, names) in &project.locals {
+        for (old, new) in names {
+            if old == "a" {
+                document = document.renamed(&edit::Rename { function: Some(*at), old: old.clone(), new: new.clone() });
+            } else {
+                warnings.push(format!("the project says something that cannot be used: no variable `{old}`"));
+            }
+        }
+    }
+    view = document.view;
+    (view, warnings)
+}
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let folder = std::env::temp_dir().join(format!("bgh-window-{name}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&folder));
+        std::fs::create_dir_all(&folder).unwrap();
+        Folder(folder)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.0));
+    }
+}
+
+fn editable(program: &Path) -> Screen {
+    let mut s = Screen::new(|asked, _| Ok(asked.project.as_ref().map_or_else(|| applied(&Project::default()), applied)));
+    s.app.open(&s.ctx.clone(), program.into(), None);
+    s.wait();
+    s
+}
+
+impl Screen {
+    /// Types something in the place of what a field contains.
+    fn answer(&mut self, text: &str) {
+        self.frame(Vec::new());
+        if text.is_empty() {
+            self.key(Key::Delete, Modifiers::NONE);
+        } else {
+            self.frame(vec![Event::Text(text.into())]);
+        }
+        self.key(Key::Enter, Modifiers::NONE);
+        self.wait();
+    }
+
+    fn typed(&mut self, text: &str) {
+        self.frame(vec![Event::Text(text.into())]);
+        (0..2).for_each(|_| self.frame(Vec::new()));
+    }
+
+    fn project(&self) -> String {
+        let text = self.app.edit.project.write();
+        text.lines().skip(2).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ")
+    }
+
+    /// Clicks on an entry of a menu of the bar.
+    fn choose(&mut self, menu: &str, entry: &str) {
+        self.click(menu, menu);
+        self.click(entry, entry);
+    }
+}
+
+#[test]
+fn names_can_be_changed_and_changed_back() {
+    let mut s = editable(Path::new("/x/program.exe"));
+    s.click("helper(7);", "helper");
+    // A parameter, with the menu of the mouse.
+    s.right_click("counter = a;", "a");
+    s.click("Rename a…", "Rename");
+    s.answer("amount");
+    assert!(s.sees("void helper(int amount)") && s.sees("counter = amount;"), "{:?}", s.texts);
+    assert_eq!(s.project(), "local 0x20 a amount");
+    // Again, from the name that is shown now, then with the keyboard.
+    s.click("counter = amount;", "amount");
+    s.typed("n");
+    s.answer("size");
+    assert_eq!(s.project(), "local 0x20 a size");
+    s.click("counter = size;", "counter");
+    s.typed("n");
+    s.answer("total");
+    assert!(s.sees("total = size;"));
+    assert_eq!(s.project(), "local 0x20 a size; variable 0x90 total");
+    s.right_click("void helper(int size)", "helper");
+    s.click("Rename helper…", "Rename");
+    s.answer("add");
+    s.key(Key::ArrowLeft, Modifiers::ALT);
+    assert!(s.sees("add(7);") && s.sees("call 0x20  ; add"));
+
+    for _ in 0..4 {
+        s.key(Key::Z, Modifiers::COMMAND);
+        s.wait();
+    }
+    assert!(s.project().is_empty() && s.sees("helper(7);") && !s.app.edit.unsaved());
+    s.key(Key::Y, Modifiers::COMMAND);
+    s.wait();
+    assert_eq!(s.project(), "local 0x20 a amount");
+    // An empty name gives the first one back.
+    s.click("helper(7);", "helper");
+    s.click("counter = amount;", "amount");
+    s.typed("n");
+    s.answer("");
+    assert!(s.project().is_empty() && s.sees("counter = a;"), "{} {:?}", s.project(), s.texts);
+}
+
+#[test]
+fn wrong_names_are_explained() {
+    let mut s = editable(Path::new("/x/program.exe"));
+    s.typed("n");
+    s.answer("two words");
+    assert!(s.sees("a name has only letters") && s.app.edit.dialog.is_some());
+    s.answer("counter");
+    assert!(s.sees("already the name of something else"));
+    s.key(Key::Escape, Modifiers::NONE);
+    assert!(s.app.edit.dialog.is_none() && s.project().is_empty());
+    // The analysis refuses this one, because it knows no such variable.
+    s.app.apply(&s.ctx.clone(), Action::Ask(Question::Rename(Target::Local(0x10, "zz".into()), "zz".into())));
+    s.answer("other");
+    assert!(s.sees("no variable `zz`"));
+    s.click("Undo the change", "Undo");
+    s.wait();
+    assert!(s.project().is_empty() && !s.sees("no variable"));
+}
+
+#[test]
+fn declarations_comments_and_structures_are_decisions() {
+    let mut s = editable(Path::new("/x/program.exe"));
+    s.click("helper(7);", "helper");
+    s.click("counter = a;", "a");
+    s.typed("n");
+    s.answer("size");
+    // The declaration starts from what is shown, and has the name now.
+    s.typed("y");
+    assert_eq!(s.app.edit.dialog.as_ref().map(|d| d.text()), Some("void helper(int size)"));
+    s.answer("int helper(struct item *size);");
+    assert_eq!(s.project(), "function 0x20 int helper(struct item *size)");
+    s.click("mov [0x90], edi", "mov");
+    s.typed(";");
+    s.answer("  keeps   it ");
+    assert!(s.project().contains("comment 0x20 keeps it"));
+    s.typed(";");
+    s.answer("");
+    assert!(!s.project().contains("comment"));
+
+    s.choose("Edit", "Structures…");
+    s.click("New", "New");
+    s.app.edit.structures.as_mut().unwrap().set("struct item {\n  int a;\n  char *b;\n}");
+    s.click("Apply", "Apply");
+    s.wait();
+    assert!(s.project().starts_with("struct item { int a; char *b; };"), "{}", s.project());
+    s.app.edit.structures.as_mut().unwrap().set("struct thing { int a; };");
+    s.click("Apply", "Apply");
+    s.wait();
+    assert!(s.project().starts_with("struct thing { int a; };; function"), "{}", s.project());
+    s.click("Remove", "Remove");
+    s.wait();
+    assert!(!s.project().contains("thing"));
+}
+
+#[test]
+fn a_project_is_saved_and_never_lost_silently() {
+    let folder = Folder::new("save");
+    let program = folder.0.join("program.exe");
+    std::fs::write(&program, "x").unwrap();
+    let mut s = editable(&program);
+    s.typed("n");
+    s.answer("start");
+    assert!(s.sees("New project*"));
+    // Something else would lose the change: it is saved first.
+    s.app.apply(&s.ctx.clone(), Action::Chosen(program.clone(), Purpose::Program));
+    (0..3).for_each(|_| s.frame(Vec::new()));
+    s.click("Cancel", "Cancel");
+    assert!(s.app.leaving.is_none() && s.app.edit.unsaved());
+    s.app.apply(&s.ctx.clone(), Action::Chosen(program.clone(), Purpose::Program));
+    (0..3).for_each(|_| s.frame(Vec::new()));
+    let save = s.texts.iter().filter(|t| t.0 == "Save").map(|t| t.1).next().unwrap();
+    s.press(save.center(), PointerButton::Primary);
+    assert!(s.sees("program.exe.bgh"));
+    let save = s.texts.iter().filter(|t| t.0 == "Save").map(|t| t.1).next().unwrap();
+    s.press(save.center(), PointerButton::Primary);
+    s.wait();
+    let file = folder.0.join("program.exe.bgh");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("function 0x10 start"));
+    assert!(s.sees("int main(void)") && s.app.edit.path.is_none(), "the program was opened again, without project");
+
+    s.app.apply(&s.ctx.clone(), Action::Chosen(file.clone(), Purpose::Project));
+    s.wait();
+    assert!(s.sees("int start(void)") && !s.app.edit.unsaved());
+    s.typed("n");
+    s.answer("begin");
+    s.key(Key::S, Modifiers::COMMAND);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("function 0x10 begin") && !s.app.edit.unsaved());
+
+    s.choose("File", "Export the C…");
+    s.click("Save", "Save");
+    let source = std::fs::read_to_string(folder.0.join("program.exe-src/program.c")).unwrap();
+    assert!(source.contains("int begin(void)"));
+    s.choose("File", "Export the C…");
+    assert!(s.sees("Replace") && s.sees("It already exists"));
+}
+
+#[test]
+fn a_change_during_a_long_reading_is_kept() {
+    let slow = Arc::new(AtomicBool::new(false));
+    let flag = slow.clone();
+    let mut s = Screen::new(move |asked, stop| {
+        while flag.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(asked.project.as_ref().map_or_else(|| applied(&Project::default()), applied))
+    });
+    s.open("/x/program.exe");
+    s.wait();
+    slow.store(true, Ordering::Relaxed);
+    s.app.apply(&s.ctx.clone(), Action::Ask(Question::Rename(Target::Function(0x10), "main".into())));
+    s.frame(Vec::new());
+    s.typed("start");
+    s.key(Key::Enter, Modifiers::NONE);
+    // The name is there before the analysis ends, and a second change too.
+    assert!(s.sees("int start(void)") && s.sees("Updating"));
+    s.typed("n");
+    s.typed("begin");
+    s.key(Key::Enter, Modifiers::NONE);
+    assert!(s.sees("int begin(void)"));
+    s.click("Stop", "Stop");
+    assert!(s.sees("Update the C"));
+    slow.store(false, Ordering::Relaxed);
+    s.click("Update the C", "Update");
+    s.wait();
+    assert!(s.sees("int begin(void)") && !s.sees("Update the C"));
+    assert_eq!(s.project(), "function 0x10 begin");
+}
+
 #[test]
 fn a_project_can_be_opened_and_closed() {
-    let folder = std::env::temp_dir().join(format!("bgh-window-project-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    for name in ["names.bgh", "other.txt", "wrong.bgh"] {
-        std::fs::write(folder.join(name), "x").unwrap();
+    let folder = Folder::new("project");
+    let project = |name: &str| format!("BigGameHunter project 1\nprogram 1 2\nfunction 0x20 {name}\n");
+    for (name, text) in [("names.bgh", project("renamed")), ("other.txt", "x".into()), ("wrong.bgh", project("wrong")), ("damaged.bgh", "x".into())] {
+        std::fs::write(folder.0.join(name), text).unwrap();
     }
-    let mut s = Screen::new(|files, _| {
-        let mut view = example();
-        match files.project.as_ref().map(|p| p.ends_with("names.bgh")) {
-            Some(true) => view.functions[1].name = "renamed".into(),
-            Some(false) => return Err("made for another program".into()),
-            None => {}
-        }
-        Ok((view, Vec::new()))
+    let mut s = Screen::new(|asked, _| match &asked.project {
+        Some(p) if p.functions[&0x20] == "wrong" => Err("made for another program".into()),
+        Some(p) => Ok(applied(p)),
+        None => Ok(applied(&Project::default())),
     });
-    s.app.apply(&s.ctx.clone(), Action::Open(folder.join("names.bgh"), true));
+    s.app.apply(&s.ctx.clone(), Action::Chosen(folder.0.join("names.bgh"), Purpose::Project));
     s.frame(Vec::new());
     assert!(s.sees("open the program first"));
 
     s.open("/x/program.exe");
     s.wait();
     s.click("helper(7);", "helper");
-    for (name, seen) in [("names.bgh", "renamed"), ("wrong.bgh", "made for another program")] {
-        s.click("File", "File");
-        s.click("Open a project…", "project");
-        s.app.browser.enter(folder.clone());
+    for (name, seen) in [("names.bgh", "renamed"), ("wrong.bgh", "made for another program"), ("damaged.bgh", "this is not a project")] {
+        s.choose("File", "Open a project…");
+        s.app.browser.enter(folder.0.clone());
         (0..3).for_each(|_| s.frame(Vec::new()));
         assert!(!s.sees("other.txt"));
         s.click(name, name);
         s.wait();
         assert!(s.sees(seen) && s.sees("Project: names.bgh") && s.sees("counter = a;"), "{:?}", s.texts);
+        s.app.browser.open = false;
     }
-    std::fs::remove_dir_all(&folder).unwrap();
-    s.click("File", "File");
-    s.click("Close the project", "Close");
+    s.choose("File", "Close the project");
     s.wait();
     assert!(!s.sees("renamed") && !s.sees("Project: ") && s.sees("counter = a;"));
+}
+
+/// The same with the real analysis, and what the command line then says.
+#[test]
+fn a_real_program_can_be_changed() {
+    use crate::links::tests::common;
+    let Some(cc) = common::compiler() else { return };
+    let folder = Folder::new("real");
+    let (source, program) = (folder.0.join("a.c"), folder.0.join("a.exe"));
+    let text = "#include <stdio.h>\nint count;\n__attribute__((noinline)) int twice(int x) { count++; return x * 2 + count; }\nint main(int c, char **v) { printf(\"%d\\n\", twice(c)); return 0; }\n";
+    std::fs::write(&source, text).unwrap();
+    common::compile(cc, &["-O1", "-g0"], &source, &program).unwrap();
+    let mut s = Screen::new(|asked, _| {
+        let image = bgh::image::Image::load(&std::fs::read(&asked.program).unwrap()).unwrap();
+        let project = asked.project.clone().unwrap_or_else(|| Project::new(&std::fs::read(&asked.program).unwrap()));
+        let program = bgh::model::Program::with_project(image, Vec::new(), project);
+        let (view, refused) = crate::links::view(&program, String::new());
+        Ok((View::decode(&view.encode())?, program.refused.iter().cloned().chain(refused).collect()))
+    });
+    s.app.open(&s.ctx.clone(), program.clone(), None);
+    s.wait();
+    let d = s.app.document.as_ref().unwrap();
+    let f = d.named("twice").unwrap();
+    let at = d.view.functions[f].addr;
+    s.app.apply(&s.ctx.clone(), Action::Go(Page::Function(f), None));
+    s.app.apply(&s.ctx.clone(), Action::Ask(Question::Declare(Target::Function(at))));
+    s.answer("int add_twice(int amount)");
+    assert!(s.sees("int add_twice(int amount)") && s.app.error.is_none(), "{:?} {:?}", s.app.error, s.texts);
+    let line = (0..20).find(|l| s.app.document.as_ref().unwrap().line(s.app.page, *l).contains("return")).unwrap();
+    s.app.apply(&s.ctx.clone(), Action::Line(line));
+    s.typed(";");
+    // `return` can come from several instructions: the first one is taken.
+    s.answer("the result");
+    assert!(s.sees("// the result"), "{:?}", s.texts);
+    s.typed("n");
+    s.answer("grow");
+    assert!(s.sees("int grow(int amount)"));
+    let file = folder.0.join("a.bgh");
+    s.app.apply(&s.ctx.clone(), Action::Chosen(file.clone(), Purpose::SaveProject));
+    let project = Project::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(project.functions[&at], "int grow(int amount)");
+    assert_eq!(project.comments.len(), 1);
+    assert!(!s.app.edit.unsaved());
 }

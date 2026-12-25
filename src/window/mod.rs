@@ -3,14 +3,18 @@
 
 mod code;
 mod document;
+mod edit;
 mod files;
 #[cfg(test)]
 mod tests;
 
 use crate::view::View;
-use code::Kind;
+use bgh::project::Project;
+use code::{Kind, Word};
 use document::{Document, Hit, Page, MOST_HITS};
+use edit::{Editing, Question, Target};
 use eframe::egui::{self, Key, Modifiers, PointerButton, RichText, Sense, TextStyle, Ui};
+use files::Purpose;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,27 +24,27 @@ use std::time::{Duration, Instant};
 
 /// Reads a program in the restricted process: what to show and warnings.
 type Opened = Result<(View, Vec<String>), String>;
-type Open = dyn Fn(&Files, Arc<AtomicBool>) -> Opened + Send + Sync;
+type Open = dyn Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync;
 
 /// What a view is made from.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Files {
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
     pub program: PathBuf,
-    pub project: Option<PathBuf>,
+    pub project: Option<Project>,
 }
 
 /// Characters of a line that are drawn. A few lines are enormous tables.
 const WIDEST: usize = 2000;
 
 /// Opens the window and returns when it is closed.
-pub fn run(files: Option<Files>, open: impl Fn(&Files, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Result<(), String> {
+pub fn run(files: Option<(PathBuf, Option<PathBuf>)>, open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Result<(), String> {
     system::leave_console();
     let viewport = egui::ViewportBuilder::default().with_title("BigGameHunter").with_app_id("biggamehunter").with_inner_size([1280.0, 800.0]);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let create = move |cc: &eframe::CreationContext| {
         let mut app = App::new(Arc::new(open));
-        if let Some(files) = files {
-            app.open(&cc.egui_ctx, files);
+        if let Some((program, project)) = files {
+            app.open(&cc.egui_ctx, program, project);
         }
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
@@ -56,7 +60,11 @@ pub fn run(files: Option<Files>, open: impl Fn(&Files, Arc<AtomicBool>) -> Opene
 }
 
 struct Loading {
-    files: Files,
+    asked: Asked,
+    /// The file of the project.
+    path: Option<PathBuf>,
+    /// The same program again, after a change.
+    again: bool,
     since: Instant,
     stop: Arc<AtomicBool>,
     answer: Receiver<Opened>,
@@ -72,10 +80,19 @@ enum Tab {
 /// What a click or a key asks for. Applied once everything is drawn.
 enum Action {
     /// Shows the list of files, for a project or for a program.
-    Browse(bool),
-    /// A file, and whether it is a project.
-    Open(PathBuf, bool),
+    Browse(Purpose),
+    /// Something that the list of files gave.
+    Chosen(PathBuf, Purpose),
     CloseProject,
+    Close,
+    Save,
+    Update,
+    Ask(Question),
+    /// The declaration of a parameter is that of its function.
+    Refuse(&'static str),
+    Structures,
+    Undo,
+    Redo,
     Stop,
     Go(Page, Option<usize>),
     /// A function, at one of its instructions.
@@ -92,7 +109,18 @@ struct App {
     browser: files::Browser,
     loading: Option<Loading>,
     error: Option<String>,
-    files: Option<Files>,
+    program: Option<PathBuf>,
+    edit: Editing,
+    /// The last changes are not in the C yet.
+    stale: bool,
+    /// The problem in `error` comes from the last change.
+    can_undo: bool,
+    /// What waits for an answer about unsaved changes, or for their saving.
+    leaving: Option<Action>,
+    after_save: Option<Action>,
+    closing: bool,
+    /// Title of the window now.
+    titled: String,
     document: Option<Document>,
     filter: String,
     show_all: bool,
@@ -112,6 +140,9 @@ struct App {
     wanted: String,
     hits: Vec<Hit>,
     focus_search: bool,
+    /// The name that was clicked last, and the line where a menu was opened.
+    word: Option<Word>,
+    menu: Option<(usize, Option<Word>)>,
 }
 
 impl App {
@@ -121,7 +152,14 @@ impl App {
             browser: files::Browser::new(),
             loading: None,
             error: None,
-            files: None,
+            program: None,
+            edit: Editing::default(),
+            stale: false,
+            can_undo: false,
+            leaving: None,
+            after_save: None,
+            closing: false,
+            titled: String::new(),
             document: None,
             filter: String::new(),
             show_all: false,
@@ -139,22 +177,41 @@ impl App {
             wanted: String::new(),
             hits: Vec::new(),
             focus_search: false,
+            word: None,
+            menu: None,
         }
     }
 
-    fn open(&mut self, ctx: &egui::Context, files: Files) {
-        self.stop();
+    fn open(&mut self, ctx: &egui::Context, program: PathBuf, path: Option<PathBuf>) {
         self.error = None;
+        self.can_undo = false;
+        let project = match path.as_deref().map(read_project).transpose() {
+            Ok(project) => project,
+            Err(e) => return self.error = Some(e),
+        };
         self.browser.open = false;
+        self.start(ctx, Asked { program, project }, path, false);
+    }
+
+    /// Reads the same program again with the changes.
+    fn update(&mut self, ctx: &egui::Context) {
+        if let Some(program) = self.program.clone() {
+            self.stale = true;
+            self.start(ctx, Asked { program, project: Some(self.edit.project.clone()) }, None, true);
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context, asked: Asked, path: Option<PathBuf>, again: bool) {
+        self.stop();
         let (send, answer) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let (opener, ctx, path, flag) = (self.opener.clone(), ctx.clone(), files.clone(), stop.clone());
+        let (opener, ctx, copy, flag) = (self.opener.clone(), ctx.clone(), asked.clone(), stop.clone());
         std::thread::spawn(move || {
             // The window may have gone on to something else.
-            let _ = send.send(opener(&path, flag));
+            let _ = send.send(opener(&copy, flag));
             ctx.request_repaint();
         });
-        self.loading = Some(Loading { files, since: Instant::now(), stop, answer });
+        self.loading = Some(Loading { asked, path, again, since: Instant::now(), stop, answer });
     }
 
     fn stop(&mut self) {
@@ -170,18 +227,20 @@ impl App {
             Err(TryRecvError::Empty) => return ctx.request_repaint_after(Duration::from_millis(200)),
             Err(TryRecvError::Disconnected) => Err("the analysis stopped without an answer".to_string()),
         };
-        let files = self.loading.take().map(|l| l.files).unwrap_or_default();
+        let Some(loading) = self.loading.take() else { return };
         match answer {
-            Ok((view, warnings)) => self.show(ctx, files, Document::new(view, warnings)),
-            Err(e) => self.error = Some(format!("{}: {e}", files.project.unwrap_or(files.program).display())),
+            Ok((view, warnings)) if loading.again => self.refresh(Document::new(view, warnings)),
+            Ok((view, warnings)) => self.show(loading, Document::new(view, warnings)),
+            Err(e) => {
+                self.can_undo = loading.again;
+                self.error = Some(format!("{}: {e}", loading.path.unwrap_or(loading.asked.program).display()));
+            }
         }
     }
 
-    fn show(&mut self, ctx: &egui::Context, files: Files, document: Document) {
-        let name = files.program.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{name} - BigGameHunter")));
+    fn show(&mut self, loading: Loading, document: Document) {
         // A project leaves the same function in view, maybe under another name.
-        let same = self.files.as_ref().is_some_and(|f| f.program == files.program);
+        let same = self.program.as_ref() == Some(&loading.asked.program);
         let before = match (&self.document, self.page) {
             (Some(d), Page::Function(f)) if same => document.function(d.view.functions[f].addr).map(Page::Function),
             _ => None,
@@ -190,8 +249,11 @@ impl App {
         self.tab = if document.warnings.is_empty() { Tab::Calls } else { Tab::Messages };
         // Without a function of its own, a program would look empty.
         self.show_all = !document.view.functions.iter().any(|f| f.own);
+        let project = loading.asked.project.unwrap_or_else(|| Project { program: document.view.program, ..Project::default() });
+        self.edit = Editing::new(project, loading.path);
         self.document = Some(document);
-        self.files = Some(files);
+        self.program = Some(loading.asked.program);
+        self.stale = false;
         self.filter.clear();
         self.wanted.clear();
         self.hits.clear();
@@ -199,6 +261,91 @@ impl App {
         self.history.clear();
         self.at = 0;
         self.go(start, None);
+    }
+
+    /// Shows the same program after a change, at the same place.
+    fn refresh(&mut self, document: Document) {
+        let Some(old) = self.document.take() else { return };
+        self.stale = false;
+        let new: Vec<&String> = document.warnings.iter().filter(|w| !old.warnings.contains(w)).collect();
+        if let Some(w) = new.first() {
+            self.error = Some(w.trim_start_matches("the project says something that cannot be used: ").to_string());
+            self.can_undo = true;
+        }
+        let moved = |page: Page| match page {
+            Page::Function(f) => document.function(old.view.functions[f].addr).map_or(Page::Data, Page::Function),
+            Page::Data => Page::Data,
+        };
+        let last = |page: Page, line: Option<usize>| line.map(|l| l.min(document.length(page).saturating_sub(1)));
+        self.page = moved(self.page);
+        for (page, line) in &mut self.history {
+            *page = moved(*page);
+            *line = last(*page, *line);
+        }
+        // A new comment moves the lines, but not the instructions.
+        self.lines = match self.insns.first() {
+            Some(first) => document.lines_of(self.page, *first),
+            None => self.lines.iter().filter(|l| **l < document.length(self.page)).copied().collect(),
+        };
+        self.hits = if self.hits.is_empty() { Vec::new() } else { document.search(&self.wanted) };
+        self.listed_for = None;
+        self.document = Some(document);
+    }
+
+    fn change(&mut self, ctx: &egui::Context, (project, rename): edit::Change) {
+        if self.loading.as_ref().is_some_and(|l| !l.again) {
+            return self.error = Some("another program is being read: the change was not made".into());
+        }
+        self.edit.change(project, rename.as_ref());
+        self.preview(rename);
+        self.update(ctx);
+    }
+
+    /// Shows a new name before the analysis does.
+    fn preview(&mut self, rename: Option<edit::Rename>) {
+        self.error = None;
+        self.can_undo = false;
+        if let Some(r) = rename.filter(|r| r.old != r.new) {
+            self.document = self.document.take().map(|d| d.renamed(&r));
+            if let Some(w) = self.word.as_mut().filter(|w| w.text == r.old) {
+                w.text = r.new;
+            }
+            self.listed_for = None;
+        }
+    }
+
+    fn write(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let path = if is_project(&path) { path } else { path.with_extension("bgh") };
+        match crate::replace(&path, self.edit.project.write().as_bytes()) {
+            Ok(()) => {
+                self.edit.is_saved(path);
+                self.error = None;
+                if let Some(action) = self.after_save.take() {
+                    self.proceed(ctx, action);
+                }
+            }
+            Err(e) => {
+                self.after_save = None;
+                self.error = Some(e);
+            }
+        }
+    }
+
+    fn export(&mut self, folder: &Path) {
+        let Some(d) = &self.document else { return };
+        let files = [("program.c".to_string(), d.view.source.clone()), ("program.h".to_string(), d.view.header.clone())];
+        self.error = crate::save(folder, &files, true).err();
+    }
+
+    fn browse(&mut self, purpose: Purpose) {
+        let program = self.program.as_deref();
+        let name = program.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        let name = match purpose {
+            Purpose::Export => format!("{name}-src"),
+            _ => format!("{name}.bgh"),
+        };
+        let near = self.edit.path.as_deref().filter(|_| purpose != Purpose::Program).or(program);
+        self.browser.show_near(near, purpose, name);
     }
 
     /// Goes to a new place and remembers it.
@@ -212,6 +359,7 @@ impl App {
     }
 
     fn place(&mut self, page: Page, line: Option<usize>) {
+        self.word = None;
         self.page = page;
         self.lines.clear();
         self.insns.clear();
@@ -240,16 +388,56 @@ impl App {
     }
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        let leaves = matches!(action, Action::Chosen(_, Purpose::Program | Purpose::Project) | Action::CloseProject | Action::Close);
+        if leaves && self.edit.unsaved() {
+            self.leaving = Some(action);
+        } else {
+            self.proceed(ctx, action);
+        }
+    }
+
+    fn proceed(&mut self, ctx: &egui::Context, action: Action) {
         match action {
-            Action::Browse(project) => self.browser.show_near(self.files.as_ref().map(|f| f.project.as_ref().filter(|_| project).unwrap_or(&f.program).as_path()), project),
-            Action::Open(program, false) => self.open(ctx, Files { program, project: None }),
-            Action::Open(project, true) => match self.files.clone() {
-                Some(files) => self.open(ctx, Files { project: Some(project), ..files }),
+            Action::Browse(purpose) => {
+                self.after_save = None;
+                self.browse(purpose);
+            }
+            Action::Chosen(program, Purpose::Program) => self.open(ctx, program, None),
+            Action::Chosen(project, Purpose::Project) => match self.program.clone() {
+                Some(program) => self.open(ctx, program, Some(project)),
                 None => self.error = Some("open the program first, then its project".into()),
             },
+            Action::Chosen(path, Purpose::SaveProject) => self.write(ctx, path),
+            Action::Chosen(folder, Purpose::Export) => self.export(&folder),
             Action::CloseProject => {
-                if let Some(files) = self.files.clone() {
-                    self.open(ctx, Files { project: None, ..files });
+                if let Some(program) = self.program.clone() {
+                    self.open(ctx, program, None);
+                }
+            }
+            Action::Close => {
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Action::Save => match self.edit.path.clone() {
+                Some(path) => self.write(ctx, path),
+                None if self.document.is_some() => self.browse(Purpose::SaveProject),
+                None => {}
+            },
+            Action::Update => self.update(ctx),
+            Action::Ask(question) => {
+                if let Some(d) = &self.document {
+                    self.edit.ask(question, d);
+                }
+            }
+            Action::Refuse(why) => {
+                self.can_undo = false;
+                self.error = Some(why.into());
+            }
+            Action::Structures => self.edit.structures = Some(edit::Structures::default()),
+            Action::Undo | Action::Redo => {
+                if let Some(rename) = self.edit.travel(matches!(action, Action::Undo)) {
+                    self.preview(rename);
+                    self.update(ctx);
                 }
             }
             Action::Stop => self.stop(),
@@ -289,7 +477,10 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::O) {
-                actions.push(Action::Browse(false));
+                actions.push(Action::Browse(Purpose::Program));
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::S) {
+                actions.push(Action::Save);
             }
             if i.consume_key(Modifiers::COMMAND, Key::F) {
                 self.focus_search = true;
@@ -301,7 +492,32 @@ impl App {
                 actions.push(Action::Forward);
             }
             if let Some(file) = i.raw.dropped_files.first().map(|f| f.path().to_path_buf()) {
-                actions.push(Action::Open(file.clone(), is_project(&file)));
+                let purpose = if is_project(&file) { Purpose::Project } else { Purpose::Program };
+                actions.push(Action::Chosen(file, purpose));
+            }
+        });
+        // A field that is being filled in keeps its own keys.
+        if self.document.is_none() || self.edit.dialog.is_some() || self.leaving.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y) {
+                actions.push(Action::Redo);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::Z) {
+                actions.push(Action::Undo);
+            }
+            // The place of `;` changes with the keyboard, but not what it types.
+            let typed = |t: &str| i.events.iter().any(|e| matches!(e, egui::Event::Text(x) if x.eq_ignore_ascii_case(t)));
+            let asked = [typed("n"), typed("y"), typed(";")];
+            if let Some(d) = &self.document {
+                let line = self.lines.first().copied().unwrap_or(0);
+                let [rename, declare, comment] = asked;
+                let wanted = wishes(d, self.page, line, self.word.as_ref(), &self.edit.project);
+                actions.extend(wanted.rename.filter(|_| rename).map(Action::Ask));
+                actions.extend(wanted.declare.filter(|_| declare));
+                let insn = self.insns.first().filter(|_| self.insns.len() == 1).copied();
+                actions.extend(insn.or(wanted.comment).filter(|_| comment).map(|a| Action::Ask(Question::Comment(a))));
             }
         });
     }
@@ -311,6 +527,11 @@ impl App {
         let mut actions = Vec::new();
         self.receive(&ctx);
         self.keys(&ctx, &mut actions);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing && self.edit.unsaved() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            actions.push(Action::Close);
+        }
+        self.title(&ctx);
         egui::Panel::top("bar").show(ui, |ui| self.bar(ui, &mut actions));
         if self.document.is_some() {
             egui::Panel::bottom("details").resizable(true).default_size(180.0).min_size(60.0).show(ui, |ui| self.details(ui, &mut actions));
@@ -320,16 +541,62 @@ impl App {
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &mut actions));
         }
-        actions.extend(self.browser.ui(&ctx).map(|(file, project)| Action::Open(file, project)));
+        actions.extend(self.browser.ui(&ctx).map(|(file, purpose)| Action::Chosen(file, purpose)));
+        self.leave(&ctx);
+        let change = self.document.as_ref().and_then(|d| self.edit.ui(&ctx, d));
+        if let Some(change) = change {
+            self.change(&ctx, change);
+        }
         if !actions.is_empty() {
             actions.into_iter().for_each(|a| self.apply(&ctx, a));
             ctx.request_repaint();
         }
     }
 
+    /// The name of the program, with a star for unsaved changes.
+    fn title(&mut self, ctx: &egui::Context) {
+        let Some(program) = &self.program else { return };
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        let title = format!("{}{name} - BigGameHunter", if self.edit.unsaved() { "*" } else { "" });
+        if self.titled != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.titled = title;
+        }
+    }
+
+    /// Asks what to do with unsaved changes.
+    fn leave(&mut self, ctx: &egui::Context) {
+        if self.leaving.is_none() {
+            return;
+        }
+        let (mut save, mut lose, mut stay) = (false, false, ctx.input(|i| i.key_pressed(Key::Escape)));
+        egui::Modal::new(egui::Id::unique("leave")).show(ctx, |ui| {
+            ui.heading("Save the changes to the project?");
+            ui.label("Names, declarations and comments would be lost otherwise.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                save = ui.button("Save").clicked();
+                lose = ui.button("Do not save").clicked();
+                stay |= ui.button("Cancel").clicked();
+            });
+        });
+        if save {
+            self.after_save = self.leaving.take();
+            // `Save` alone would forget what comes after when it asks where.
+            self.proceed(ctx, Action::Save);
+        } else if lose {
+            if let Some(action) = self.leaving.take() {
+                self.proceed(ctx, action);
+            }
+        } else if stay {
+            self.leaving = None;
+        }
+    }
+
     fn bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            ui.menu_button("File", |ui| self.menu(ui, actions));
+            ui.menu_button("File", |ui| self.file_menu(ui, actions));
+            ui.menu_button("Edit", |ui| self.edit_menu(ui, actions));
             if ui.add_enabled(self.at > 0, egui::Button::new(RichText::new("←").monospace())).on_hover_text("Back (Alt+Left)").clicked() {
                 actions.push(Action::Back);
             }
@@ -346,37 +613,62 @@ impl App {
                     actions.push(Action::Search);
                 }
             }
-            if let Some(project) = self.files.as_ref().and_then(|f| f.project.as_ref()) {
-                ui.label(format!("Project: {}", project.file_name().unwrap_or_default().to_string_lossy())).on_hover_text(project.display().to_string());
+            if let Some(project) = &self.edit.path {
+                let star = if self.edit.unsaved() { "*" } else { "" };
+                ui.label(format!("Project: {}{star}", project.file_name().unwrap_or_default().to_string_lossy())).on_hover_text(project.display().to_string());
+            } else if self.edit.unsaved() {
+                ui.label("New project*").on_hover_text("Ctrl+S saves the changes");
             }
             self.progress(ui, actions);
             if let Some(e) = self.error.clone() {
                 if ui.small_button("Hide").clicked() {
                     self.error = None;
                 }
+                if self.can_undo && ui.small_button("Undo the change").clicked() {
+                    actions.push(Action::Undo);
+                }
                 ui.add(egui::Label::new(RichText::new(&e).color(ui.visuals().error_fg_color)).truncate()).on_hover_text(e);
             }
         });
     }
 
-    fn menu(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        if ui.add(egui::Button::new("Open a program…").shortcut_text("Ctrl+O")).clicked() {
-            actions.push(Action::Browse(false));
-        }
-        let project = self.files.as_ref().and_then(|f| f.project.as_ref());
-        if ui.add_enabled(self.files.is_some(), egui::Button::new("Open a project…")).clicked() {
-            actions.push(Action::Browse(true));
-        }
-        if ui.add_enabled(project.is_some(), egui::Button::new("Close the project")).clicked() {
-            actions.push(Action::CloseProject);
-        }
+    fn file_menu(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let open = self.document.is_some();
+        let project = self.edit.path.is_some() || self.edit.unsaved();
+        let mut entry = |on: bool, text: &str, keys: &str, action: Action| {
+            if ui.add_enabled(on, egui::Button::new(text).shortcut_text(keys)).clicked() {
+                actions.push(action);
+            }
+        };
+        entry(true, "Open a program…", "Ctrl+O", Action::Browse(Purpose::Program));
+        entry(open, "Open a project…", "", Action::Browse(Purpose::Project));
+        entry(open, "Save the project", "Ctrl+S", Action::Save);
+        entry(open, "Save the project as…", "", Action::Browse(Purpose::SaveProject));
+        entry(project, "Close the project", "", Action::CloseProject);
+        entry(open && !self.stale, "Export the C…", "", Action::Browse(Purpose::Export));
+    }
+
+    fn edit_menu(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let mut entry = |on: bool, text: &str, keys: &str, action: Action| {
+            if ui.add_enabled(on, egui::Button::new(text).shortcut_text(keys)).clicked() {
+                actions.push(action);
+            }
+        };
+        entry(self.edit.can_undo(), "Undo", "Ctrl+Z", Action::Undo);
+        entry(self.edit.can_redo(), "Redo", "Ctrl+Y", Action::Redo);
+        entry(self.document.is_some(), "Structures…", "", Action::Structures);
+        ui.weak("Right click on a name, an instruction\nor a function to change it.");
     }
 
     fn progress(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        if self.stale && self.loading.is_none() && ui.button("Update the C").on_hover_text("The last changes are not in it yet").clicked() {
+            actions.push(Action::Update);
+        }
         if let Some(l) = &self.loading {
             ui.spinner();
-            let name = l.files.program.file_name().unwrap_or_default().to_string_lossy();
-            ui.label(format!("Reading {name}, {} s", l.since.elapsed().as_secs()));
+            let name = l.asked.program.file_name().unwrap_or_default().to_string_lossy();
+            let what = if l.again { "Updating" } else { "Reading" };
+            ui.label(format!("{what} {name}, {} s", l.since.elapsed().as_secs()));
             if ui.button("Stop").clicked() {
                 actions.push(Action::Stop);
             }
@@ -390,7 +682,7 @@ impl App {
             ui.label("Drop a Windows or Linux program here, or choose one.");
             ui.add_space(8.0);
             if self.loading.is_none() && ui.button("Choose a program").clicked() {
-                actions.push(Action::Browse(false));
+                actions.push(Action::Browse(Purpose::Program));
             }
         });
     }
@@ -436,6 +728,10 @@ impl App {
                 }
                 let button = egui::Button::selectable(self.page == Page::Function(f), name).truncate();
                 let answer = left(ui, height, button);
+                answer.context_menu(|ui| {
+                    let word = Word { text: function.name.clone(), member: false };
+                    menu(ui, wishes(d, Page::Function(f), 0, Some(&word), &self.edit.project), &function.name, actions);
+                });
                 if answer.on_hover_text(format!("0x{:x}, found by: {}", function.addr, function.found)).clicked() {
                     actions.push(Action::Go(Page::Function(f), None));
                 }
@@ -462,17 +758,33 @@ impl App {
         let is_function = |w: &str| d.named(w).is_some();
         let digits = count.to_string().len();
         let (page, lines) = (self.page, &self.lines);
+        let (word, opened, project) = (&mut self.word, &mut self.menu, &self.edit.project);
         rows(ui, ("c", page_id(page)), count, self.show_line.take(), |ui, line| {
             let text = shortened(d.line(page, line));
             let parts = code::parts(&text, &is_function);
-            let clicked = row(ui, &format!("{:>digits$}", line + 1), &parts, lines.contains(&line))?;
-            let target = clicked.and_then(|c| code::word_at(&parts, c)).and_then(|w| d.named(&w));
-            // The name of the function in its own first line leads nowhere.
-            actions.push(match target {
-                Some(f) if page != Page::Function(f) => Action::Go(Page::Function(f), None),
-                _ => Action::Line(line),
+            let marked = word.as_ref().filter(|w| !w.member).map(|w| w.text.as_str());
+            let (answer, under) = row(ui, &format!("{:>digits$}", line + 1), &parts, lines.contains(&line), marked);
+            let name = under.and_then(|c| code::name_at(&parts, c));
+            if answer.secondary_clicked() {
+                *word = name.clone();
+                *opened = Some((line, name.clone()));
+                actions.push(Action::Line(line));
+            }
+            answer.context_menu(|ui| {
+                if let Some((line, word)) = opened.as_ref() {
+                    let title = word.as_ref().map_or("", |w| &w.text);
+                    menu(ui, wishes(d, page, *line, word.as_ref(), project), title, actions);
+                }
             });
-            Some(())
+            if answer.clicked() {
+                let target = name.as_ref().filter(|w| !w.member).and_then(|w| d.named(&w.text));
+                // The name of the function in its own first line leads nowhere.
+                actions.push(match target {
+                    Some(f) if page != Page::Function(f) => Action::Go(Page::Function(f), None),
+                    _ => Action::Line(line),
+                });
+                *word = name;
+            }
         });
     }
 
@@ -493,10 +805,16 @@ impl App {
             let insn = &function.code[i];
             let text = shortened(&insn.text);
             let parts = code::insn_parts(&text);
-            let clicked = row(ui, &format!("{:x}", insn.addr), &parts, insns.contains(&insn.addr))?;
-            let target = clicked.and_then(|c| code::word_at(&parts, c)).and(insn.target).and_then(|t| d.function(t));
-            actions.push(target.map_or(Action::Insn(insn.addr), |f| Action::Go(Page::Function(f), None)));
-            Some(())
+            let (answer, under) = row(ui, &format!("{:x}", insn.addr), &parts, insns.contains(&insn.addr), None);
+            answer.context_menu(|ui| {
+                if ui.add(egui::Button::new("Comment…").shortcut_text(";")).clicked() {
+                    actions.push(Action::Ask(Question::Comment(insn.addr)));
+                }
+            });
+            if answer.clicked() {
+                let target = under.and_then(|c| code::word_at(&parts, c)).and(insn.target).and_then(|t| d.function(t));
+                actions.push(target.map_or(Action::Insn(insn.addr), |f| Action::Go(Page::Function(f), None)));
+            }
         });
     }
 
@@ -547,6 +865,66 @@ fn left(ui: &mut Ui, height: f32, button: egui::Button) -> egui::Response {
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), layout, |ui| ui.add(button)).inner
 }
 
+/// What can be changed at a place.
+struct Wishes {
+    rename: Option<Question>,
+    declare: Option<Action>,
+    comment: Option<u64>,
+}
+
+fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &Project) -> Wishes {
+    let own = match page {
+        Page::Function(f) => Some(Target::Function(d.view.functions[f].addr)),
+        Page::Data => None,
+    };
+    // Without a name, it is about the function itself.
+    let target = match word {
+        Some(w) => edit::target(d, page, w),
+        None => own.clone(),
+    };
+    let name = word.map_or_else(|| d.name(page).to_string(), |w| w.text.clone());
+    let parameter = matches!((&target, page), (Some(Target::Local(_, n)), Page::Function(f)) if d.is_parameter(f, n));
+    let declare = match &target {
+        Some(Target::Local(..)) if parameter => own.map(|t| Action::Ask(Question::Declare(t))),
+        Some(Target::Local(..)) => Some(Action::Refuse("the type of a local variable cannot be changed yet, only those of parameters")),
+        Some(t) => Some(Action::Ask(Question::Declare(t.clone()))),
+        None => None,
+    };
+    let comment = match &target {
+        Some(Target::Variable(a)) if page == Page::Data => Some(*a),
+        _ => d.commented(page, line, |a| project.comments.contains_key(&a)),
+    };
+    Wishes { rename: target.map(|t| Question::Rename(t, name)), declare, comment }
+}
+
+fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
+    let rename = if name.is_empty() { "Rename the function…".to_string() } else { format!("Rename {name}…") };
+    let entries = [
+        (rename, "N", wishes.rename.map(Action::Ask)),
+        ("Change the declaration…".to_string(), "Y", wishes.declare.filter(|a| !matches!(a, Action::Refuse(_)))),
+        ("Comment…".to_string(), ";", wishes.comment.map(|a| Action::Ask(Question::Comment(a)))),
+        ("Structures…".to_string(), "", Some(Action::Structures)),
+    ];
+    for (text, keys, action) in entries {
+        if ui.add_enabled(action.is_some(), egui::Button::new(text).shortcut_text(keys)).clicked() {
+            actions.extend(action);
+        }
+    }
+}
+
+/// Largest project that is read.
+const LARGEST_PROJECT: u64 = 64 << 20;
+
+fn read_project(path: &Path) -> Result<Project, String> {
+    let failed = |e: String| format!("{}: {e}", path.display());
+    if std::fs::metadata(path).map_err(|e| failed(e.to_string()))?.len() > LARGEST_PROJECT {
+        return Err(failed("this file is too large for a project".into()));
+    }
+    let text = std::fs::read(path).map_err(|e| failed(e.to_string()))?;
+    let text = String::from_utf8(text).map_err(|_| failed("the project is not a text file in UTF-8".into()))?;
+    Project::parse(&text).map_err(failed)
+}
+
 fn is_project(file: &Path) -> bool {
     file.extension().is_some_and(|e| e.eq_ignore_ascii_case("bgh"))
 }
@@ -566,7 +944,7 @@ fn shortened(line: &str) -> String {
 }
 
 /// Draws the visible rows of a long list, and brings one into view if asked.
-fn rows(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, count: usize, show: Option<usize>, mut draw: impl FnMut(&mut Ui, usize) -> Option<()>) {
+fn rows(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, count: usize, show: Option<usize>, mut draw: impl FnMut(&mut Ui, usize)) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let height = ui.text_style_height(&TextStyle::Monospace) + 2.0;
     let room = ui.available_height();
@@ -588,14 +966,14 @@ fn rows(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, count: usize, s
     ui.data_mut(|m| m.insert_temp(key, out.state.clamped_offset().y));
 }
 
-/// Draws one line with its number or address. When it is clicked, returns the
-/// character that was under the pointer, if there is one.
-fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool) -> Option<Option<usize>> {
+/// Draws one line with its number or address, and returns the character under
+/// the pointer, if there is one.
+fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool, marked: Option<&str>) -> (egui::Response, Option<usize>) {
     let font = TextStyle::Monospace.resolve(ui.style());
     let height = ui.text_style_height(&TextStyle::Monospace) + 2.0;
     let weak = ui.visuals().weak_text_color();
     let label = ui.painter().layout_no_wrap(label.to_string(), font.clone(), weak);
-    let text = ui.painter().layout_job(code::job(parts, &font, ui.visuals()));
+    let text = ui.painter().layout_job(code::job(parts, &font, ui.visuals(), marked));
     let margin = label.size().x + 14.0;
     let width = (margin + text.size().x + 8.0).max(ui.available_width());
     let (rect, answer) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
@@ -618,7 +996,8 @@ fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool) -> Opti
     ui.painter().galley(rect.min + egui::vec2(4.0, 1.0), label, weak);
     let plain = ui.visuals().text_color();
     ui.painter().galley(start, text.clone(), plain);
-    answer.clicked().then(|| answer.interact_pointer_pos().and_then(under))
+    let character = answer.interact_pointer_pos().and_then(under);
+    (answer, character)
 }
 
 fn calls(ui: &mut Ui, d: &Document, page: Page, actions: &mut Vec<Action>) {
@@ -663,9 +1042,9 @@ fn results(ui: &mut Ui, d: &Document, hits: &[Hit], actions: &mut Vec<Action>) {
         let hit = &hits[i];
         let label = format!("{:<9}{:<36.35}", hit.kind, hit.place);
         let text = shortened(&hit.text.replace('\n', " "));
-        row(ui, &label, &code::parts(&text, &functions), false)?;
-        actions.push(Action::Go(hit.page, hit.line));
-        Some(())
+        if row(ui, &label, &code::parts(&text, &functions), false, None).0.clicked() {
+            actions.push(Action::Go(hit.page, hit.line));
+        }
     });
 }
 

@@ -135,3 +135,36 @@ Each statement remembers the instructions that it comes from, from the moment th
 - Answers cut at any place, or with any byte changed, are refused or give a view that still holds together.
 - Texts in Japanese, Chinese or Russian appear with the fonts of the system, read only when they are needed.
 - The checks of each pull request open a real window on Linux and Windows, wait for a program to be shown and keep a picture of it.
+
+## Part 4 in detail: changing things in the window
+
+### Approach
+
+Each change in the window is one decision of a project, the same as a line written by `bgh project set`. The window keeps the project in memory. After each change, the restricted process reads the program again with the new project and sends everything back, so the window never guesses what a type changes. A new name is shown at once, before that answer.
+
+### Steps
+
+1. **Pointing.** A right click on a name in the C, on an instruction or in the list opens a menu. `N` renames, `Y` changes the declaration and `;` comments what was clicked last. All the places where a name appears in the function are highlighted.
+2. **Names.** Functions, global variables, parameters and local variables.
+3. **Declarations.** Those of functions and global variables, written in C and filled in with what the window shows now.
+4. **Structures.** A small window lists them. They can be added, changed and removed.
+5. **Comments.** Above any line that comes from an instruction, above a function or a variable.
+6. **Undo and redo.** Every change of the session, with `Ctrl+Z` and `Ctrl+Y`.
+7. **When something cannot be used.** The reason appears in the window, next to a button that undoes the change.
+8. **Saving.** `Ctrl+S`. The first time, the window asks where. It asks before replacing another file, and before losing changes when it closes or opens something else.
+9. **Export.** The C and its header, into a new folder.
+10. **Tests.** The same simulated clicks as in part 3, and a real program renamed, saved and opened again from the command line.
+
+### Limits accepted in this part
+
+- The type of a local variable cannot be changed. The declaration of the function gives those of its parameters.
+- Each change reads the program again. This takes about a second for a small program, ten for one like Bash, and the window stays usable meanwhile.
+
+### Results of part 4
+
+- A new name appears at once, even in Bash, and the analysis confirms it about ten seconds later without moving the text.
+- Changes made while the analysis runs are kept: it starts again with all of them.
+- The tests rename, declare, comment, undo, save, open again and export with simulated clicks. One of them does it on a program compiled for the test, with the real analysis.
+- A declaration that the analysis refuses stays in the project until it is undone, with the reason on screen.
+
+Phase 3 is done.

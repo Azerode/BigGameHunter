@@ -182,7 +182,7 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
             Err(e) => warning = Some(format!("the symbols next to the program are not used: {e}")),
         }
     }
-    let answer = analyse(image, sets, project.unwrap_or_default(), command, &options)?;
+    let answer = analyse(image, sets, project.unwrap_or_else(|| Project::new(input)), command, &options)?;
     let warnings: Vec<String> = warning.into_iter().chain(answer.warning).collect();
     Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
 }
