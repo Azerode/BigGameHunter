@@ -1,0 +1,44 @@
+# The events of the controls, in the order of the table that a program keeps for
+# each of them. After the name of a kind of control, the start of the identifier
+# of its events. The identifier plus one is for controls that share a name.
+#
+# Established on real programs and their sources, and from the number of
+# parameters. `?` stands for an event whose place is not known for sure, and `|`
+# for two that only the number of parameters tells apart.
+
+parameters 0 Click DblClick Change GotFocus LostFocus Load Resize Activate Deactivate Paint Initialize Terminate Timer Scroll DropDown LinkClose LinkNotify Show
+parameters 1 KeyPress Unload LinkError LinkOpen Validate OLECompleteDrag ItemCheck
+parameters 2 KeyDown KeyUp QueryUnload LinkExecute OLEGiveFeedback OLEStartDrag OLESetData
+parameters 3 DragDrop
+parameters 4 MouseDown MouseMove MouseUp DragOver
+parameters 6 OLEDragDrop
+parameters 7 OLEDragOver
+parameters 0 SelChange
+parameters 1 DataArrival ConnectionRequest ColumnClick ItemClick NodeClick NodeCheck Collapse Expand ButtonClick ButtonMenuClick ButtonDropDown BeforeLabelEdit
+parameters 2 AfterLabelEdit SendProgress
+parameters 7 Error
+
+control CheckBox 33ad4efa Click DragDrop DragOver GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag Validate
+control ComboBox 33ad4f0a Change Click DblClick DragDrop DragOver DropDown GotFocus KeyDown KeyPress KeyUp LostFocus ? ? ? ? ? ? ? Validate
+control CommandButton 33ad4ef2 Click DragDrop DragOver GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag
+control Form 33ad4f3a DragDrop DragOver LinkClose LinkError LinkExecute LinkOpen Load Resize Unload QueryUnload Activate Deactivate Click DblClick GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp Paint Initialize Terminate OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag
+control Frame 33ad4eea DragDrop DragOver MouseDown MouseMove MouseUp ? ? OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag
+control Image 33ad4f92 Click DblClick DragDrop DragOver MouseDown MouseMove MouseUp OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag
+control Label 33ad4eda Change Click DblClick DragDrop DragOver LinkClose LinkError LinkOpen MouseDown MouseMove MouseUp LinkNotify OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag
+control ListBox 33ad4f12 Click DblClick DragDrop DragOver GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp ItemCheck|OLEDragOver|Scroll ? ? ? ? ? ? ? Validate
+control MDIForm 33ad4f72 DragDrop DragOver LinkClose LinkError LinkExecute LinkOpen Load Resize Unload QueryUnload Activate Deactivate Click DblClick GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp Paint Initialize Terminate OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag
+control Menu 33ad4f6a Click
+control OptionButton 33ad4f02 Click DblClick DragDrop DragOver GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag Validate
+control PictureBox 33ad4ed2 Change Click DblClick DragDrop DragOver GotFocus KeyDown KeyPress KeyUp LinkClose LinkError LinkOpen LostFocus MouseDown MouseMove MouseUp ? ? ? OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag Validate
+control TextBox 33ad4ee2 Change DragDrop DragOver GotFocus KeyDown KeyPress KeyUp LinkClose LinkError LinkOpen LostFocus LinkNotify MouseDown MouseMove MouseUp Click DblClick OLEDragOver OLEDragDrop OLEGiveFeedback OLEStartDrag OLESetData OLECompleteDrag Validate
+control Timer 33ad4f2a Timer
+control UserControl 33ad5012 DragDrop DragOver ? ? ? ? ? Resize ? ? ? ? Click DblClick GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp Paint Initialize Terminate
+control UserDocument 33ad5022 DragDrop DragOver ? ? ? ? ? Resize ? ? ? ? Click DblClick GotFocus KeyDown KeyPress KeyUp LostFocus MouseDown MouseMove MouseUp Paint Initialize Terminate ? ? ? ? ? ? ? ? ? ? ? ? Show
+control Class fcfb3d21 Initialize Terminate
+
+# Controls of other makers. The first nine places are the same for all of them.
+external MSComctlLib.ListView BeforeLabelEdit AfterLabelEdit ColumnClick ItemClick KeyDown KeyUp|KeyPress KeyUp|KeyPress MouseDown MouseMove MouseUp Click DblClick ? ? ? ? ? ? ItemCheck
+external MSComctlLib.TreeView BeforeLabelEdit AfterLabelEdit ? ? NodeClick KeyDown KeyUp|KeyPress KeyUp|KeyPress MouseDown MouseMove MouseUp Click DblClick
+external MSComctlLib.Toolbar ButtonClick ? ? ? ? ? ? ? ? ? ? ? ? ButtonMenuClick
+external MSWinsockLib.Winsock Error DataArrival
+external RichTextLib.RichTextBox Change Click DblClick KeyDown KeyUp|KeyPress KeyUp|KeyPress MouseDown MouseMove MouseUp

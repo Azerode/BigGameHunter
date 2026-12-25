@@ -3,7 +3,7 @@
 
 mod cut;
 
-use crate::commands::Answer;
+use crate::commands::{Answer, FORMS};
 use crate::view::Finding;
 use bgh::decompile::{Alone, Decompiler, Output, Pieces, Summary};
 use bgh::dotnet::needs::Selection;
@@ -22,7 +22,7 @@ pub const PART: usize = 40_000;
 pub const SMALLEST: usize = 4_000;
 
 /// Files with a fixed name.
-pub const FILES: &[&str] = &["README.md", "map.md", "findings.md", "functions.tsv", "strings.tsv"];
+pub const FILES: &[&str] = &["README.md", "map.md", "findings.md", "functions.tsv", "strings.tsv", FORMS];
 
 /// `part-001.c`, `part-001.cs` and `data-001.c`.
 pub fn is_part(name: &str) -> bool {
@@ -59,7 +59,7 @@ struct Words<'a> {
     code: &'static str,
     /// How to keep the link between a function and the program.
     link: &'static str,
-    tables: &'static str,
+    tables: &'a str,
     /// How to read the source.
     reading: &'static str,
 }
@@ -94,17 +94,24 @@ pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alon
     let output = pieces.selected();
     let functions: BTreeMap<u64, &Summary> = output.functions.iter().map(|f| (f.addr, f)).collect();
     let down = called(output, &functions);
+    let forms = crate::commands::forms_text(program);
+    let mut steps = "4. Give it a file `data-NNN.c` when a part needs the content of a table that it only declares.\n".to_string();
+    if forms.is_some() {
+        steps.push_str("5. Give it `forms.txt` too: it has the windows with their controls, and the function that answers each event.\n");
+    }
     let words = Words {
         end: "c",
         language: "C",
         code: "machine code",
         link: "Each function starts with its address, such as `// 0x401000`. Keep this comment above the converted function.",
-        tables: "4. Give it a file `data-NNN.c` when a part needs the content of a table that it only declares.\n",
+        tables: &steps,
         reading: include_str!("reading-native.md"),
     };
     let b = Bundle { subject: &subject, name, words: &words, functions, down, features: &features, findings: &findings };
     let parts = b.fit(b.parts(limit), &pieces, limit);
-    Ok(b.write(parts, tables(output, limit), summary, wanted.is_some(), limit))
+    let mut answer = b.write(parts, tables(output, limit), summary, wanted.is_some(), limit);
+    answer.files.extend(forms.map(|f| (FORMS.to_string(), f)));
+    Ok(answer)
 }
 
 /// The same for a .NET program.

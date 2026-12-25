@@ -27,7 +27,7 @@ Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, 
 | Processors | x64, x86, ARM64 | |
 | Symbols | DWARF, PDB | |
 | Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
-| Languages | C, C# | VB6, C++, and others through language packs |
+| Languages | C, C#, VB6 (forms and events) | The code of VB6, C++, and others through language packs |
 | Interface | Window and command line | |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 
@@ -40,6 +40,7 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 - `Ctrl+F` searches in names, strings and source. `Ctrl+O` opens another program.
 - A right click on a name, an instruction or a function changes it: `N` renames, `Y` changes the declaration, `;` writes a comment. `Edit > Structures` describes structures that declarations can use.
 - The `Features` tab groups functions by what they do, such as files, network or cryptography, and says why. A click on a group limits the list to it.
+- For a program made with Visual Basic 6, the `Forms` tab shows each form with its controls. A click on the function of an event opens it.
 - `Ctrl+Z` undoes and `Ctrl+Y` does again. `Ctrl+S` saves the project, and `File > Export the C` writes the source.
 - The `File` menu opens a program, then a project with its names, types and comments. So does dropping the files on the window, or `bgh window app.exe --project app.bgh`.
 
@@ -55,6 +56,8 @@ bgh signatures lua.lib --out lua.sig     learn to recognise a static library
 bgh calls app.exe                        who calls what
 bgh features app.exe                     group functions by what they do
 bgh triggers app.exe                     menus, buttons and exported functions, and their code
+bgh forms app.exe                        windows of a Visual Basic 6 program, and the function
+                                         that answers each event
 bgh behaviours app.exe                   what matters when a program may be harmful
 bgh export app.exe --trigger menu-101-40002 --out ./save
                                          write what one menu runs, with all that it needs

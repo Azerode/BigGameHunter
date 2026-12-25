@@ -59,6 +59,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         features,
         triggers,
         behaviours,
+        forms: program.outline.as_ref().map(|o| o.pages()).unwrap_or_default(),
     };
     (view, output.refused)
 }
@@ -252,6 +253,7 @@ pub fn search(program: &Program, chosen: Option<&Function>, options: &Request) -
     if chosen.is_none() {
         names(program, &output, &wanted, &mut found);
         strings(program, &output, &wanted, &mut found);
+        forms(program, &wanted, &mut found);
     }
     lines(program, chosen, &output, &wanted, &mut found);
     show_found(found, options)
@@ -281,6 +283,16 @@ pub fn show_found(found: Vec<Found>, options: &Request) -> Answer {
         let _ = writeln!(out, "nothing contains `{}`", options.text);
     }
     text(out)
+}
+
+/// Lines of the windows that the program describes.
+fn forms(program: &Program, wanted: &str, found: &mut Vec<Found>) {
+    for (title, lines) in program.outline.iter().flat_map(|o| o.pages()) {
+        for l in lines.iter().filter(|l| l.text.to_lowercase().contains(wanted)) {
+            let functions = named(program, &l.function.into_iter().collect::<Vec<u64>>());
+            found.push(Found { kind: "form", address: None, text: format!("{title}: {}", l.text.trim()), functions, users: Vec::new(), line: None });
+        }
+    }
 }
 
 fn named(program: &Program, functions: &[u64]) -> Vec<String> {

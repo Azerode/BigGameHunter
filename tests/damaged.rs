@@ -2,6 +2,7 @@
 
 mod common;
 
+use bgh::decompile::Decompiler;
 use bgh::dotnet::given::Item;
 use bgh::dotnet::needs::needs;
 use bgh::dotnet::triggers::triggers;
@@ -10,6 +11,7 @@ use bgh::dotnet::Assembly;
 use bgh::features::{behaviours::behaviours, features};
 use bgh::image::{Arch, Image};
 use bgh::model::Program;
+use bgh::outline;
 use bgh::project::Project;
 use bgh::signatures;
 use std::collections::BTreeMap;
@@ -72,6 +74,17 @@ fn damaged_files_never_crash() {
         }
     }
     try_damaged(&dir, originals.len(), 400, &|i, r| Image::load(&damage(&originals[i], &[HEADERS], r)).ok().map(|i| (i, Project::default())));
+}
+
+#[test]
+fn damaged_forms_never_crash() {
+    let dir = common::scratch("damaged-forms");
+    let (native, places) = common::forms::program(true);
+    let originals = [native, common::forms::program(false).0];
+    // The tables come after the code.
+    let start = (places["frmMain.links"] - 0x40_1000) as usize + 0x200;
+    let areas = [(start, originals[0].len()), ((places["form data"] - 0x40_1000) as usize + 0x200, originals[0].len()), HEADERS];
+    try_damaged(&dir, originals.len(), 3000, &|i, r| Image::load(&damage(&originals[i], &areas, r)).ok().map(|i| (i, Project::default())));
 }
 
 #[test]
@@ -293,7 +306,10 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
                 return Vec::new();
             }
             let program = Program::with_project(image, Vec::new(), project);
-            let output = bgh::decompile::decompile(&program, None);
+            let decompiler = Decompiler::new(&program, None);
+            let output = decompiler.write();
+            drop(bgh::features::triggers::triggers(&program, &decompiler, &output));
+            drop(program.outline.iter().map(|o| outline::text(&o.pages(), &|a| a.to_string())).collect::<Vec<String>>());
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
         }));
         let problem = match result {

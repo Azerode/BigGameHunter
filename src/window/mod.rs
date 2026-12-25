@@ -122,6 +122,7 @@ enum Tab {
     Calls,
     Features,
     Triggers,
+    Forms,
     Behaviours,
     Search,
     Messages,
@@ -186,6 +187,8 @@ struct App {
     listed_for: Option<(String, bool, Option<String>)>,
     /// The group that the list is limited to.
     feature: Option<String>,
+    /// The page of the forms that is shown.
+    form: usize,
     page: Page,
     lines: BTreeSet<usize>,
     insns: BTreeSet<u64>,
@@ -228,6 +231,7 @@ impl App {
             listed: Vec::new(),
             listed_for: None,
             feature: None,
+            form: 0,
             page: Page::Data,
             lines: BTreeSet::new(),
             insns: BTreeSet::new(),
@@ -320,6 +324,7 @@ impl App {
         self.exported = None;
         self.filter.clear();
         self.feature = None;
+        self.form = 0;
         self.wanted.clear();
         self.hits.clear();
         self.listed_for = None;
@@ -418,11 +423,15 @@ impl App {
             self.exporting = Some(Exporting { since: Instant::now(), stop, answer });
             return;
         }
-        let files = if d.view.managed {
+        let mut files = if d.view.managed {
             vec![(MANAGED_SOURCE.1.to_string(), d.view.source.clone())]
         } else {
             vec![("program.c".to_string(), d.view.source.clone()), ("program.h".to_string(), d.view.header.clone())]
         };
+        if !d.view.forms.is_empty() {
+            let name = |a: u64| d.function(a).map_or(format!("0x{a:x}"), |f| d.view.functions[f].name.clone());
+            files.push((crate::commands::FORMS.to_string(), bgh::outline::text(&d.view.forms, &name)));
+        }
         self.error = crate::save(&folder, &files, true).err();
         if self.error.is_none() {
             self.exported = Some(format!("The {} was written\nIn {}", language(d), folder.display()));
@@ -982,6 +991,9 @@ impl App {
             ui.selectable_value(&mut self.tab, Tab::Calls, "Calls");
             ui.selectable_value(&mut self.tab, Tab::Features, format!("Features ({})", d.view.features.len()));
             ui.selectable_value(&mut self.tab, Tab::Triggers, format!("Menus and exports ({})", d.view.triggers.len()));
+            if !d.view.forms.is_empty() {
+                ui.selectable_value(&mut self.tab, Tab::Forms, "Forms");
+            }
             ui.selectable_value(&mut self.tab, Tab::Behaviours, format!("Behaviours ({})", d.view.behaviours.len()));
             ui.selectable_value(&mut self.tab, Tab::Search, "Search results");
             let title = if d.warnings.is_empty() { "Program".to_string() } else { format!("Program ({} warnings)", d.warnings.len()) };
@@ -995,6 +1007,7 @@ impl App {
                 ui.label("No menu, button or exported function was found in this program.");
             }
             Tab::Triggers => findings(ui, d, &d.view.triggers, true, actions),
+            Tab::Forms => forms(ui, d, &mut self.form, actions),
             Tab::Behaviours if d.view.behaviours.is_empty() => {
                 ui.label("No behaviour of the list was found. That does not mean that the program is safe.");
             }
@@ -1295,6 +1308,35 @@ fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mu
                 });
             }
         });
+    });
+}
+
+/// The windows of the program on one side, and the chosen one on the other.
+fn forms(ui: &mut Ui, d: &Document, chosen: &mut usize, actions: &mut Vec<Action>) {
+    let Some((_, lines)) = d.view.forms.get(*chosen).or(d.view.forms.first()) else {
+        ui.label("This program does not describe its windows.");
+        return;
+    };
+    egui::Panel::left("forms").show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("titles").auto_shrink(false).show(ui, |ui| {
+            for (i, (title, _)) in d.view.forms.iter().enumerate() {
+                ui.selectable_value(chosen, i, shortened(title));
+            }
+        });
+    });
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let height = ui.text_style_height(&TextStyle::Monospace) + 4.0;
+    egui::ScrollArea::both().id_salt(("form", *chosen)).auto_shrink(false).show_rows(ui, height, lines.len(), |ui, rows| {
+        for l in &lines[rows] {
+            ui.horizontal(|ui| {
+                ui.monospace(shortened(&l.text));
+                if let Some(f) = l.function.and_then(|a| d.function(a)) {
+                    if ui.link(RichText::new(&d.view.functions[f].name).monospace()).clicked() {
+                        actions.push(Action::Go(Page::Function(f), None));
+                    }
+                }
+            });
+        }
     });
 }
 

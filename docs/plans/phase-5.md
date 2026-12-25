@@ -112,3 +112,34 @@ Phases 3 and 4 only work on machine code. This part gives them to .NET programs,
 - **Single files.** Tried on two published programs, one of them compressed, with 169 libraries inside. The C# is the same as from the `.dll`.
 - **`dynamic` and `required`.** The code that the compiler adds around each operation disappears, also with `await`. In eight real libraries that use `dynamic`, none is left.
 - **Damaged files.** All of this was added to the test on damaged programs. It found one error, now fixed.
+
+## Part 4 in detail: VB6 forms and events
+
+A program made with VB6 keeps tables about its own source: the list of its forms, modules and classes, the content of each form, and a table that gives, for each control, the function that answers each of its events. Without these tables, nothing calls these functions, so the application finds almost no code in such a program. This part reads them.
+
+The format is not documented by its maker. It was studied on 25 real programs with 67 forms, most of them with their source, which says whether what is read is right.
+
+### Steps
+
+1. **A place for it in the core.** A language pack can describe the source of a program: its parts, its forms, and the functions that it knows, with their names. The core does not know which language it is, so that other packs can use the same place.
+2. **Project.** Forms, modules, classes and controls made by the author, the functions of each one, and the public names. Where the program starts.
+3. **Forms.** The controls, one inside the other, with their properties, and the menus with their shortcuts. Only the standard controls: for the others, their name, their type and their position.
+4. **Events.** The place of a function in the table of a control says which event it answers. The number of parameters of the function confirms it. When the event is not known for sure, its number is shown instead of a guess.
+5. **Commands and window.** `identify` recognises the language, `functions` and `decompile` have the right functions under names such as `Form1_Command1_Click`, `triggers` lists the menus and the controls with their text, and a new command `forms` shows the forms. In the window as well.
+6. **P-Code.** VB6 can also keep the code in a form of its own instead of machine code. The project and the forms are read in the same way, and the application says clearly that the code itself is not read.
+7. **Tests.** Programs made by the tests themselves, since VB6 cannot be installed here; damaged files; and, outside the repository, the comparison with the sources of the real programs.
+
+### Limits accepted in this part
+
+- The functions of the VB6 runtime keep their own names, and texts, variants and objects appear as memory. Part 5 is about them.
+- Private functions that answer no event have no name in the program. Their name is made from the part that has them.
+- Pictures are only announced, with their size.
+- VB5, which is almost the same, is not tested.
+
+### Results of part 4
+
+- **Forms.** The 67 forms of the 25 programs are read, with 1,035 controls. For the 54 that have their source, the order of the controls and what contains them are the same, and so are all the 3,098 properties that can be compared.
+- **Names of functions.** 770 agree with the sources and none is wrong. Two events of controls made by the project itself only have a number, and twelve members declared `Friend` have no name in the program.
+- **Before and after.** In a small real program, the application found 2 functions, both without meaning. It now finds 114, most of them with the name of its form or its module, and 40 menus, buttons and other events that lead to their code.
+- **P-Code.** One of the programs is compiled that way. Its forms are shown, with a warning about the code.
+- **Damaged files.** 3,000 damaged programs made by the test, and 15,000 made from the real ones outside the repository: no crash, and 12 milliseconds at most to read the tables.

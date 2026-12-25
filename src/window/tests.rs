@@ -3,6 +3,7 @@
 use super::*;
 use bgh::features::{Feature, Member};
 use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownInsn};
+use bgh::outline::Line;
 use egui::epaint::Shape;
 use egui::{pos2, vec2, Event, Pos2, RawInput, Rect};
 
@@ -31,6 +32,10 @@ fn example() -> View {
             Finding { id: "menu-1-3".into(), group: "menu 1".into(), title: "File > Lost".into(), places: Vec::new(), ..Finding::default() },
         ],
         behaviours: vec![Finding { group: "Watches the counter".into(), title: "calls peek".into(), note: "Clocks do it too.".into(), places: vec![(0x20, 0x26)], ..Finding::default() }],
+        forms: vec![
+            ("Counter".into(), vec![Line { text: "Project Counter".into(), function: None }]),
+            ("Main".into(), vec![Line { text: "Button Count".into(), function: None }, Line { text: "    on Click:".into(), function: Some(0x20) }]),
+        ],
         program: (1, 2),
         summary: "Format  a test".into(),
         functions,
@@ -788,6 +793,26 @@ fn behaviours_lead_to_their_code() {
     assert!(s.sees("Watches the counter") && s.sees("not a verdict"));
     s.click("calls peek", "peek");
     assert!(s.sees("counter = a;") && s.app.insns == [0x26].into());
+}
+
+#[test]
+fn forms_lead_to_their_code() {
+    let folder = Folder::new("forms");
+    let program = folder.0.join("program.exe");
+    std::fs::write(&program, "").unwrap();
+    let mut s = editable(&program);
+    s.click("Forms", "Forms");
+    assert!(s.sees("Project Counter"));
+    s.click("Main", "Main");
+    assert!(s.sees("Button Count") && !s.sees("Project Counter"));
+    // The list of functions has the same name, further to the left.
+    let link = s.texts.iter().filter(|t| t.0 == "helper").map(|t| t.1.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    s.press(link, PointerButton::Primary);
+    assert!(s.sees("counter = a;"));
+    s.choose("File", "Export the C…");
+    s.click("Save", "Save");
+    let written = std::fs::read_to_string(folder.0.join("program.exe-src/forms.txt")).unwrap();
+    assert_eq!(written, "Project Counter\n\nButton Count\n    on Click: helper\n");
 }
 
 #[test]

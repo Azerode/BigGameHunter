@@ -9,6 +9,7 @@ use bgh::features::triggers::{triggers, Trigger};
 use bgh::features::{features, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
+use bgh::outline::{self, Control};
 use bgh::packs;
 use bgh::dotnet::packed;
 use bgh::project::{fingerprint, Project};
@@ -21,8 +22,11 @@ use std::process::ExitCode;
 /// Machine-readable result of `decompile`.
 pub const REPORT: &str = "report.json";
 
-/// Every file `decompile` can write.
-pub const FILES: &[&str] = &["program.h", "program.c", "program.cs", "feature.c", "needed.c", REPORT];
+/// The windows of a program that describes them.
+pub const FORMS: &str = "forms.txt";
+
+/// Every file `decompile` and `export` can write, apart from bundles.
+pub const FILES: &[&str] = &["program.h", "program.c", "program.cs", "feature.c", "needed.c", FORMS, REPORT];
 
 /// Announce the length of another file that follows the program in the input.
 /// These two are symbols, which the user chose or not.
@@ -261,7 +265,7 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
         "disasm" => disassemble(&program, chosen, options),
         "decompile" => {
             let only = chosen.map(|f| BTreeSet::from([f.addr]));
-            source(&program, decompile(&program, only.as_ref()), options)
+            source(&program, decompile(&program, only.as_ref()), chosen.is_none(), options)
         }
         "export" => export(&program, chosen, &summary, options)?,
         "triggers" => {
@@ -280,18 +284,70 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             let subject = Subject::native(&program, &decompiler, &output);
             if command == "features" { crate::links::features(&subject, chosen.map(|f| f.addr), options) } else { crate::links::behaviours(&subject, options) }
         }
+        "forms" => forms(&program, options),
         "calls" => crate::links::calls(&program, chosen, options),
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
     };
-    let warnings: Vec<String> = unusable(&program.refused).into_iter().chain(answer.warning).collect();
+    let warnings: Vec<String> = unusable(&program.refused).into_iter().chain(unreadable(&program)).chain(answer.warning).collect();
     Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
+}
+
+/// Why the code of the program is not shown.
+fn unreadable(program: &Program) -> Option<String> {
+    program.outline.as_ref()?.unreadable.clone()
 }
 
 /// A warning about decisions of the project that nothing can use.
 pub fn unusable(refused: &[String]) -> Option<String> {
     let lines: Vec<String> = refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The parts of the program and its windows, as text.
+pub fn forms_text(program: &Program) -> Option<String> {
+    let name = |a: u64| program.functions.get(&a).map_or(format!("0x{a:x}"), |f| f.name.clone());
+    Some(outline::text(&program.outline.as_ref()?.pages(), &name))
+}
+
+/// `bgh forms`: the parts of a program and its windows.
+fn forms(program: &Program, options: &Request) -> Answer {
+    let Some(described) = &program.outline else {
+        return match options.json {
+            true => json(Json::Object(vec![("parts", Json::List(Vec::new()))])),
+            false => text("this program does not describe its windows in a way that is known here. `bgh triggers` shows its menus and dialogs\n".into()),
+        };
+    };
+    if !options.json {
+        return text(forms_text(program).unwrap_or_default());
+    }
+    json(Json::Object(vec![
+        ("project", Json::text(&described.name)),
+        (
+            "parts",
+            Json::list(&described.parts, |p| {
+                let mut fields = vec![("name", Json::text(&p.name)), ("kind", Json::text(p.kind))];
+                fields.extend(p.window.as_ref().map(|w| ("window", control(program, w))));
+                Json::Object(fields)
+            }),
+        ),
+    ]))
+}
+
+fn control(program: &Program, c: &Control) -> Json {
+    let properties = Json::list(&c.properties, |(name, value)| Json::Object(vec![("name", Json::text(*name)), ("value", Json::text(value))]));
+    let handlers = Json::list(&c.handlers, |h| {
+        let mut fields = vec![("event", Json::text(&h.event))];
+        if let Some(a) = h.function {
+            fields.extend(program.functions.get(&a).map(|f| ("function", Json::text(&f.name))));
+            fields.push(("address", Json::address(a)));
+        }
+        Json::Object(fields)
+    });
+    let mut fields = vec![("name", Json::text(&c.name)), ("kind", Json::text(&c.kind))];
+    fields.extend(c.index.map(|i| ("index", Json::Number(i.into()))));
+    fields.extend([("properties", properties), ("events", handlers), ("controls", Json::list(&c.children, |c| control(program, c)))]);
+    Json::Object(fields)
 }
 
 fn make_signatures(libraries: &[&[u8]], request: &[String]) -> Result<Answer, String> {
@@ -355,6 +411,7 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
     let included = bgh::signatures::libraries(image, &sets);
     let (pack, found) = packs::select(image);
     let language = pack.manifest().name;
+    let outline = pack.outline(image);
     if options.json {
         let mut fields = vec![
             ("format", Json::text(image.format.describe())),
@@ -370,6 +427,7 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
             ("language", Json::text(language)),
             ("confidence", Json::Number(found.score.into())),
             ("evidence", Json::list(found.evidence, Json::text)),
+            ("machine_code", Json::Bool(outline.is_none_or(|o| o.unreadable.is_none()))),
             ("symbols", Json::text(symbols(image))),
             (
                 "sections",
@@ -409,6 +467,12 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
     let _ = writeln!(out, "Language      {language} ({}% sure)", found.score);
     for e in &found.evidence {
         let _ = writeln!(out, "              {e}");
+    }
+    if let Some(o) = &outline {
+        let _ = writeln!(out, "Project       {}, {} parts, {} of them with a window", o.name, o.parts.len(), o.windows().count());
+        if let Some(why) = &o.unreadable {
+            let _ = writeln!(out, "              {why}");
+        }
     }
     let _ = writeln!(out, "Symbols       {}", symbols(image));
     let _ = writeln!(out, "Libraries     {}", if image.libraries.is_empty() { "none".into() } else { image.libraries.join(", ") });
@@ -546,14 +610,14 @@ fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: 
     }
     let output = decompiler.write_alone(&alone);
     let needed = output.functions.iter().filter(|f| !alone.functions.contains(&f.addr)).count();
-    let mut answer = source(program, output, options);
+    let mut answer = source(program, output, false, options);
     if !options.json {
         answer.text = format!("{}{needed} of them are there because the others need them.\n", answer.text);
     }
     Ok(answer)
 }
 
-fn source(program: &Program, output: Output, options: &Request) -> Answer {
+fn source(program: &Program, output: Output, whole: bool, options: &Request) -> Answer {
     let warning = unusable(&output.refused);
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();
@@ -592,6 +656,7 @@ fn source(program: &Program, output: Output, options: &Request) -> Answer {
         let jumps = if jumps > 0 { format!(" {jumps} use goto.") } else { String::new() };
         format!("{total} functions written.{jumps}{others}\n")
     };
+    files.extend(forms_text(program).filter(|_| whole).map(|t| (FORMS.to_string(), t)));
     files.push((REPORT.to_string(), format!("{}\n", Json::Object(report()))));
     Answer { text, files, warning, ..Answer::default() }
 }

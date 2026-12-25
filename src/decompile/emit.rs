@@ -1929,6 +1929,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let gotos = code.lines().filter(|l| l.trim_start().starts_with("goto ")).count();
     let level = if notes.is_empty() { "L2" } else { "L1" };
     let mut text = format!("// 0x{:x}, found by {}\n", body.addr, source.found.describe());
+    if let Some(known) = files.cx.program.outline.as_ref().and_then(|o| o.known(body.addr)).filter(|k| !k.role.is_empty()) {
+        let _ = writeln!(text, "// {}.", one_line(&known.role));
+    }
     if !notes.is_empty() {
         let _ = writeln!(text, "// Incomplete: {}.", notes.join("; "));
     }
