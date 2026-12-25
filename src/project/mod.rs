@@ -30,6 +30,10 @@ pub struct Project {
     pub comments: BTreeMap<u64, String>,
     /// For each function, new names of its parameters and local variables.
     pub locals: BTreeMap<u64, BTreeMap<String, String>>,
+    /// The feature of a function, by its name. `none` takes it out of all.
+    pub features: BTreeMap<u64, String>,
+    /// Other names for groups of functions, by their short name.
+    pub groups: BTreeMap<String, String>,
 }
 
 /// Tells programs apart. This is no protection against a forged one.
@@ -97,7 +101,7 @@ impl Project {
         if line.contains(['\n', '\r']) {
             return Err("a decision is written on one line".into());
         }
-        let count = self.structures.len() + self.functions.len() + self.variables.len() + self.comments.len() + self.locals.len();
+        let count = self.structures.len() + self.functions.len() + self.variables.len() + self.comments.len() + self.locals.len() + self.features.len() + self.groups.len();
         if count > MOST {
             return Err("this project is too large".into());
         }
@@ -116,8 +120,16 @@ impl Project {
             }
             return Ok(());
         }
-        if !matches!(kind, "function" | "variable" | "comment" | "local") {
-            return Err(format!("`{}` is not known. Lines start with function, variable, local, comment, struct or union", printable(kind)));
+        if kind == "group" {
+            let (id, title) = first_word(rest);
+            if id.is_empty() || title.is_empty() {
+                return Err("a group needs its short name, then its new name".into());
+            }
+            self.groups.insert(id.to_string(), title.to_string());
+            return Ok(());
+        }
+        if !matches!(kind, "function" | "variable" | "comment" | "local" | "feature") {
+            return Err(format!("`{}` is not known. Lines start with function, variable, local, comment, feature, group, struct or union", printable(kind)));
         }
         let (at, rest) = first_word(rest);
         let at = address(at)?;
@@ -128,6 +140,7 @@ impl Project {
             "function" => drop(self.functions.insert(at, rest.to_string())),
             "variable" => drop(self.variables.insert(at, rest.to_string())),
             "comment" => drop(self.comments.insert(at, rest.to_string())),
+            "feature" => drop(self.features.insert(at, rest.to_string())),
             _ => {
                 let (old, new) = first_word(rest);
                 for name in [old, new] {
@@ -156,6 +169,8 @@ impl Project {
         }
         let (at, name) = first_word(rest);
         let gone = match kind {
+            "group" => self.groups.remove(at).is_some(),
+            "feature" => self.features.remove(&address(at)?).is_some(),
             "function" => self.functions.remove(&address(at)?).is_some(),
             "variable" => self.variables.remove(&address(at)?).is_some(),
             "comment" => self.comments.remove(&address(at)?).is_some(),
@@ -182,11 +197,17 @@ impl Project {
         for (_, text) in &self.structures {
             let _ = writeln!(out, "{text}");
         }
-        let addresses = self.functions.keys().chain(self.variables.keys()).chain(self.comments.keys()).chain(self.locals.keys());
+        if !self.groups.is_empty() {
+            out.push('\n');
+        }
+        for (id, title) in &self.groups {
+            let _ = writeln!(out, "group {id} {title}");
+        }
+        let addresses = self.functions.keys().chain(self.variables.keys()).chain(self.comments.keys()).chain(self.locals.keys()).chain(self.features.keys());
         let addresses: std::collections::BTreeSet<u64> = addresses.copied().collect();
         for at in addresses {
             out.push('\n');
-            for (kind, list) in [("function", &self.functions), ("variable", &self.variables), ("comment", &self.comments)] {
+            for (kind, list) in [("function", &self.functions), ("variable", &self.variables), ("comment", &self.comments), ("feature", &self.features)] {
                 if let Some(text) = list.get(&at) {
                     let _ = writeln!(out, "{kind} 0x{at:x} {text}");
                 }

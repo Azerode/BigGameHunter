@@ -106,6 +106,12 @@ impl Document {
         inside.filter(|l| l.1.contains(&addr)).map(|l| l.0 - first).collect()
     }
 
+    /// Titles of the groups that a function is in.
+    pub fn features(&self, addr: u64) -> Vec<&str> {
+        let mine = self.view.features.iter().filter(|g| g.members.iter().any(|m| m.addr == addr));
+        mine.map(|g| g.title.as_str()).collect()
+    }
+
     pub fn name(&self, page: Page) -> &str {
         match page {
             Page::Function(f) => &self.view.functions[f].name,

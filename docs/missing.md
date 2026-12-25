@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with changes in the window.
+Last update: 25 December 2026, with the map of features.
 
 ## Reading programs
 
@@ -45,7 +45,9 @@ Last update: 25 December 2026, with changes in the window.
 
 ## Finding features
 
-- [ ] Map of features: files, network, cryptography, interface and others
+- [ ] Map of features: resources of Windows programs are not used, and a library built into the program without being recognised looks like its own code
+- [ ] Map of features: on ARM64, cryptography that is only known by numbers in the code is not found. Tables in the data are
+- [ ] Map of features: functions called through a pointer kept in a table are not linked to those that call them
 - [ ] Tracing a feature from a menu, a button or an exported function
 - [ ] Export of one feature alone
 - [ ] List of behaviours that matter for malware

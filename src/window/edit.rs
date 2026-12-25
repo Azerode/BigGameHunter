@@ -42,6 +42,10 @@ pub enum Question {
     Rename(Target, String),
     Declare(Target),
     Comment(u64),
+    /// The group of a function, by its address.
+    Feature(u64),
+    /// The name of a group, by its short name.
+    Group(String),
 }
 
 /// A small window with one line to fill in.
@@ -128,6 +132,8 @@ impl Editing {
             Question::Rename(_, name) => name.clone(),
             Question::Declare(target) => declared(&self.project, target, d),
             Question::Comment(at) => self.project.comments.get(at).cloned().unwrap_or_default(),
+            Question::Feature(at) => self.project.features.get(at).cloned().unwrap_or_else(|| d.features(*at).join(", ")),
+            Question::Group(id) => d.view.features.iter().find(|g| g.id == *id).map(|g| g.title.clone()).unwrap_or_default(),
         };
         self.dialog = Some(Dialog { question, text, error: None, fresh: true });
     }
@@ -241,13 +247,14 @@ fn declare(project: &Project, target: &Target, text: &str) -> Result<Project, St
     Ok(out)
 }
 
-fn comment(project: &Project, at: u64, text: &str) -> Result<Project, String> {
+/// The project with a decision made of a text, or without it when it is empty.
+fn decide(project: &Project, what: &str, known: bool, text: &str) -> Result<Project, String> {
     let mut out = project.clone();
     let text = one_line(text);
     if !text.is_empty() {
-        out.set(&format!("comment 0x{at:x} {text}"))?;
-    } else if project.comments.contains_key(&at) {
-        out.set(&format!("remove comment 0x{at:x}"))?;
+        out.set(&format!("{what} {text}"))?;
+    } else if known {
+        out.set(&format!("remove {what}"))?;
     }
     Ok(out)
 }
@@ -302,6 +309,8 @@ impl Dialog {
             Question::Declare(Target::Function(_)) => "Declaration of the function".into(),
             Question::Declare(_) => "Declaration of the variable".into(),
             Question::Comment(at) => format!("Comment at 0x{at:x}"),
+            Question::Feature(at) => format!("Feature of the function at 0x{at:x}"),
+            Question::Group(_) => "Name of the group".into(),
         }
     }
 
@@ -311,6 +320,8 @@ impl Dialog {
             Question::Declare(Target::Function(_)) => "In C, such as: int read(struct packet *p, int size). Leave it empty to remove it.",
             Question::Declare(_) => "In C, such as: struct packet *first. Leave it empty to remove it.",
             Question::Comment(_) => "Leave it empty to remove the comment.",
+            Question::Feature(_) => "The name of one group, new or not. `none` takes it out of all, and nothing leaves it to the analysis.",
+            Question::Group(_) => "Two groups with the same name become one. Leave it empty to go back to the first name.",
         }
     }
 
@@ -319,7 +330,9 @@ impl Dialog {
         match &self.question {
             Question::Rename(target, old) => rename(project, target, old, text, d).map(|(p, r)| (p, Some(r))),
             Question::Declare(target) => declare(project, target, text).map(|p| (p, None)),
-            Question::Comment(at) => comment(project, *at, text).map(|p| (p, None)),
+            Question::Comment(at) => decide(project, &format!("comment 0x{at:x}"), project.comments.contains_key(at), text).map(|p| (p, None)),
+            Question::Feature(at) => decide(project, &format!("feature 0x{at:x}"), project.features.contains_key(at), text).map(|p| (p, None)),
+            Question::Group(id) => decide(project, &format!("group {id}"), project.groups.contains_key(id), text).map(|p| (p, None)),
         }
     }
 }

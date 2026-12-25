@@ -1,6 +1,7 @@
 //! The window without a screen: it is drawn in memory, and clicks are simulated.
 
 use super::*;
+use bgh::features::{Feature, Member};
 use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn};
 use egui::epaint::Shape;
 use egui::{pos2, vec2, Event, Pos2, RawInput, Rect};
@@ -18,7 +19,10 @@ fn example() -> View {
         function(0x30, "puts", false, (0, 0), &[(0x30, "jmp [0x80]", None)]),
     ];
     let call = |from, site, name: &str, to| ShownCall { from, site, name: name.into(), to: Some(to) };
+    let member = |addr, why: &str| Member { addr, evidence: vec![why.into()], deduced: false };
+    let group = |id: &str, members| Feature { id: id.into(), title: id.to_uppercase(), members };
     View {
+        features: vec![group("text", vec![member(0x10, "calls puts at 0x1a")]), group("count", vec![member(0x20, "uses counter")])],
         program: (1, 2),
         summary: "Format  a test".into(),
         functions,
@@ -592,4 +596,29 @@ fn a_real_program_can_be_changed() {
     assert_eq!(project.functions[&at], "int grow(int amount)");
     assert_eq!(project.comments.len(), 1);
     assert!(!s.app.edit.unsaved());
+}
+
+#[test]
+fn features_limit_the_list_and_can_be_corrected() {
+    let mut s = editable(Path::new("/x/program.exe"));
+    s.click("Features (2)", "Features");
+    s.click("COUNT (1)", "COUNT");
+    assert!(s.sees("uses counter") && s.sees("Only: COUNT") && s.app.listed == [1]);
+    let link = s.texts.iter().filter(|t| t.0 == "helper").max_by(|a, b| a.1.top().total_cmp(&b.1.top())).unwrap().1;
+    s.press(link.center(), PointerButton::Primary);
+    assert!(s.sees("counter = a;"));
+    s.click("All", "All");
+    assert_eq!(s.app.listed, [0, 1]);
+    s.right_click("void helper(int a)", "helper");
+    s.click("Feature…", "Feature");
+    s.answer("Licence check");
+    assert_eq!(s.project(), "feature 0x20 Licence check");
+    s.right_click("TEXT (1)", "TEXT");
+    s.click("Rename the group…", "Rename");
+    s.answer("Messages");
+    assert_eq!(s.project(), "group text Messages; feature 0x20 Licence check");
+    s.right_click("TEXT (1)", "TEXT");
+    s.click("Rename the group…", "Rename");
+    s.answer("");
+    assert_eq!(s.project(), "feature 0x20 Licence check");
 }

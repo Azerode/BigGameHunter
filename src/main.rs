@@ -26,6 +26,8 @@ Usage:
   bgh disasm FILE --function NAME   machine code of one function
   bgh decompile FILE --out DIR      write the C source into DIR
   bgh calls FILE                    who calls what, with the address of each call
+  bgh features FILE                 what the program does: files, network, cryptography
+                                    and others, with the evidence
   bgh search FILE TEXT              look for a text in names, strings and C
   bgh packs list                    supported languages
   bgh signatures LIBRARY... --out FILE
@@ -190,11 +192,11 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "search"
         }
         ["search", ..] => return Err("`search` needs a file and a text. See `bgh --help`".into()),
-        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls"), file] => {
+        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features"), file] => {
             options.file = Some(file.into());
             c
         }
-        ["identify" | "functions" | "disasm" | "decompile" | "calls"] => return Err("which file? See `bgh --help`".into()),
+        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
     if options.out.is_some() && !matches!(command, "decompile" | "signatures" | "project-new") {
