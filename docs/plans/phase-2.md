@@ -192,3 +192,35 @@ A new module, `src/signatures`, holds all of it. The rest of the application onl
 - The static runtime of Microsoft compilers is not public, so its signatures cannot be made here. Anybody with Visual Studio can make them with the command above.
 - A library compiled with other options has other bytes, and is not recognised.
 - C++ libraries wait for the phase that reads C++.
+
+### Results of part 5
+
+Fifteen static programs of Debian and Ubuntu (`bash`, `busybox`, `zsh` and `sash`, on x64, x86 and ARM64), stripped by their distribution, were compared with the symbols that it publishes separately.
+
+- 19,596 library functions get a name, 723 to 1,884 in each program. 24 of these names are wrong: 0 to 3 in each program, and 9 in one built with a version of the library that is not included. In `busybox`, which only contains the C library, 91 to 95% of the library functions are named.
+- One function of these programs, out of about 21,000, was taken for a library function and hidden.
+- `bash` for Ubuntu 22.04 was built with version 2.34 of the GNU C library, which is not included. Only 40% of its library functions are named, and the rest is shown.
+- Lua, taught with `bgh signatures` from its public `.lib` files, is recognised in its DLL: 1,144 functions with Clang, 979 with Visual Studio 2022 in a debug build with incremental linking.
+- The search takes less than a second. The signatures add 2.3 MB to the executable.
+
+These programs showed other weaknesses, now corrected:
+
+- Functions whose address is only in the data, such as those of a table of commands, are found. `busybox` went from 3% of its functions to 85% on x86, 95% on ARM64 and 98% on x64.
+- `main` is found in static programs for x86 and ARM64.
+- A function that copies memory with vector registers is no longer thought to return a floating point number when many callers read an integer. 92% of the functions of `zsh` are complete, against 68% before.
+- When a program has its own `malloc` or `free`, they get the standard declaration.
+- The support functions of Linux programs are named and hidden without symbols.
+
+Known limits: those accepted above, and the ones in [what is missing](../missing.md).
+
+## Results of phase 2
+
+The exit test asks for 95% of the functions found and 80% written without `goto` on each architecture. On the fifteen programs above:
+
+| | Found | Without `goto` | Complete |
+| --- | --- | --- | --- |
+| x64 | 99% | 83% | 88% |
+| x86 | 94.5% | 87% | 86% |
+| ARM64 | 98% | 80% | 96% |
+
+On x86, all the missing functions are in `busybox`. Two thirds of those that are not found there are never used: nothing in the program refers to them. `bash` and `zsh` are at 100% on every architecture. ARM64 only just reaches the target for `goto`, and `bash` and `zsh` alone are at 76%.

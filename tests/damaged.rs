@@ -2,6 +2,7 @@
 
 mod common;
 
+use bgh::signatures;
 use bgh::image::{Arch, Image};
 use bgh::model::Program;
 use std::collections::BTreeMap;
@@ -104,6 +105,44 @@ fn damaged_symbols_never_crash() {
         image.debug = debug.iter().enumerate().map(change).collect();
         Some(image)
     });
+}
+
+#[test]
+fn damaged_libraries_never_crash() {
+    let Some(cc) = common::compiler() else { return };
+    let dir = common::scratch("damaged-libraries");
+    let mut compilers = vec![(cc, "-O2")];
+    let others = [("x86_64-w64-mingw32-gcc", "-O2"), ("i686-w64-mingw32-gcc", "-O2"), ("aarch64-linux-gnu-gcc", "-O2")];
+    compilers.extend(others.into_iter().filter(|c| common::installed(c.0)));
+    // Each time a program, one of its object files, and the signatures of it.
+    let mut originals = Vec::new();
+    for (i, (cc, flag)) in compilers.iter().enumerate() {
+        let source = common::programs().into_iter().find(|p| p.ends_with("numbers.c")).unwrap();
+        let (object, program) = (dir.join(format!("{i}.o")), dir.join(format!("{i}.exe")));
+        common::compile(cc, &[flag, "-c"], &source, &object).unwrap();
+        common::compile(cc, &[flag, "-s"], &source, &program).unwrap();
+        let object = std::fs::read(object).unwrap();
+        let library = signatures::read(&object, &|_| false).unwrap();
+        let set = signatures::Set::new("numbers", library.target, &[library]);
+        assert!(!set.signatures.is_empty());
+        originals.push((std::fs::read(program).unwrap(), object, signatures::encode(&set)));
+    }
+    let mut r = Random(1);
+    let mut used = 0;
+    for round in 0..3000 {
+        let (program, object, set) = &originals[round % originals.len()];
+        let areas = [HEADERS, (object.len().saturating_sub(2048), object.len())];
+        if let Ok(library) = signatures::read(&damage(object, &areas, &mut r), &|_| false) {
+            signatures::Set::new("damaged", library.target, &[library]);
+        }
+        if let Ok(set) = signatures::decode(&damage(set, &[(0, set.len())], &mut r)) {
+            let image = Image::load(program).unwrap();
+            let starts: Vec<u64> = image.unwind.iter().map(|u| u.0).collect();
+            signatures::search(&image, &[set], &starts);
+            used += 1;
+        }
+    }
+    assert!(used > 100, "only {used} damaged files were read");
 }
 
 /// Analyses damaged programs, and reports those that crash or take too long.

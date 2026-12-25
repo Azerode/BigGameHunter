@@ -1,7 +1,7 @@
 //! Finds the functions of a program that signatures describe.
 
 use super::{hash, weight, Change, Kind, Set, Signature, START};
-use crate::image::{Arch, Image};
+use crate::image::{Arch, Format, Image};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Default)]
@@ -13,8 +13,14 @@ pub struct Recognised {
     pub data: BTreeMap<u64, String>,
 }
 
-/// Fewer bytes than this prove nothing alone.
-const SURE: usize = 24;
+/// Shorter functions prove nothing alone: programs have the same ones. They are
+/// recognised between library functions, or when one of these calls them.
+const SURE: usize = 40;
+/// Still shorter ones, such as a single jump, prove nothing even there.
+const SOME: usize = 12;
+/// Functions looked at on each side, and those that must come from a library.
+const AROUND: usize = 4;
+const KNOWN: usize = 2;
 
 /// Address that a changed place of a function leads to.
 fn follow(image: &Image, function: u64, c: &Change) -> Option<u64> {
@@ -49,6 +55,27 @@ fn follow(image: &Image, function: u64, c: &Change) -> Option<u64> {
     }
 }
 
+/// Places in a section that a call may lead to, among them wrong ones.
+pub(super) fn called<'a>(image: &'a Image, section: u64, code: &'a [u8]) -> impl Iterator<Item = u64> + 'a {
+    let arm64 = image.arch == Arch::Arm64;
+    let call = move |at: &usize| if arm64 { at % 4 == 0 && code.get(at + 3).is_some_and(|b| b >> 2 == 0x25) } else { code[*at] == 0xe8 };
+    let (skip, kind) = if arm64 { (0, Kind::Branch) } else { (1, Kind::Relative) };
+    let target = move |at: usize| follow(image, section + at as u64, &Change { at: skip, size: 4, field: 0, kind, to: None });
+    (0..code.len()).filter(call).filter_map(target).filter(|&to| image.is_code(to))
+}
+
+/// Where a function goes when it is only a jump. Linkers make such functions to
+/// replace a part of a program without moving the others.
+fn jump(image: &Image, addr: u64) -> Option<u64> {
+    let code = image.bytes_at(addr);
+    let step = |at, kind| follow(image, addr, &Change { at, size: 4, field: 0, kind, to: None });
+    let to = match image.arch {
+        Arch::Arm64 => (code.get(3)? >> 2 == 5).then(|| step(0, Kind::Branch))?,
+        _ => (code.first()? == &0xe9).then(|| step(1, Kind::Relative))?,
+    };
+    to.filter(|&t| image.is_code(t))
+}
+
 struct Candidate<'a> {
     signature: &'a Signature,
     set: usize,
@@ -65,17 +92,24 @@ pub fn search(image: &Image, sets: &[Set], starts: &[u64]) -> Recognised {
         described.extend(set.signatures.iter().map(|s| (i, s.name.as_str())));
     }
     let starts: BTreeSet<u64> = starts.iter().copied().collect();
+    let order: Vec<u64> = starts.iter().copied().collect();
     // Names given so far, and the library of those that come from one.
     let mut names: HashMap<u64, (&str, Option<usize>)> = HashMap::new();
     let mut accepted: BTreeMap<u64, &Candidate> = BTreeMap::new();
     for _ in 0..12 {
         let mut next: BTreeMap<u64, &Candidate> = BTreeMap::new();
+        let between = |addr: u64| {
+            let Ok(i) = order.binary_search(&addr) else { return false };
+            let count = |part: &[u64]| part.iter().filter(|a| accepted.contains_key(a)).count();
+            count(&order[i.saturating_sub(AROUND)..i]) >= KNOWN && count(&order[i + 1..(i + 1 + AROUND).min(order.len())]) >= KNOWN
+        };
         for (&addr, list) in &candidates {
             // How well what each candidate leads to agrees with the rest.
             let mut scored: Vec<(i64, &Candidate)> = Vec::new();
             for c in list {
                 let (mut agree, mut differ) = (0, 0);
-                for &(to, name) in &c.leads {
+                // Every function of x86 starts with a call to one of these.
+                for &(to, name) in c.leads.iter().filter(|l| !l.1.contains(".get_pc_thunk.")) {
                     let own = candidates.get(&to);
                     match names.get(&to) {
                         Some((n, _)) if *n == name => agree += 2,
@@ -87,8 +121,8 @@ pub fn search(image: &Image, sets: &[Set], starts: &[u64]) -> Recognised {
                     }
                 }
                 let called = names.get(&addr).is_some_and(|(n, _)| *n == c.signature.name);
-                let certain = called || c.weight >= SURE || agree >= 2;
-                if differ * 2 <= agree.max(usize::from(certain)) && certain {
+                let certain = called || c.weight >= SURE || (c.weight >= SOME || agree > 0) && between(addr);
+                if certain && differ * 4 <= agree {
                     scored.push((agree as i64 - 3 * differ as i64 + 20 * i64::from(called), c));
                 }
             }
@@ -173,9 +207,26 @@ fn candidates<'a>(image: &Image, sets: &'a [Set], starts: &[u64]) -> BTreeMap<u6
             index.entry(shape(s)).or_default().entry(s.start).or_default().push((i, s));
         }
     }
+    let known: HashSet<u64> = starts.iter().copied().collect();
+    // Functions reached only by a jump, and that jump.
+    let jumps: HashMap<u64, u64> =
+        starts.iter().filter_map(|&a| Some((jump(image, a)?, a))).filter(|j| !known.contains(&j.0)).collect();
+    // Incremental linking for Windows makes them for every function.
+    let windows = image.format == Format::Pe;
+    let bodies: HashMap<u64, u64> = jumps.iter().map(|(&to, &from)| (from, to)).collect();
+    // Many functions of x86 start alike. What they lead to rules most of them
+    // out faster than their hash. Places just outside the program are possible,
+    // and zero stands for a missing function.
+    let first = image.sections.iter().map(|s| s.addr).min().unwrap_or(0).saturating_sub(0x1_0000);
+    let last = image.sections.iter().map(|s| s.addr.saturating_add(s.size)).max().unwrap_or(0).saturating_add(0x1_0000);
+    let possible = |start: u64, s: &Signature| {
+        let places = s.changes.iter().filter(|c| c.kind == Kind::Relative);
+        places.take(8).all(|c| follow(image, start, c).is_some_and(|to| to == 0 || (first..last).contains(&to)))
+    };
     let mut out = BTreeMap::new();
     for &addr in starts {
-        let code = image.bytes_at(addr);
+        let start = bodies.get(&addr).copied().unwrap_or(addr);
+        let code = image.bytes_at(start);
         let mut found: Vec<Candidate> = Vec::new();
         for (shape, signatures) in &index {
             let length = shape.last().map_or(0, |l| l.0 as usize);
@@ -186,11 +237,15 @@ fn candidates<'a>(image: &Image, sets: &'a [Set], starts: &[u64]) -> BTreeMap<u6
                 .collect();
             for &(set, s) in signatures.get(&(hash(first, &changes[..changes.len() - 1]) as u32)).into_iter().flatten() {
                 let Some(body) = code.get(..s.length as usize) else { continue };
-                if hash(body, &s.changes) != s.hash {
+                if !possible(start, s) || hash(body, &s.changes) != s.hash {
                     continue;
                 }
-                let leads: Vec<(u64, &str)> =
-                    s.changes.iter().filter_map(|c| Some((follow(image, addr, c)?, c.to.as_deref()?))).collect();
+                let lead = |c: &'a Change| {
+                    let to = follow(image, start, c)?;
+                    let passed = || jump(image, to).filter(|t| (windows || !known.contains(&to)) && known.contains(t));
+                    Some((jumps.get(&to).copied().or_else(passed).unwrap_or(to), c.to.as_deref()?))
+                };
+                let leads: Vec<(u64, &str)> = s.changes.iter().filter_map(lead).collect();
                 found.push(Candidate { signature: s, set, weight: weight(s.length, &s.changes), leads });
             }
         }

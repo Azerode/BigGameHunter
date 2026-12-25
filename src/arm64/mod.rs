@@ -408,6 +408,16 @@ impl Addresses {
             Op::Access(a) if a.load && !a.vector && a.size == 8 && a.second.is_none() => {
                 (a.t, self.place(a.address).and_then(read))
             }
+            // An address built from its parts, which can also be a mere number.
+            Op::Move { size: 8, d, value } => {
+                self.set(d, Some(value));
+                return None;
+            }
+            Op::MoveKeep { size: 8, d, value, by } => {
+                let rest = |a: u64| a & !(0xffff << by) | u64::from(value) << by;
+                self.set(d, self.get(d).map(rest));
+                return None;
+            }
             _ => {
                 let moved = self.moved_base(op);
                 written(op).into_iter().for_each(|r| self.set(r, None));

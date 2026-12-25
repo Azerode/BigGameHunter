@@ -55,7 +55,7 @@ const RUNTIME: &[&str] = &[
     "_unlock_file", "fesetenv", "wcrtomb", "mbrtowc", "wcsrtombs", "mbsrtowcs", "mbrlen", "sqrt", "pow", "fabs",
     "_initialize_onexit_table", "_register_onexit_function", "_execute_onexit_table", "_amsg_exit", "_onexit",
     "mingw_onexit", "__wgetmainargs", "exit", "abort", "at_quick_exit", "tzset", "_tzset", "duplicate_ppstrings", "_configthreadlocale", "_get_invalid_parameter_handler",
-    "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms",
+    "_set_invalid_parameter_handler", "_exit", "__chkstk", "___chkstk_ms", "__chkstk_ms",
     "__divdi3", "__udivdi3", "__moddi3", "__umoddi3", "__udivmoddi4", "__divmoddi4", "__stack_chk_fail_local",
     "setlocale_codepage_hack", "init_codepage_func", "msvcrt___lc_codepage_func",
     "rvOK", "sulp", "bigcomp", "decrease_scientific", "__strtold", "__strtodg", "optimize_alloc", "release_ptrs", "resize_wbuf", "cleanup_return", "in_ch", "back_ch", "__strtof", "get_va_nth", "strtod", "strtof", "log", "exp",
@@ -102,15 +102,23 @@ fn windows_start(program: &Program, entry: u64) -> Vec<(u64, String)> {
 /// Last value pushed by glibc start-up code before it calls __libc_start_main.
 fn pushed_main(program: &Program, start: &Function) -> Option<u64> {
     let image = &program.image;
+    // Static programs have no table that tells where it is, but this code
+    // computes it: call; add ebx, distance
+    let code: Vec<&Insn> = start.instructions().collect();
+    let computed = code.windows(2).find_map(|w| match (w[0].name, w[1].name, &w[1].operands[..]) {
+        ("call", "add", [Operand::Reg(_), Operand::Imm(v)]) => Some(w[1].addr.wrapping_add(*v as u64) & 0xffff_ffff),
+        _ => None,
+    });
     let from_got = |m: &Mem| match m.base {
-        Some(_) => image.got.map(|g| g.wrapping_add(m.disp as u64) & 0xffff_ffff),
+        Some(_) => computed.or(image.got).map(|g| g.wrapping_add(m.disp as u64) & 0xffff_ffff),
         None => Some(m.disp as u64),
     };
     let mut loaded = None;
     let mut pushed = None;
-    for insn in start.instructions() {
+    for insn in code {
         match (insn.name, &insn.operands[..]) {
             ("lea", [_, Operand::Mem(m)]) => loaded = from_got(m),
+            ("mov", [Operand::Reg(_), Operand::Imm(v)]) => loaded = Some(*v as u64),
             ("push", [Operand::Reg(_)]) => pushed = loaded.take(),
             ("push", [Operand::Imm(v)]) => pushed = Some(*v as u64),
             ("push", [Operand::Mem(m)]) => pushed = from_got(m).and_then(|a| image.read_uint(a, 4)),
@@ -121,6 +129,42 @@ fn pushed_main(program: &Program, start: &Function) -> Option<u64> {
     // It may only jump to the real one.
     let first = program.decode(main)?;
     Some(if first.name == "jmp" { first.target().unwrap_or(main) } else { main })
+}
+
+/// Functions that compilers add to every program for Linux, which run before and
+/// after its own code.
+fn linux_support(program: &Program) -> Vec<(u64, String)> {
+    let image = &program.image;
+    let section = |name: &str| image.sections.iter().find(|s| s.name == name).map(|s| s.addr);
+    let first = |list: &str| image.read_uint(section(list)?, image.abi.word().into()).filter(|&a| image.is_code(a));
+    let mut out: Vec<(u64, &str)> = Vec::new();
+    out.extend(section(".init").map(|a| (a, "_init")));
+    out.extend(section(".fini").map(|a| (a, "_fini")));
+    if let Some((addr, f)) = first(".fini_array").and_then(|a| Some((a, program.functions.get(&a)?))) {
+        // It starts with a check that it did not run already.
+        let checks = |i: &&Insn| match (i.word, &i.operands[..]) {
+            (0, [Operand::Mem(m), Operand::Imm(0)]) => i.name == "cmp" && m.size == 1,
+            (0, _) => false,
+            (word, _) => matches!(arm64::decode(word, i.addr), arm64::Op::Access(a) if a.load && a.size == 1),
+        };
+        if f.instructions().take(8).any(|i| checks(&i)) {
+            out.push((addr, "__do_global_dtors_aux"));
+            // Its counterpart only jumps to another one. Constructors with a
+            // priority can come before it.
+            let word = u64::from(image.abi.word());
+            let list = section(".init_array").into_iter().flat_map(|s| (0..3).map(move |i| s + i * word));
+            let places = list.filter_map(|at| image.read_uint(at, word)).filter(|&a| image.is_code(a));
+            let jumps = |a: &u64| {
+                let mut code = program.functions.get(a).into_iter().flat_map(|f| f.code.range(*a..)).map(|i| i.1.name);
+                code.find(|n| !matches!(*n, "endbr64" | "endbr32" | "nop")) == Some("jmp")
+            };
+            out.extend(places.filter(jumps).take(1).map(|a| (a, "frame_dummy")));
+            let calls = f.instructions().filter(|i| i.name == "call").filter_map(Insn::target);
+            let own = calls.filter(|t| program.functions.get(t).is_some_and(|f| f.forwards.is_none()));
+            out.extend(own.take(1).map(|a| (a, "deregister_tm_clones")));
+        }
+    }
+    out.into_iter().map(|(a, name)| (a, name.to_string())).collect()
 }
 
 /// A call with three arguments that were all read from memory.
@@ -181,7 +225,7 @@ fn first_argument_arm64(program: &Program, start: &Function) -> Option<u64> {
     }
     let main = known.get(0).filter(|&a| image.is_code(a))?;
     // It may only jump to the real one.
-    let mut code = (0..2).filter_map(|i| program.decode(main + i * 4)).skip_while(|i| i.name == "endbr64");
+    let mut code = (0..2).filter_map(|i| program.decode(main + i * 4)).skip_while(|i| matches!(i.name, "endbr64" | "nop"));
     Some(code.next().filter(|i| i.name == "jmp").and_then(|i| i.target()).unwrap_or(main))
 }
 
@@ -460,7 +504,7 @@ impl LanguagePack for CPack {
     fn is_invisible(&self, name: &str) -> bool {
         matches!(
             name,
-            "___chkstk_ms" | "__main" | "__chkstk" | "__alloca_probe"
+            "___chkstk_ms" | "__chkstk_ms" | "__main" | "__chkstk" | "__alloca_probe"
                 // Checks of Microsoft compilers: the stack pointer, the memory around arrays, the return address.
                 | "_RTC_CheckEsp" | "_RTC_CheckStackVars" | "__security_check_cookie"
         )
@@ -499,6 +543,9 @@ impl LanguagePack for CPack {
             let probes = instructions.windows(2).filter(|w| w[0].name == "call" && w[1].word == 0xcb2f_73ff);
             let probes: BTreeSet<u64> = probes.filter_map(|w| w[0].target()).collect();
             out.extend(probes.into_iter().map(|a| (a, "__chkstk".to_string())));
+        }
+        if image.format == Format::Elf {
+            out.extend(linux_support(program));
         }
         let Some(entry) = image.entry else { return out };
         if image.format == Format::Pe {

@@ -13,8 +13,8 @@ pub use file::{decode, encode};
 pub use library::{read, Library};
 pub use search::{search, Recognised};
 
-use crate::image::{Arch, Format, Image};
-use std::collections::HashMap;
+use crate::image::{Arch, Format, Image, SymbolKind};
+use std::collections::{BTreeMap, HashMap};
 
 /// What a library is made for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +123,24 @@ fn weight(length: u32, changes: &[Change]) -> usize {
         at = at.max(c.at + u32::from(c.size));
     }
     (free + length.saturating_sub(at)) as usize
+}
+
+/// Libraries included in a program, with the number of functions recognised
+/// among those that its tables list or that a call seems to lead to. This needs
+/// no analysis of the program.
+pub fn libraries(image: &Image, sets: &[Set]) -> BTreeMap<String, usize> {
+    let listed = image.symbols.iter().filter(|s| matches!(s.kind, SymbolKind::Function)).map(|s| s.addr);
+    let mut starts: Vec<u64> = image.unwind.iter().map(|u| u.0).chain(listed).chain(image.entry).collect();
+    for s in image.sections.iter().filter(|s| s.exec) {
+        starts.extend(search::called(image, s.addr, &s.data));
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let mut out = BTreeMap::new();
+    for set in search(image, sets, &starts).names.into_values().filter_map(|n| n.1) {
+        *out.entry(sets[set].library.clone()).or_default() += 1;
+    }
+    out
 }
 
 impl Set {

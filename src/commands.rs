@@ -158,7 +158,7 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
 
 fn analyse(image: Image, sets: Vec<Set>, command: &str, options: &Request) -> Result<Answer, String> {
     if command == "identify" {
-        return Ok(identify(&image, options));
+        return Ok(identify(&image, sets, options));
     }
     if !matches!(image.arch, Arch::X64 | Arch::X86 | Arch::Arm64) {
         return Err(format!(
@@ -192,6 +192,9 @@ fn make_signatures(libraries: &[&[u8]], request: &[String]) -> Result<Answer, St
     }
     let set = Set::new(name, target, &read);
     let count = set.signatures.len();
+    if count == 0 {
+        return Err("there is no code to recognise in it. The library may only describe a DLL".into());
+    }
     let text = format!("{count} signatures of {name}, for {} programs on {}\n", target.format.describe(), target.arch.describe());
     Ok(Answer { text, data: bgh::signatures::encode(&set), ..Answer::default() })
 }
@@ -233,7 +236,9 @@ fn list_packs(options: &Request) -> Answer {
     text(out)
 }
 
-fn identify(image: &Image, options: &Request) -> Answer {
+fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
+    sets.extend(bgh::signatures::included(image));
+    let included = bgh::signatures::libraries(image, &sets);
     let (pack, found) = packs::select(image);
     let language = pack.manifest().name;
     if options.json {
@@ -266,6 +271,12 @@ fn identify(image: &Image, options: &Request) -> Answer {
             ),
             ("libraries", Json::list(&image.libraries, Json::text)),
             (
+                "included",
+                Json::list(&included, |(name, count)| {
+                    Json::Object(vec![("library", Json::text(name)), ("functions", Json::Number(*count as u64))])
+                }),
+            ),
+            (
                 "imports",
                 Json::list(image.imports.values(), |i| {
                     Json::Object(vec![("name", Json::text(&i.name)), ("library", Json::text(&i.library))])
@@ -290,6 +301,9 @@ fn identify(image: &Image, options: &Request) -> Answer {
         out.push_str("              This is a .NET program; this version cannot read its code\n");
     }
     let _ = writeln!(out, "Libraries     {}", if image.libraries.is_empty() { "none".into() } else { image.libraries.join(", ") });
+    for (i, (name, count)) in included.iter().enumerate() {
+        let _ = writeln!(out, "{:<13} {name}, {count} functions recognised", if i == 0 { "Included" } else { "" });
+    }
     let _ = writeln!(out, "Imports       {}", image.imports.len());
     out.push_str("Sections\n");
     for s in &image.sections {
@@ -332,6 +346,7 @@ fn functions(program: &Program, chosen: Option<&Function>, options: &Request) ->
                 ("instructions", Json::Number(f.code.len() as u64)),
                 ("found_by", Json::text(f.found.describe())),
                 ("runtime", Json::Bool(!own.contains(&f.addr))),
+                ("library", Json::Bool(f.library)),
             ])
         }));
     }
@@ -341,7 +356,7 @@ fn functions(program: &Program, chosen: Option<&Function>, options: &Request) ->
     }
     let hidden = program.functions.len() - shown.len();
     if hidden > 0 && chosen.is_none() {
-        let _ = writeln!(out, "{hidden} functions added by the compiler are hidden; --all shows them");
+        let _ = writeln!(out, "{hidden} functions of libraries or added by the compiler are hidden; --all shows them");
     }
     text(out)
 }
