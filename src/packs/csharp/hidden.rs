@@ -7,6 +7,7 @@
 use super::body::all_uses;
 use super::machine::{follow, is_machine, started, Form};
 use super::locals::{mentioned_in, starts_with};
+use crate::dotnet::dynamic::prepare;
 pub use crate::dotnet::given::local_function as local_name;
 use crate::dotnet::code::Body;
 use crate::dotnet::lift::{lift, End, Lifted};
@@ -181,7 +182,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
     /// that its object is that of the method around it.
     pub fn raw(&mut self, method: usize, same: bool) -> Result<(Body, Lifted, BTreeSet<VarId>), Refused> {
         let a = self.a;
-        let body = a.body(method).ok_or("a method without code")?;
+        let body = prepare(a, a.body(method).ok_or("a method without code")?);
         let mut lifted = lift(a, method, &body);
         let start = self.vars.len();
         let mut found = std::mem::take(&mut lifted.vars);

@@ -7,6 +7,7 @@ mod comments;
 mod declare;
 mod hidden;
 mod infer;
+mod late;
 mod library;
 mod lines;
 mod locals;

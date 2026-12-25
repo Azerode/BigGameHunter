@@ -25,7 +25,7 @@ impl Assembly<'_> {
             Type::I => "native int",
             Type::U => "native uint",
             Type::Text => "string",
-            Type::Object => "object",
+            Type::Object | Type::Dynamic => "object",
             Type::Reference => "typedref",
             Type::Null => "null",
             Type::Unknown => "?",

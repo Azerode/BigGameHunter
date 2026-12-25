@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with C# as it was written.
+Last update: 25 December 2026, with features and projects for C#.
 
 ## Reading programs
 
@@ -32,9 +32,13 @@ Last update: 25 December 2026, with C# as it was written.
 - [ ] `yield` and `async` of programs built with Mono: the code is there, with the classes that the compiler adds
 - [ ] Texts with `$"{value}"` that are written to a buffer. The others are found
 - [ ] Symbols of old versions of Mono (`.mdb`). PDB files are read, those of today and those of Windows. Without symbols, the names are made from the types
-- [ ] Features, behaviours, menus and buttons, export of one feature, and the bundle for an AI
-- [ ] Projects: changing names, types and comments
-- [ ] Programs published as a single file, or with a small native starter: open the `.dll` next to the starter instead
+- [ ] Features: texts that the code decrypts are only found in machine code
+- [ ] Menus and buttons: texts of WPF windows, which are in a format of their own (BAML), and texts of Windows Forms that are translated, which are in resources. The control still shows its event and its method
+- [ ] Projects: types cannot be changed, since the program says them. Neither can names that the language, a library or `dynamic` looks for
+- [ ] Window: choosing another library inside a program published as a single file. `--inside NAME` does it from the command line
+- [ ] Programs compiled in advance to machine code (Native AOT) are shown as C
+- [ ] Export of one feature: 34 of 48 methods taken from real libraries compile at once
+- [ ] `dynamic`: `x++` comes back as `x += 1`, an element of an array of `dynamic` keeps a conversion, and `Func<dynamic, dynamic>` for a local variable comes back as `Func<object, object>`
 - [ ] Programs whose names or code were scrambled on purpose (obfuscated)
 - [ ] Constants by name for libraries other than .NET, Windows Forms and WPF. The others appear as numbers
 - [ ] The C# of large libraries does not compile at once: 0 to 74 errors each on twelve libraries of .NET, about half of them because C# only allows spans in `async` methods since version 13. The others are mostly the rules on references that must not outlive their variable

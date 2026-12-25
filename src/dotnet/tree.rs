@@ -162,6 +162,8 @@ pub enum Kind {
     Not(Box<Expr>),
     /// Different from zero, false or null.
     Truth(Box<Expr>),
+    /// An argument given by its name.
+    Named(String, Box<Expr>),
     /// `unsigned` and `checked` for the numbers that the instruction expects.
     Binary { op: Op, unsigned: bool, checked: bool, left: Box<Expr>, right: Box<Expr> },
     /// For numbers with a decimal point, `unsigned` also accepts those that
@@ -297,7 +299,7 @@ impl Expr {
         use Kind::*;
         match &self.kind {
             Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Fresh(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
-            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
+            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Named(_, e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter().chain(&a.args).collect(),
             Filled(a, i) => std::iter::once(&**a).chain(i).collect(),
@@ -321,7 +323,7 @@ impl Expr {
         use Kind::*;
         match &mut self.kind {
             Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Fresh(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
-            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
+            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Named(_, e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter_mut().chain(&mut a.args).collect(),
             Filled(a, i) => std::iter::once(&mut **a).chain(i).collect(),

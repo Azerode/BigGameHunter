@@ -103,3 +103,12 @@ Phases 3 and 4 only work on machine code. This part gives them to .NET programs,
 - Texts that the code decrypts are only found in machine code.
 - Texts of WPF windows are in a format of their own, which is not read: the control shows its event and its method.
 - Types are not changed by a project: the program says them already.
+
+### Results of part 3
+
+- **Features.** The commands `features`, `behaviours` and `triggers` were tried on more than 150 libraries of .NET and on a real Windows Forms program, without a failure.
+- **Export.** Eleven test programs, exported from their start with only what it needs, compile again and do the same. Of 48 methods taken from real libraries, 34 compile at once.
+- **Projects.** Every name of the eleven programs was changed, with a comment on each. They compile again and do the same. A name that the language, a library or `dynamic` looks for is refused, with the reason.
+- **Single files.** Tried on two published programs, one of them compressed, with 169 libraries inside. The C# is the same as from the `.dll`.
+- **`dynamic` and `required`.** The code that the compiler adds around each operation disappears, also with `await`. In eight real libraries that use `dynamic`, none is left.
+- **Damaged files.** All of this was added to the test on damaged programs. It found one error, now fixed.

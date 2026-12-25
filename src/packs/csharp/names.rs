@@ -315,6 +315,7 @@ impl<'a> Names<'a> {
                 if *t == Type::I { "IntPtr" } else { "UIntPtr" }
             }
             Type::Text => "string",
+            Type::Dynamic => "dynamic",
             Type::Object | Type::Null | Type::Unknown => "object",
             Type::Reference => {
                 self.spaces.borrow_mut().insert("System".into());

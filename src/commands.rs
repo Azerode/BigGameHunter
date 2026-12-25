@@ -10,6 +10,7 @@ use bgh::features::{features, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
 use bgh::packs;
+use bgh::dotnet::packed;
 use bgh::project::{fingerprint, Project};
 use bgh::signatures::Set;
 use std::collections::BTreeSet;
@@ -35,6 +36,8 @@ pub const PROJECT: &str = "--project-file";
 pub const DECISION: &str = "--decision";
 /// How to call the program in a bundle.
 pub const PROGRAM: &str = "--program-name";
+/// Which library of a .NET program that is only one file.
+pub const INSIDE: &str = "--inside";
 /// What to search.
 pub const TEXT: &str = "--text";
 
@@ -136,13 +139,38 @@ pub struct Request<'a> {
     pub text: &'a str,
     /// Name of the file under study.
     pub program: &'a str,
+    /// The libraries of a .NET program that is only one file.
+    pub packed: &'a [String],
+}
+
+/// The library to study in a .NET program that is only one file.
+struct Unpacked {
+    bytes: Vec<u8>,
+    /// Names of all the libraries.
+    names: Vec<String>,
+    symbols: Option<Vec<u8>>,
+}
+
+fn unpack(input: &[u8], wanted: Option<&str>) -> Result<Option<Unpacked>, String> {
+    let Some(files) = packed::files(input) else {
+        return if wanted.is_some() { Err("--inside is for .NET programs that contain their libraries, and this is not one".into()) } else { Ok(None) };
+    };
+    let names: Vec<String> = files.iter().filter(|f| f.is_library()).map(|f| f.name.clone()).collect();
+    let chosen = match wanted {
+        Some(name) => Some(packed::find(&files, name).ok_or_else(|| format!("no library `{name}` is inside. There are: {}", names.join(", ")))?),
+        None => packed::main(&files),
+    };
+    let Some(chosen) = chosen else { return Ok(None) };
+    let bytes = chosen.read(input).ok_or_else(|| format!("{}, inside this program, is damaged", chosen.name))?;
+    let symbols = chosen.name.rsplit_once('.').and_then(|n| packed::find(&files, &format!("{}.pdb", n.0))).and_then(|f| f.read(input));
+    Ok(Some(Unpacked { bytes, names, symbols }))
 }
 
 pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     let has = |flag: &str| request.iter().any(|a| a == flag);
     let value = |flag: &str| request.iter().position(|a| a == flag).and_then(|i| request.get(i + 1)).map(String::as_str);
-    let options =
-        Request { json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), feature: value("--feature"), trigger: value("--trigger"), depth: value("--depth"), for_ai: has("--for-ai"), part_size: value("--part-size"), program: value(PROGRAM).unwrap_or("program"), text: value(TEXT).unwrap_or_default() };
+    let mut options =
+        Request { packed: &[], json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), feature: value("--feature"), trigger: value("--trigger"), depth: value("--depth"), for_ai: has("--for-ai"), part_size: value("--part-size"), program: value(PROGRAM).unwrap_or("program"), text: value(TEXT).unwrap_or_default() };
     let command = request.first().map_or("", String::as_str);
     if command == "packs" {
         return Ok(list_packs(&options));
@@ -182,6 +210,12 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
         }
         return Ok(Answer { data: project.write().into_bytes(), ..Answer::default() });
     }
+    let unpacked = unpack(input, value(INSIDE))?;
+    if let Some(u) = &unpacked {
+        options.packed = &u.names;
+        symbols = symbols.or(u.symbols.as_deref().map(|s| (BESIDE, s)));
+    }
+    let input = unpacked.as_ref().map_or(input, |u| &u.bytes);
     let mut image = Image::load(input).map_err(|e| e.to_string())?;
     if command == "project-new" {
         return Ok(Answer { data: Project::new(input).write().into_bytes(), ..Answer::default() });
@@ -189,7 +223,7 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     if project.as_ref().is_some_and(|p| p.program != fingerprint(input)) {
         return Err("this project was made for another program, or another version of it".into());
     }
-    let mut warning = None;
+    let mut warning = packed::only_starts(input).then(|| "this program only starts a .NET library, a .dll file of the same name that has all the code: open that one".to_string());
     if let Some((how, symbols)) = symbols {
         match image.attach_symbols(symbols) {
             Ok(()) => {}

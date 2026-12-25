@@ -5,12 +5,14 @@
 pub mod attributes;
 pub mod code;
 pub mod disasm;
+pub mod dynamic;
 pub mod flow;
 pub mod given;
 pub mod lift;
 pub mod made;
 pub mod names;
 pub mod needs;
+pub mod packed;
 pub mod setup;
 pub mod shape;
 pub mod signature;
@@ -170,6 +172,10 @@ pub struct Assembly<'a> {
     pub libraries: Vec<String>,
     pub types: Vec<TypeDef>,
     pub library_types: Vec<LibraryType>,
+    /// Types that only help to do operations on `dynamic` values.
+    pub described: BTreeSet<usize>,
+    /// Names that the code only looks for when it runs.
+    pub late: BTreeSet<String>,
     /// The type of each row of `TypeRef`.
     refs: Vec<Type>,
     pub fields: Vec<Field>,
@@ -231,6 +237,8 @@ impl<'a> Assembly<'a> {
             libraries: (1..=count(tables::ASSEMBLY_REF)).map(|r| tables.text(tables::ASSEMBLY_REF, r, 6)).collect(),
             types: Vec::new(),
             library_types,
+            described: BTreeSet::new(),
+            late: BTreeSet::new(),
             refs,
             fields: Vec::new(),
             methods: Vec::new(),
@@ -253,7 +261,13 @@ impl<'a> Assembly<'a> {
         out.find_addresses();
         out.load_types();
         out.load_members();
+        // Even an empty program has one, for what is in no other.
+        if out.types.is_empty() {
+            return Err("this .NET program has no types".into());
+        }
+        out.mark_dynamic();
         out.find_values();
+        out.find_described();
         let entry = Row::of_token(entry);
         let own = entry.table == tables::METHOD && flags & 0x10 == 0 && (1..=out.methods.len()).contains(&(entry.row as usize));
         out.entry = own.then(|| entry.row as usize - 1);
@@ -527,6 +541,7 @@ impl<'a> Assembly<'a> {
         let (ty, _) = self.read(t.blob(row.table, row.row, 2), |s| s.field())?;
         let name = t.text(row.table, row.row, 1);
         let own = self.own(&owner).and_then(|d| d.fields.clone().find(|f| self.fields[*f].name == name));
+        let ty = own.map(|f| &self.fields[f].ty).filter(|t| **t == ty).cloned().unwrap_or(ty);
         Some(FieldRef { ty: ty.with(owner.generic_args(), &[]), owner, name, own })
     }
 
@@ -558,6 +573,8 @@ impl<'a> Assembly<'a> {
                     m.name == name && m.signature.params == signature.params && m.signature.returns == signature.returns && m.signature.generics == signature.generics
                 };
                 let own = self.own(&owner).and_then(|d| d.methods.clone().find(same));
+                // It says more than the call.
+                let signature = own.map(|m| &self.methods[m].signature).filter(|s| **s == signature).cloned().unwrap_or(signature);
                 Some(MethodRef { owner, name, signature, args: Vec::new(), own })
             }
             tables::METHOD_SPEC => {

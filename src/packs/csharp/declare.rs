@@ -24,7 +24,7 @@ const ADDED: &[&str] = &[
     "TupleElementNamesAttribute", "DynamicAttribute", "DecimalConstantAttribute", "DefaultMemberAttribute", "ParamArrayAttribute", "FixedBufferAttribute",
     "RequiredMemberAttribute", "CompilerFeatureRequiredAttribute", "NativeIntegerAttribute", "ScopedRefAttribute", "RefSafetyRulesAttribute", "UnverifiableCodeAttribute",
     "EmbeddedAttribute", "SecurityPermissionAttribute", "CompilationRelaxationsAttribute", "RuntimeCompatibilityAttribute", "DebuggableAttribute", "TypeForwardedToAttribute",
-    "ParamCollectionAttribute", "SetsRequiredMembersAttribute", "PreserveBaseOverridesAttribute", "ObsoleteAttribute", "InAttribute", "OutAttribute", "OptionalAttribute",
+    "ParamCollectionAttribute", "PreserveBaseOverridesAttribute", "InAttribute", "OutAttribute", "OptionalAttribute",
 ];
 
 mod flag {
@@ -115,7 +115,7 @@ impl<'a> Declarer<'a> {
         let t = &self.a.types[index];
         let row = index as u32 + 1;
         let empty = t.methods.is_empty() && t.fields.clone().all(|f| self.a.fields[f].data.is_some());
-        t.name.ends_with(">e__FixedBuffer") || t.name == "<Module>" && t.methods.is_empty() && t.fields.is_empty()
+        t.name.ends_with(">e__FixedBuffer") || self.a.described.contains(&index) || t.name == "<Module>" && t.methods.is_empty() && t.fields.is_empty()
             || t.name.starts_with("<PrivateImplementationDetails>") && empty
             || self.a.has_attribute(tables::TYPE_DEF, row, "Microsoft.CodeAnalysis", "EmbeddedAttribute")
     }
@@ -172,6 +172,13 @@ impl<'a> Declarer<'a> {
     fn attribute(&self, attribute: &Attribute, target: &str, p: &Printer) -> Option<String> {
         if matches!(attribute.made_by.owner, Type::Named(id, _) if ADDED.contains(&self.a.names_of(id).1)) {
             return None;
+        }
+        // The compiler refuses some things to old versions of itself with this.
+        if let (Some(Value::Text(why)), Type::Named(id, _)) = (attribute.values.first(), &attribute.made_by.owner) {
+            let of_compiler = ["Constructors of types with required members", "Types with embedded references"];
+            if self.a.names_of(*id).1 == "ObsoleteAttribute" && of_compiler.iter().any(|t| why.starts_with(t)) {
+                return None;
+            }
         }
         let name = p.ty(&attribute.made_by.owner);
         let mut given: Vec<String> = attribute.values.iter().map(|v| self.value(v, p)).collect();
@@ -599,6 +606,9 @@ impl<'a> Declarer<'a> {
                 if field.flags & flag::READONLY != 0 {
                     words.push_str("readonly ");
                 }
+                if self.is_required(tables::FIELD, f as u32 + 1) {
+                    words.push_str("required ");
+                }
                 if field.marks.iter().any(|m| a.names_of(*m).1 == "IsVolatile") {
                     words.push_str("volatile ");
                 }
@@ -883,6 +893,11 @@ impl<'a> Declarer<'a> {
         out.line(&format!("[DllImport({text})]"));
     }
 
+    /// Whether the code that makes the object must fill this member.
+    fn is_required(&self, table: u8, row: u32) -> bool {
+        self.a.has_attribute(table, row, "System.Runtime.CompilerServices", "RequiredMemberAttribute")
+    }
+
     fn property(&mut self, index: usize, n: usize, first: &HashMap<usize, Initial>, codes: &mut HashMap<usize, Code>, out: &mut Lines) {
         let a = self.a;
         let property = &a.types[index].properties[n];
@@ -909,7 +924,7 @@ impl<'a> Declarer<'a> {
             name = format!("{}.{name}", p.ty(&e.owner));
         }
         let field = a.types[index].fields.clone().find(|f| self.auto.contains(f) && self.names.fields[*f] == self.names.properties[index][n]);
-        let modifiers = self.modifiers(main);
+        let modifiers = format!("{}{}", self.modifiers(main), if self.is_required(tables::PROPERTY, property.row) { "required " } else { "" });
         // Accessors cannot be `unsafe`, but the whole property can.
         let head = |is_unsafe: bool| format!("{modifiers}{}{ty} {name}", if is_unsafe { "unsafe " } else { "" });
         let parts: Vec<(usize, &str)> = [(property.getter, "get"), (property.setter, "set")].into_iter().filter_map(|(m, w)| m.map(|m| (m, w))).collect();

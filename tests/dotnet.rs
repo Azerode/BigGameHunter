@@ -22,7 +22,7 @@ fn build(test: &str, name: &str) -> Option<PathBuf> {
 
 /// The programs of the tests, and whether the compiler of Mono knows enough of
 /// the language for them.
-const PROGRAMS: [(&str, bool); 10] = [
+const PROGRAMS: [(&str, bool); 11] = [
     ("Flow", true),
     ("Values", true),
     ("Objects", true),
@@ -33,6 +33,7 @@ const PROGRAMS: [(&str, bool); 10] = [
     ("Machines", false),
     ("Made", false),
     ("Modern", false),
+    ("Dynamic", false),
 ];
 
 /// How to compile a program.
@@ -147,7 +148,7 @@ fn commands_answer_for_dotnet_programs() {
 /// Names of what the libraries declare come from a list inside the program.
 #[test]
 fn sources_have_names_of_the_libraries() {
-    let Some(file) = build("dotnet-names", "Values") else { return };
+    let Some(file) = build("dotnet-libraries", "Values") else { return };
     let (ok, text, _) = bgh(&["decompile", file.to_str().unwrap()]);
     assert!(ok && text.contains(".IndexOf(\"b\", StringComparison.OrdinalIgnoreCase)"), "{text}");
 }
@@ -160,6 +161,7 @@ fn sources_read_as_they_were_written() {
     for (name, expected) in [
         ("Lambdas", &["return n * factor + total + calls;", "() => total", "Items.ForEach(x => "][..]),
         ("Machines", &["yield break;", "yield return n * 2;", "await Task.Yield();", "async n =>", ".ConfigureAwait(false)", "using (Resource "]),
+        ("Dynamic", &["box.Size += 4;", "box.Opened += ", "if (a > b || a == b)", "if (a != null && a < 100)", "await (dynamic)Task.Delay(1);", "public required string Name { get; init; }"]),
         ("Sugar", &["foreach (DictionaryEntry ", "lock (gate)", "lock (typeof(Program))", "using (new Door(\"one\"))", "using (Key "]),
         ("Made", &[
             "{(n > 3 ? \"many\" : \"few\")}",
@@ -370,4 +372,76 @@ fn names_can_change() {
         });
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// Data as `inflate` accepts it, although nothing is smaller.
+fn stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let count = data.chunks(0xffff).count();
+    for (i, c) in data.chunks(0xffff).enumerate() {
+        out.push(u8::from(i + 1 == count));
+        out.extend((c.len() as u16).to_le_bytes());
+        out.extend((!(c.len() as u16)).to_le_bytes());
+        out.extend(c);
+    }
+    out
+}
+
+/// A program published as one file, as .NET 6 and later write it.
+fn one_file(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    const MARK: &str = "8b1202b96a612038727b930214d7a03213f5b9e6efae3318ee3b2dce24b36aae";
+    let mut out = b"\x7fELF".to_vec();
+    out.resize(64, 0);
+    let place = out.len();
+    out.extend([0; 8]);
+    out.extend((0..32).map(|i| u8::from_str_radix(&MARK[2 * i..2 * i + 2], 16).unwrap()));
+    let mut list = Vec::new();
+    for n in [6u32, 0, files.len() as u32] {
+        list.extend(n.to_le_bytes());
+    }
+    list.extend(b"\x04test");
+    list.extend([0; 40]);
+    for (name, bytes) in files {
+        let small = stored(bytes);
+        for n in [out.len(), bytes.len(), small.len()] {
+            list.extend((n as u64).to_le_bytes());
+        }
+        list.extend([1, name.len() as u8]);
+        list.extend(name.as_bytes());
+        out.extend(small);
+    }
+    let at = out.len() as u64;
+    out[place..place + 8].copy_from_slice(&at.to_le_bytes());
+    out.extend(list);
+    out
+}
+
+#[test]
+fn a_program_can_be_one_file() {
+    let Some(program) = build("dotnet-one-file", "Sugar") else { return };
+    let dir = program.parent().unwrap();
+    let other = dir.join("other.dll");
+    DotNet::all()[0].compile(&common::dotnet_source("Flow"), &other, true).unwrap();
+    let read = |p: &Path| std::fs::read(p).unwrap();
+    let all = [("other.dll", read(&other)), ("app.dll", read(&program)), ("app.runtimeconfig.json", b"{}".to_vec())];
+    let packed = dir.join("packed");
+    std::fs::write(&packed, one_file(&all)).unwrap();
+    let source = |file: &Path, more: &[&str]| {
+        let (ok, text, error) = bgh(&[&["decompile", file.to_str().unwrap()], more].concat());
+        assert!(ok, "{error}");
+        text
+    };
+    assert_eq!(source(&packed, &[]), source(&program, &[]));
+    assert_eq!(source(&packed, &["--inside", "other"]), source(&other, &[]));
+    let (_, text, _) = bgh(&["identify", packed.to_str().unwrap()]);
+    assert!(text.contains("contains 2 libraries: other.dll, app.dll"), "{text}");
+    let (ok, _, error) = bgh(&["identify", packed.to_str().unwrap(), "--inside", "absent"]);
+    assert!(!ok && error.contains("no library `absent` is inside"), "{error}");
+    let (ok, _, error) = bgh(&["identify", program.to_str().unwrap(), "--inside", "app"]);
+    assert!(!ok && error.contains("this is not one"), "{error}");
+    // Without a list of files, a program only starts the library next to it.
+    let mut host = one_file(&[]);
+    host[64..72].fill(0);
+    std::fs::write(dir.join("other"), host).unwrap();
+    assert_eq!(source(&dir.join("other"), &[]), source(&other, &[]));
 }

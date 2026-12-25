@@ -5,7 +5,7 @@ use super::coerce::Typer;
 use super::lines::Lines;
 use super::names::{bare, valid, Names, Scope};
 use crate::dotnet::attributes::Value;
-use crate::dotnet::signature::{Type, TypeId};
+use crate::dotnet::signature::{Type, TypeId, DYNAMIC};
 use super::library;
 use super::infer::{deducible, extends};
 use crate::dotnet::made::CLONE;
@@ -317,7 +317,7 @@ impl Printer<'_> {
             },
             Kind::Neg(a) => (format!("-{}", self.prefixed(a)), UNARY),
             Kind::BitNot(a) => (format!("~{}", self.at(a, UNARY)), UNARY),
-            Kind::Not(a) | Kind::Truth(a) => (format!("!{}", self.at(a, UNARY)), UNARY),
+            Kind::Not(a) => (format!("!{}", self.at(a, UNARY)), UNARY),
             Kind::Binary { op, checked, left, right, .. } => self.binary(*op, *checked, left, right),
             Kind::Compare { test, left, right, .. } => self.compare(*test, left, right),
             Kind::Both(a, b) => (format!("{} && {}", self.at(a, BOTH), self.at(b, BOTH)), BOTH),
@@ -362,6 +362,12 @@ impl Printer<'_> {
                 if *checked { (format!("checked({text})"), PRIMARY) } else { (text, UNARY) }
             }
             // Generic code converts twice.
+            // Without its type, a value whose members are looked for later would
+            // change what the operations around it do.
+            Kind::Cast(a) if e.ty.is_dynamic() && !a.ty.is_dynamic() => (cast("dynamic", self.at(a, UNARY), self.at(a, UNARY).starts_with('-')), UNARY),
+            Kind::Cast(a) if a.ty.is_dynamic() && !e.ty.is_dynamic() => (cast(&self.ty(&e.ty), self.settled(a, UNARY), false), UNARY),
+            Kind::Truth(a) => self.expr(a),
+            Kind::Named(name, a) => (format!("{}: {}", valid(name), self.at(a, ASSIGN)), ASSIGN),
             Kind::Cast(a) if a.ty == e.ty => match &a.kind {
                 Kind::As(inner) if !self.can_be_null(&e.ty) => {
                     let inner = if let Kind::Boxed(i) = &inner.kind { i } else { inner };
@@ -383,9 +389,9 @@ impl Printer<'_> {
                     Kind::Boxed(inner) if matches!(inner.ty, Type::Var(_) | Type::MethodVar(_)) => inner,
                     _ => a,
                 };
-                (format!("{} as {}{nullable}", self.at(a, ORDER), self.ty(&e.ty)), ORDER)
+                (format!("{} as {}{nullable}", self.settled(a, ORDER), self.ty(&e.ty)), ORDER)
             }
-            Kind::Is(a, t) => (format!("{} is {}", self.at(a, ORDER), self.ty(t)), ORDER),
+            Kind::Is(a, t) => (format!("{} is {}", self.settled(a, ORDER), self.ty(t)), ORDER),
             Kind::SizeOf(t) => {
                 self.is_unsafe.set(true);
                 (format!("sizeof({})", self.ty(t)), PRIMARY)
@@ -428,8 +434,9 @@ impl Printer<'_> {
     fn lambda(&self, l: &Lambda) -> String {
         let m = &self.a.methods[l.method];
         let own = MethodRef { owner: Type::Unknown, name: String::new(), signature: m.signature.clone(), args: Vec::new(), own: Some(l.method) };
-        // Types are only needed for what comes by address.
-        let typed = l.params.iter().any(|v| matches!(self.vars[*v].ty, Type::Ref(_)));
+        // Types are only needed for what comes by address, and for what the type
+        // of the function does not call `dynamic`.
+        let typed = l.params.iter().any(|v| matches!(self.vars[*v].ty, Type::Ref(_) | Type::Dynamic));
         let params: Vec<String> = l
             .params
             .iter()
@@ -566,6 +573,12 @@ impl Printer<'_> {
         (format!("{left_text} {sign} {right_text}"), level)
     }
 
+    /// A value as the object that it is, for the operations that do not look for
+    /// its members later.
+    fn settled(&self, e: &Expr, level: u8) -> String {
+        if e.ty.is_dynamic() { cast("object", self.at(e, UNARY), false) } else { self.at(e, level) }
+    }
+
     fn is_null(&self, e: &Expr) -> bool {
         e.kind == Kind::Null || e.kind == Kind::Default && self.a.is_value(&e.ty) == Some(false)
     }
@@ -620,6 +633,7 @@ impl Printer<'_> {
                 format!("{}->{name}", self.at(p, PRIMARY))
             }
             Some(Expr { kind: Kind::Boxed(inner), .. }) if matches!(inner.ty, Type::Var(_) | Type::MethodVar(_)) || !self.is_interface(owner) => format!("{}.{name}", self.at(inner, PRIMARY)),
+            Some(o) if o.ty.is_dynamic() && !owner.is_dynamic() => format!("({}).{name}", self.settled(o, UNARY)),
             Some(o) if self.hides(&o.ty, owner) && !self.answers(&o.ty, real) => format!("(({}){}).{name}", self.ty(owner), self.at(o, UNARY)),
             // The span of an array has other methods than the array.
             Some(o @ Expr { kind: Kind::ArrayOf(..), .. }) if !matches!(o.ty, Type::Array(..)) => format!("{}.{name}", cast_first(&self.ty(&o.ty), &self.at(o, UNARY))),
@@ -646,7 +660,7 @@ impl Printer<'_> {
     fn is_far(&self, from: &Type, to: &Type) -> bool {
         let generic = |t: &Type| matches!(t, Type::Var(_) | Type::MethodVar(_));
         match (from, to) {
-            (Type::Object, _) => false,
+            (Type::Object | Type::Dynamic, _) => false,
             (_, to) if generic(to) => !self.is_interface(from),
             (Type::Array(a, _), Type::Array(b, _)) => a != b && (generic(a) || self.is_far(a, b)),
             (Type::Named(a, one), Type::Named(b, two)) => a == b && one != two && !self.is_interface(from),
@@ -730,7 +744,7 @@ impl Printer<'_> {
             return self.member(p.object.as_ref(), &p.method.owner, base, &name, &p.method.name);
         }
         let args: Vec<String> = p.args.iter().enumerate().map(|(i, a)| self.argument(a, &p.method, i, count)).collect();
-        let indexer = own.is_some() || matches!(p.name.as_str(), "Item" | "Chars");
+        let indexer = own.is_some() || matches!(p.name.as_str(), "Item" | "Chars") || p.method.owner.is_dynamic();
         if !indexer {
             let name = valid(&p.method.name);
             return format!("{}({})", self.member(p.object.as_ref(), &p.method.owner, base, &name, &p.method.name), args.join(", "));
@@ -778,8 +792,13 @@ impl Printer<'_> {
     /// An argument that a method receives.
     fn argument(&self, a: &Expr, method: &MethodRef, index: usize, count: usize) -> String {
         let wanted = method.used().params.get(index).cloned().unwrap_or(Type::Unknown);
+        let is_dynamic = method.signature.convention == DYNAMIC;
         if matches!(wanted, Type::Ref(_)) {
-            return self.passed(a, self.mode(method, index));
+            let mode = if is_dynamic && matches!(a.kind, Kind::Given(_)) { "out " } else { self.mode(method, index) };
+            return self.passed(a, mode);
+        }
+        if a.ty.is_dynamic() && !is_dynamic {
+            return self.settled(a, ASSIGN);
         }
         let small = matches!(a.kind, Kind::Int(_)) && matches!(a.ty, Type::I1 | Type::U1 | Type::I2 | Type::U2 | Type::I | Type::U);
         let differs = a.ty != wanted || small || a.kind == Kind::Null;
@@ -835,7 +854,7 @@ impl Printer<'_> {
             }
         }
         // `f(x)` is the way to call what a variable contains.
-        if let Some(o) = c.object.as_ref().filter(|_| m.name == "Invoke" && self.is_delegate(&m.owner)) {
+        if let Some(o) = c.object.as_ref().filter(|_| m.name.is_empty() || m.name == "Invoke" && self.is_delegate(&m.owner)) {
             return (format!("{}({})", self.at(o, PRIMARY), args.join(", ")), PRIMARY);
         }
         let given = if deducible(self.a, m, &c.args) { String::new() } else { self.given(m) };

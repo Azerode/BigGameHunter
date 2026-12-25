@@ -3,6 +3,7 @@
 
 use super::attributes::Value;
 use super::code::{Op, Operand};
+use super::dynamic::prepare;
 use super::{tables, Assembly, Member, MethodRef, Type, TypeId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,6 +58,9 @@ const UNUSED: usize = usize::MAX;
 /// Order and place of the fields in memory.
 const LAYOUT: u32 = 0x18;
 
+/// How the names of the methods behind operators start.
+pub const OPERATOR: &str = "op_";
+
 /// Operators that a type must have together.
 const PAIRS: &[(&str, &str)] = &[("op_Equality", "op_Inequality"), ("op_LessThan", "op_GreaterThan"), ("op_LessThanOrEqual", "op_GreaterThanOrEqual"), ("op_True", "op_False")];
 
@@ -74,17 +78,25 @@ struct Needs<'s, 'a> {
     /// Methods that replace each virtual method, and the replaced ones.
     down: BTreeMap<usize, Vec<usize>>,
     up: BTreeMap<usize, Vec<usize>>,
+    /// Names that the code only looks for when it runs, and how far it is.
+    late: BTreeMap<String, usize>,
 }
 
 /// Finds what some methods need. Calls are followed `depth` times at most.
 pub fn needs(a: &Assembly, methods: &BTreeSet<usize>, depth: Option<usize>) -> Selection {
-    let mut n = Needs { a, depth: depth.unwrap_or(usize::MAX).min(UNUSED - 1), out: Selection::default(), around: Around::default(), waiting: BTreeSet::new(), distances: BTreeMap::new(), given: BTreeMap::new(), down: BTreeMap::new(), up: BTreeMap::new() };
+    let mut n = Needs { a, depth: depth.unwrap_or(usize::MAX).min(UNUSED - 1), out: Selection::default(), around: Around::default(), waiting: BTreeSet::new(), distances: BTreeMap::new(), given: BTreeMap::new(), down: BTreeMap::new(), up: BTreeMap::new(), late: BTreeMap::new() };
     n.families();
     for m in methods {
         n.method(*m, 0);
     }
-    while let Some((distance, m)) = n.waiting.pop_first() {
-        n.read(m, distance);
+    loop {
+        while let Some((distance, m)) = n.waiting.pop_first() {
+            n.read(m, distance);
+        }
+        n.late_members();
+        if n.waiting.is_empty() {
+            break;
+        }
     }
     n.out.around = Some(n.around);
     n.out
@@ -297,6 +309,30 @@ impl Needs<'_, '_> {
         }
     }
 
+    /// Any type that is there can be the one whose member the code looks for.
+    fn late_members(&mut self) {
+        if self.late.is_empty() {
+            return;
+        }
+        let a = self.a;
+        let late = self.late.clone();
+        for t in self.around.types.clone().into_iter().filter(|t| !is_made(a, *t)) {
+            for m in a.types[t].methods.clone() {
+                let name = a.methods[m].name.as_str();
+                let plain = ["get_", "set_", "add_", "remove_"].iter().find_map(|w| name.strip_prefix(w)).unwrap_or(name);
+                let found = if name.starts_with(OPERATOR) { late.get(OPERATOR) } else { late.get(plain).or(late.get(name)) };
+                if let Some(distance) = found {
+                    self.method(m, distance.saturating_add(1));
+                }
+            }
+            for f in a.types[t].fields.clone() {
+                if let Some(distance) = late.get(&a.fields[f].name) {
+                    self.field(f, *distance);
+                }
+            }
+        }
+    }
+
     /// Reads which part of a static constructor belongs to each field.
     fn values(&mut self, start: usize) {
         if self.out.methods.contains(&start) {
@@ -351,6 +387,12 @@ impl Needs<'_, '_> {
                 if let Some(member) = self.a.member(token) {
                     self.member(&member, distance);
                 }
+            }
+        }
+        for site in prepare(self.a, body.clone()).sites.values() {
+            for name in site.names() {
+                let found = self.late.entry(name.to_string()).or_insert(distance);
+                *found = distance.min(*found);
             }
         }
         for c in &body.clauses {

@@ -26,7 +26,11 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         return err("this is a DOS program, not a Windows PE file");
     }
     let coff = pe_at + 4;
-    let arch = match r.u16(coff)? {
+    // Libraries of .NET with machine code for a system have its mark in the
+    // number of the processor: that of Linux, or of macOS.
+    let machine = r.u16(coff)?;
+    let marked = [0x7b79, 0x4644].map(|mark| machine ^ mark).into_iter().find(|m| [0x14c, 0x8664, 0xaa64].contains(m));
+    let arch = match marked.unwrap_or(machine) {
         0x14c => Arch::X86,
         0x8664 => Arch::X64,
         0xaa64 => Arch::Arm64,

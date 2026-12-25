@@ -7,6 +7,8 @@ use crate::model::is_identifier;
 use crate::project::Project;
 use std::collections::{BTreeMap, BTreeSet};
 
+const LATE: &str = "the program looks for it by its name while it runs, as `dynamic` does";
+
 #[derive(Debug, Clone, Default)]
 pub struct Given {
     pub types: BTreeMap<usize, String>,
@@ -149,7 +151,15 @@ impl Assembly<'_> {
         }
         for (at, names) in &project.locals {
             match items.get(at) {
-                Some(Item::Method(m)) => _ = self.given.locals.insert(*m, names.clone()),
+                Some(Item::Method(m)) => {
+                    let mut names = names.clone();
+                    let fixed = |old: &str| self.late.contains(old) && self.methods[*m].params.iter().any(|p| p.name == old);
+                    for old in names.keys().filter(|n| fixed(n)) {
+                        refused.push(format!("{old} in {}: {LATE}", self.title(*m)));
+                    }
+                    names.retain(|old, _| !fixed(old));
+                    self.given.locals.insert(*m, names);
+                }
                 _ => refused.push(format!("0x{at:x}: no method is there")),
             }
         }
@@ -218,6 +228,9 @@ impl Assembly<'_> {
         }
         if matches!(item, Item::Property(t, n) if !self.types[t].properties[n].signature.params.is_empty()) {
             return Err("the source shows it as `this[...]`, without a name".into());
+        }
+        if self.late.contains(self.first_name(item)) {
+            return Err(LATE.into());
         }
         let Some(first) = first else { return Ok(vec![item]) };
         let method = &self.methods[first];
@@ -319,6 +332,17 @@ impl Assembly<'_> {
             Item::Field(f) => given.fields.get(&f).unwrap_or(&self.fields[f].name),
             Item::Property(t, n) => given.properties.get(&(t, n)).unwrap_or(&self.types[t].properties[n].name),
             Item::Event(t, n) => given.events.get(&(t, n)).unwrap_or(&self.types[t].events[n].name),
+        }
+    }
+
+    /// The name that something has in the program.
+    fn first_name(&self, item: Item) -> &str {
+        match item {
+            Item::Type(i) => &self.types[i].name,
+            Item::Method(m) => &self.methods[m].name,
+            Item::Field(f) => &self.fields[f].name,
+            Item::Property(t, n) => &self.types[t].properties[n].name,
+            Item::Event(t, n) => &self.types[t].events[n].name,
         }
     }
 

@@ -351,6 +351,7 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
             ("methods", Json::Number(methods as u64)),
             ("symbols", Json::Bool(bgh::dotnet::names::known(a.image))),
             ("libraries", Json::list(&a.libraries, Json::text)),
+            ("inside", Json::list(options.packed, Json::text)),
         ]));
     }
     let mut out = String::new();
@@ -367,7 +368,15 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
     let _ = writeln!(out, "Contents      {types} types, {methods} methods with code");
     let _ = writeln!(out, "Symbols       {}", if bgh::dotnet::names::known(a.image) { "names of the local variables" } else { "none" });
     let _ = writeln!(out, "Libraries     {}", if a.libraries.is_empty() { "none".into() } else { a.libraries.join(", ") });
+    if !options.packed.is_empty() {
+        let _ = writeln!(out, "Inside        this file contains {}: {}", count_of(options.packed.len(), "library", "libraries"), options.packed.join(", "));
+        let _ = writeln!(out, "              --inside NAME opens another one");
+    }
     text(out)
+}
+
+fn count_of(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn functions(a: &Assembly, shown: &[&Listed], options: &Request) -> Answer {

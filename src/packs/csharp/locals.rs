@@ -328,7 +328,7 @@ pub fn natural(a: &Assembly, t: &Type) -> String {
         Type::Bool => "flag",
         Type::Char => "c",
         Type::Text => "text",
-        Type::Object | Type::Null | Type::Unknown => "obj",
+        Type::Object | Type::Dynamic | Type::Null | Type::Unknown => "obj",
         Type::Array(..) => "array",
         Type::Pointer(_) | Type::Function(_) => "ptr",
         Type::Ref(_) => "reference",

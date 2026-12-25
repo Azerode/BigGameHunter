@@ -74,6 +74,8 @@ pub struct Body {
     pub clauses: Vec<Clause>,
     /// The code ends with bytes that are not instructions.
     pub damaged: bool,
+    /// Calls that `dynamic` describes, by the place of their instruction.
+    pub sites: std::collections::BTreeMap<u32, std::rc::Rc<super::dynamic::Site>>,
 }
 
 /// Name, number and operand of every instruction. The numbers from 0x100 have

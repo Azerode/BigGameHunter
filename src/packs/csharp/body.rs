@@ -1,6 +1,7 @@
 //! The code of a method, from its instructions to its statements.
 
 use super::coerce::Typer;
+use super::late;
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
@@ -130,6 +131,7 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
         h.check(&stmts)?;
     }
     h.place_locals(&mut stmts);
+    late::restore(&mut stmts, &mut h.vars);
     let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), is_async, ..Code::default() };
     if h.a.methods[method].name == ".ctor" {
         take_first(h.a, &mut code, &mut stmts);
