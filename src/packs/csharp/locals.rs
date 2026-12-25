@@ -152,7 +152,7 @@ pub fn mentioned_in(code: &[Stmt], out: &mut BTreeSet<VarId>) {
 
 fn mentioned_by(e: &Expr, out: &mut BTreeSet<VarId>) {
     e.walk(&mut |e| match &e.kind {
-        Kind::Var(v) => drop(out.insert(*v)),
+        Kind::Var(v) | Kind::Fresh(Some(v)) => drop(out.insert(*v)),
         Kind::Lambda(l) => mentioned_in(&l.body, out),
         _ => {}
     });
@@ -259,6 +259,63 @@ impl Places<'_> {
     }
 }
 
+/// How many times some code mentions a variable.
+fn count(code: &[Stmt], v: VarId) -> usize {
+    let mut n = 0;
+    let mut all = |e: &Expr| {
+        e.walk(&mut |e| match &e.kind {
+            Kind::Var(w) if *w == v => n += 1,
+            Kind::Lambda(l) => n += count(&l.body, v),
+            _ => {}
+        });
+    };
+    code.iter().for_each(|s| s.walk(&mut |s| s.exprs().into_iter().for_each(&mut all)));
+    let mut inside = 0;
+    code.iter().for_each(|s| {
+        s.walk(&mut |s| {
+            if let Stmt::Local(l) = s {
+                inside += count(&l.body, v);
+            }
+        })
+    });
+    n + inside
+}
+
+/// The first mention of a variable in an expression, when it is the place that
+/// a method fills.
+fn filled_first(e: &mut Expr, v: VarId) -> Option<&mut Expr> {
+    if matches!(&e.kind, Kind::Given(p) if p.kind == Kind::Var(v)) {
+        let Kind::Given(p) = &mut e.kind else { unreachable!() };
+        return Some(p);
+    }
+    if matches!(e.kind, Kind::Lambda(_)) || matches!(&e.kind, Kind::Assign(p, _) | Kind::Compound { target: p, .. } | Kind::Step { target: p, .. } if p.kind == Kind::Var(v)) {
+        return None;
+    }
+    e.parts_mut().into_iter().find(|p| mentions_expr(p, v)).and_then(|p| filled_first(p, v))
+}
+
+/// `int n; f(out n);` is `f(out int n);`.
+pub fn declare_inside(code: &mut Vec<Stmt>) {
+    let mut i = code.len();
+    while i > 0 {
+        i -= 1;
+        let Stmt::Declare(v, None) = code[i] else { continue };
+        let Some(next) = (i + 1..code.len()).find(|n| !matches!(code[*n], Stmt::Declare(_, None))) else { continue };
+        // The others only declare for themselves.
+        let for_all = matches!(code[next], Stmt::Do(_) | Stmt::If(..) | Stmt::Declare(..) | Stmt::Return(..) | Stmt::Throw(..));
+        let alone = for_all || matches!(code[next], Stmt::While(..) | Stmt::Switch(..) | Stmt::Foreach(..) | Stmt::Using(..) | Stmt::Lock(..)) && count(&code[next + 1..], v) == 0;
+        if !alone {
+            continue;
+        }
+        let once = count(&code[next..], v) == 1;
+        if let Some(place) = code[next].exprs_mut().into_iter().next().and_then(|e| filled_first(e, v)) {
+            place.kind = Kind::Fresh(Some(v).filter(|_| !once));
+            code.remove(i);
+        }
+    }
+    code.iter_mut().flat_map(Stmt::blocks_mut).for_each(declare_inside);
+}
+
 fn mentions_expr(e: &Expr, v: VarId) -> bool {
     let mut all = BTreeSet::new();
     mentioned_by(e, &mut all);
@@ -277,7 +334,11 @@ pub fn natural(a: &Assembly, t: &Type) -> String {
         Type::Ref(_) => "reference",
         Type::Var(_) | Type::MethodVar(_) => "val",
         Type::Named(id, _) => {
-            let name = valid(bare(a.names_of(*id).1).0);
+            let name = a.names_of(*id).1;
+            if name.contains("__Anon") {
+                return "item".into();
+            }
+            let name = valid(bare(name).0);
             if name.ends_with("Exception") {
                 return "ex".into();
             }

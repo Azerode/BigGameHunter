@@ -330,8 +330,12 @@ impl Printer<'_> {
                 let level = if text.starts_with(['(', '-']) { UNARY } else { PRIMARY };
                 (text, level)
             }
-            Kind::Unless(object, access) => self.unless(object, access),
+            Kind::Unless(object, access) => match self.unless(object, access) {
+                Ok(text) => (text, PRIMARY),
+                Err((test, text)) => (format!("{test} ? {text} : null"), CHOICE),
+            },
             Kind::Filled(base, items) => self.filled(base, items),
+            Kind::Fresh(v) => (format!("{} {}", self.var_ty(&e.ty), v.map_or("_", |v| &self.var_names[v])), PRIMARY),
             Kind::Itself => (ITSELF.into(), PRIMARY),
             Kind::Interpolated(pieces) => (self.interpolated(pieces), PRIMARY),
             Kind::NewArray(element, sizes) => {
@@ -588,16 +592,14 @@ impl Printer<'_> {
         (format!("{} ? {by_ref}{first} : {by_ref}{}", self.at(c, CHOICE + 1), self.at(b, CHOICE)), CHOICE)
     }
 
-    /// `x?.f()`
-    fn unless(&self, object: &Expr, access: &Expr) -> (String, u8) {
+    /// `x?.f()`, or the condition and the access when a cast comes first and
+    /// the object has to be written twice.
+    pub fn unless(&self, object: &Expr, access: &Expr) -> Result<String, (String, String)> {
         let whole = self.text(access);
+        let object = self.at(object, PRIMARY);
         match whole.strip_prefix(ITSELF).filter(|r| r.starts_with(['.', '['])) {
-            Some(rest) => (format!("{}?{rest}", self.at(object, PRIMARY)), PRIMARY),
-            // A cast comes first: the object has to be written twice.
-            None => {
-                let object = self.at(object, PRIMARY);
-                (format!("{object} != null ? {} : null", whole.replace(ITSELF, &object)), CHOICE)
-            }
+            Some(rest) => Ok(format!("{object}?{rest}")),
+            None => Err((format!("{object} != null"), whole.replace(ITSELF, &object))),
         }
     }
 
@@ -728,7 +730,9 @@ impl Printer<'_> {
             return name.clone();
         }
         let name = m.own.map_or_else(|| valid(&m.name), |i| self.names.methods[i].clone());
-        let given: Vec<String> = m.args.iter().map(|a| self.ty(a)).collect();
+        // The compiler finds by itself the types that have no name.
+        let nameless = m.args.iter().any(|a| self.names.is_nameless(a));
+        let given: Vec<String> = m.args.iter().filter(|_| !nameless).map(|a| self.ty(a)).collect();
         let given = if given.is_empty() { String::new() } else { format!("<{}>", given.join(", ")) };
         // The class has it only for those who ask through an interface.
         let above = m.own.filter(|_| m.name.contains('.')).and_then(|i| self.a.types[self.a.methods[i].owner].overrides.iter().find(|o| o.0 == i));
@@ -898,6 +902,18 @@ impl Printer<'_> {
         format!("typeof({})", self.ty(t))
     }
 
+    /// The type of a variable where it is declared with its first value.
+    pub fn var_ty(&self, t: &Type) -> String {
+        if self.names.is_nameless(t) { "var".into() } else { self.ty(t) }
+    }
+
+    /// `new { A = 1 }`
+    fn nameless(&self, ty: &Type, args: &[Expr]) -> String {
+        let Type::Named(TypeId::Own(i), _) = ty else { return String::new() };
+        let all: Vec<String> = args.iter().zip(&self.names.properties[*i]).map(|(a, name)| format!("{name} = {}", self.at(a, ASSIGN))).collect();
+        format!("new {}", braces(&all))
+    }
+
     /// An object and what is between its braces.
     fn filled(&self, base: &Expr, items: &[Expr]) -> (String, u8) {
         let all = self.between(&items.iter().map(|i| self.in_braces(i)).collect::<Vec<_>>());
@@ -995,6 +1011,9 @@ impl Printer<'_> {
     fn new_object(&self, m: &MethodRef, args: &[Expr]) -> String {
         if let [Expr { kind: Kind::Lambda(l), .. }] = args {
             return format!("new {}({})", self.whole(&m.owner), self.lambda(l));
+        }
+        if self.names.is_nameless(&m.owner) {
+            return self.nameless(&m.owner, args);
         }
         if let [object, Expr { kind: Kind::Function(_, target), .. }] = args {
             let object = Some(object).filter(|o| !self.is_null(o));

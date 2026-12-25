@@ -5,7 +5,7 @@ use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
 use super::sugar::Sugar;
-use super::locals::{mentioned, natural, unique, Places};
+use super::locals::{declare_inside, mentioned, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Printer};
 use crate::dotnet::flow::structure;
@@ -620,6 +620,9 @@ impl Naming<'_, '_> {
             places.declare(code, *v);
         }
         let in_for = places.in_for;
+        if !jumps {
+            declare_inside(code);
+        }
         for v in order {
             let var = &self.vars[v];
             let counter = in_for.contains(&v) && var.ty.is_integer();
@@ -727,8 +730,14 @@ impl<'p, 'a> Writer<'p, 'a> {
 
     /// An expression as a statement.
     fn action(&self, e: &Expr) -> String {
+        if let Kind::Unless(object, access) = &e.kind {
+            if let Err((test, text)) = self.p.unless(object, access) {
+                return format!("if ({test}) {text};");
+            }
+        }
         let text = self.p.text(e);
         let is_statement = match &e.kind {
+            Kind::Unless(_, access) => matches!(access.kind, Kind::Call(_)),
             Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. } | Kind::New(..) | Kind::CallPointer(..) => true,
             Kind::Call(c) => c.object.is_some() || !c.method.name.starts_with("op_") && !text.starts_with("typeof(") && !(c.method.name == "Concat" && !text.ends_with(')')),
             Kind::Helper(..) => e.ty == Type::Void,
@@ -742,7 +751,8 @@ impl<'p, 'a> Writer<'p, 'a> {
     fn declaration(&self, v: VarId, value: Option<&Expr>) -> String {
         let ty = &self.p.vars[v].ty;
         let name = &self.p.var_names[v];
-        let shown = self.p.ty(ty);
+        // Some types have no name.
+        let shown = if value.is_some() && !matches!(ty, Type::Ref(_)) { self.p.var_ty(ty) } else { self.p.ty(ty) };
         match value {
             None => format!("{shown} {name}"),
             // It will only lead to places that last as long as the method.
@@ -829,7 +839,7 @@ impl<'p, 'a> Writer<'p, 'a> {
                 self.block(body, out);
             }
             Stmt::Foreach(v, e, body) => {
-                let text = format!("foreach ({} in {})", self.declaration(*v, None), self.p.text(e));
+                let text = format!("foreach ({} {} in {})", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v], self.p.text(e));
                 self.head(text, e, out);
                 self.block(body, out);
             }

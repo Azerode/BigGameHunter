@@ -203,6 +203,9 @@ pub enum Kind {
     /// The object that braces complete, or that `?.` found.
     Itself,
     Interpolated(Vec<Piece>),
+    /// A variable declared where a method fills it. `None` when nothing reads
+    /// it later.
+    Fresh(Option<VarId>),
     /// These variables start to exist here, each time the code comes by.
     Opens(Vec<VarId>),
     Length(Box<Expr>),
@@ -290,7 +293,7 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use Kind::*;
         match &self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Fresh(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
             Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter().chain(&a.args).collect(),
@@ -314,7 +317,7 @@ impl Expr {
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use Kind::*;
         match &mut self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Fresh(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
             Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter_mut().chain(&mut a.args).collect(),

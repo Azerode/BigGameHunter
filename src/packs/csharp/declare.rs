@@ -118,7 +118,8 @@ impl<'a> Declarer<'a> {
     pub fn program(&mut self, only: Option<&BTreeSet<usize>>, out: &mut Lines) {
         let mut spaces: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (i, t) in self.a.types.iter().enumerate().filter(|(_, t)| t.outer.is_none()) {
-            if !self.is_hidden(i) && only.is_none_or(|o| self.contains(i, o)) {
+            let implied = only.is_none() && self.names.is_implied(i);
+            if !implied && !self.is_hidden(i) && only.is_none_or(|o| self.contains(i, o)) {
                 spaces.entry(&t.space).or_default().push(i);
             }
         }

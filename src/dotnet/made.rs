@@ -3,7 +3,7 @@
 //! `old with { A = 1 }` and `$"{value} text"`.
 
 use super::lift::Lifted;
-use super::signature::{Type, TypeId};
+use super::signature::Type;
 use super::simplify::{filled, uses_var, Simplifier};
 use super::tree::*;
 use super::{Assembly, MethodRef};
@@ -382,9 +382,4 @@ fn piece(e: &Expr, v: VarId) -> Option<Piece> {
         }
         _ => None,
     }
-}
-
-/// Whether a type is one of those without a name, for a few values together.
-pub fn is_anonymous(a: &Assembly, ty: &Type) -> bool {
-    matches!(ty, Type::Named(TypeId::Own(i), _) if a.types[*i].name.contains("AnonymousType"))
 }

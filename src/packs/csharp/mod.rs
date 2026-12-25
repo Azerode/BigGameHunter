@@ -57,14 +57,18 @@ impl ManagedPack for CSharpPack {
     fn write(&self, a: &Assembly, only: Option<&BTreeSet<usize>>) -> Output {
         let mut names = Names::new(a);
         let auto = automatic(a, &mut names);
-        let mut d = Declarer::new(a, &names, auto);
-        let mut code = Lines::default();
-        d.program(only, &mut code);
-        let mut about = Lines::default();
-        if only.is_none() {
-            d.assembly(&mut about);
-        }
-        let written = d.out;
+        // Some types only show that they need a name once the text is written.
+        let (written, code, about) = loop {
+            let mut d = Declarer::new(a, &names, auto.clone());
+            let (mut code, mut about) = (Lines::default(), Lines::default());
+            d.program(only, &mut code);
+            if only.is_none() {
+                d.assembly(&mut about);
+            }
+            if !names.name_needed() {
+                break (d.out, code, about);
+            }
+        };
         let mut out = Lines::default();
         for space in names.spaces.borrow().iter() {
             out.line(&format!("using {};", space_name(space)));

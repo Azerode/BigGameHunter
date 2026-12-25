@@ -28,6 +28,20 @@ fn into_value(s: Stmt) -> Expr {
     }
 }
 
+/// Whether some code gives the address of a variable to a method.
+fn lends(code: &[Stmt], v: VarId) -> bool {
+    let mut found = false;
+    let mut look = |e: &Expr| {
+        e.walk(&mut |e| {
+            if let Kind::Call(Call { args, .. }) | Kind::New(_, args) = &e.kind {
+                found |= args.iter().any(|a| matches!(&a.kind, Kind::Address(p) | Kind::Given(p) if is_var(p, v)));
+            }
+        });
+    };
+    code.iter().for_each(|s| s.walk(&mut |s| s.exprs().into_iter().for_each(&mut look)));
+    found
+}
+
 fn is_var(e: &Expr, v: VarId) -> bool {
     match &e.kind {
         Kind::Var(w) => *w == v,
@@ -143,7 +157,8 @@ impl Sugar<'_, '_, '_> {
         if !catches.is_empty() || matches!(value.kind, Kind::Null | Kind::Default) || changes(body, r) && self.a.is_value(&self.vars[r].ty) != Some(true) {
             return false;
         }
-        if !self.disposes(finally, r) {
+        // `using` does not let others change its variable.
+        if !self.disposes(finally, r) || lends(body, r) {
             return false;
         }
         if count(&code[i..i + 2], r) != self.times[r] {
