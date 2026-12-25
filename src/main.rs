@@ -18,14 +18,19 @@ Usage:
   bgh disasm FILE --function NAME   machine code of one function
   bgh decompile FILE --out DIR      write the C source into DIR
   bgh packs list                    supported languages
+  bgh signatures LIBRARY... --out FILE
+                                    learn to recognise static libraries (.a, .lib)
 
 Options:
   --function NAME     only this function, by name or by address (0x401000)
   --symbols FILE      separate symbols of this program (.pdb or .debug); found by
                       themselves when they are next to it under the same name
-  --all               also show functions added by the compiler
+  --signatures FILE   recognise one more library, from a file that `bgh signatures`
+                      made; can be repeated
+  --name NAME         name of the library, for `bgh signatures`
+  --all               also show functions of libraries and those added by the compiler
   --out DIR           where `decompile` writes; without it, C goes to the screen
-  --force             replace files already in DIR
+  --force             replace files that exist
   --json              answer in JSON
   --time-limit N      stop the analysis after N seconds (default 300)
   --memory-limit N    stop the analysis above N megabytes (default 4096)
@@ -40,6 +45,8 @@ struct Options {
     request: Vec<String>,
     file: Option<PathBuf>,
     symbols: Option<PathBuf>,
+    signatures: Vec<PathBuf>,
+    libraries: Vec<PathBuf>,
     out: Option<PathBuf>,
     force: bool,
     limits: Limits,
@@ -75,6 +82,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         request: Vec::new(),
         file: None,
         symbols: None,
+        signatures: Vec::new(),
+        libraries: Vec::new(),
         out: None,
         force: false,
         limits: Limits { seconds: 300, megabytes: 4096, isolated: true },
@@ -88,10 +97,11 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         };
         match a.as_str() {
             "--json" | "--all" => flags.push(a),
-            "--function" => {
+            "--function" | "--name" => {
                 let name = value()?;
                 flags.extend([a, name]);
             }
+            "--signatures" => options.signatures.push(value()?.into()),
             "--symbols" => options.symbols = Some(value()?.into()),
             "--out" => options.out = Some(value()?.into()),
             "--force" => options.force = true,
@@ -105,6 +115,19 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
     let words: Vec<&str> = positional.iter().map(String::as_str).collect();
     let command = match words[..] {
         ["packs", "list"] => "packs",
+        ["signatures", ref libraries @ ..] if !libraries.is_empty() => {
+            options.libraries = libraries.iter().map(PathBuf::from).collect();
+            if options.out.is_none() {
+                return Err("`signatures` needs --out FILE".into());
+            }
+            if !flags.iter().any(|f| f == "--name") {
+                // libfoo.a is the library foo.
+                let file = options.libraries[0].file_stem().unwrap_or_default().to_string_lossy();
+                flags.extend(["--name".to_string(), file.strip_prefix("lib").unwrap_or(&file).to_string()]);
+            }
+            "signatures"
+        }
+        ["signatures"] => return Err("which library? See `bgh --help`".into()),
         [c @ ("identify" | "functions" | "disasm" | "decompile"), file] => {
             options.file = Some(file.into());
             c
@@ -112,8 +135,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         ["identify" | "functions" | "disasm" | "decompile"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
-    if options.out.is_some() && command != "decompile" {
-        return Err("--out only applies to `decompile`".into());
+    if options.out.is_some() && !matches!(command, "decompile" | "signatures") {
+        return Err("--out only applies to `decompile` and `signatures`".into());
     }
     options.request.push(command.to_string());
     options.request.extend(flags);
@@ -143,11 +166,17 @@ fn run(mut options: Options) -> Result<(), String> {
             (None, Some(found)) => read(found).ok().map(|s| (commands::BESIDE, s)),
             _ => None,
         };
-        // The worker receives both files, one after the other.
+        // The worker receives all files, one after the other.
         if let Some((how, symbols)) = symbols {
-            options.request.extend([how.to_string(), input.len().to_string()]);
+            options.request.extend([how.to_string(), symbols.len().to_string()]);
             input.extend(symbols);
         }
+    }
+    let others = [(commands::SIGNATURES, &options.signatures), (commands::LIBRARY, &options.libraries)];
+    for (how, file) in others.iter().flat_map(|(how, files)| files.iter().map(move |f| (how, f))) {
+        let bytes = read(file)?;
+        options.request.extend([how.to_string(), bytes.len().to_string()]);
+        input.extend(bytes);
     }
     let answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
     if let Some(e) = answer.error {
@@ -157,6 +186,13 @@ fn run(mut options: Options) -> Result<(), String> {
         eprintln!("bgh: {}", printable(&w));
     }
     match &options.out {
+        Some(file) if !options.libraries.is_empty() => {
+            if file.exists() && !options.force {
+                return Err(format!("{} already exists. Use --force to replace it", file.display()));
+            }
+            std::fs::write(file, &answer.data).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            print(&printable(&answer.text));
+        }
         Some(dir) => {
             save(dir, &answer.files, options.force)?;
             print(&printable(&answer.text));

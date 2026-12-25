@@ -7,5 +7,6 @@ pub mod image;
 pub mod machine;
 pub mod model;
 pub mod packs;
+pub mod signatures;
 pub mod symbols;
 pub mod x64;
