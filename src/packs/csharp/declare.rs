@@ -6,10 +6,10 @@ use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
 use super::record::{is_record, Head};
 use super::print::{character, declared_operator, float, quoted, Made, Printer};
-use crate::decompile::{guarded, Called, Summary};
+use crate::decompile::{guarded, Called, Summary, TypePlace};
 use crate::dotnet::needs::Selection;
 use crate::dotnet::attributes::{Attribute, Value};
-use crate::dotnet::signature::Type;
+use crate::dotnet::signature::{Type, TypeId};
 use crate::dotnet::tables;
 use crate::dotnet::tree::{Call, Expr, Kind, Stmt};
 use crate::dotnet::{Assembly, Generic, MethodRef, Param, TypeDef};
@@ -45,6 +45,7 @@ pub struct Written {
     pub calls: Vec<Called>,
     /// Address of each method that is written inside another, and of that one.
     pub pieces: BTreeMap<u64, u64>,
+    pub types: Vec<TypePlace>,
 }
 
 pub struct Declarer<'a> {
@@ -134,7 +135,10 @@ impl<'a> Declarer<'a> {
             }
             for i in types {
                 out.space();
+                let first = out.count;
                 self.type_declaration(i, only, out);
+                let space = if space.is_empty() { String::new() } else { space_name(space) };
+                self.out.types.push(TypePlace { name: self.a.type_title(TypeId::Own(i)), space, first, count: out.count - first });
             }
             if !space.is_empty() {
                 out.close("");

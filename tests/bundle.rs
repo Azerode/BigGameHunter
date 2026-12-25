@@ -124,3 +124,37 @@ fn options_that_make_no_sense_are_refused() {
         assert!(!ok && text.contains(reason), "{args:?}: {text}");
     }
 }
+
+/// Programs for .NET are cut between types, and between members.
+#[test]
+fn a_bundle_holds_a_dotnet_program() {
+    let dir = common::scratch("bundle-dotnet");
+    let Some(compiler) = common::DotNet::all().into_iter().next() else { return };
+    let file = dir.join("program.exe");
+    compiler.compile(&common::dotnet_source("Objects"), &file, true).unwrap();
+    let (file, out) = (file.to_str().unwrap(), dir.join("all"));
+    let (ok, text) = bgh(&["export", file, "--for-ai", "--part-size", "4000", "--out", out.to_str().unwrap()]);
+    assert!(ok && text.contains("Start with README.md"), "{text}");
+    let guide = read(&out, "README.md");
+    assert!(guide.contains("part-NNN.cs") && guide.contains("How to read this C#") && !guide.contains('@'), "{guide}");
+    let parts = parts(&out);
+    assert!(parts.len() > 2);
+    for (name, code) in &parts {
+        assert!(name.ends_with(".cs") && code.contains("\nusing System;\n"), "{name}");
+        assert_eq!(code.matches('{').count(), code.matches('}').count(), "{name}\n{code}");
+    }
+    // Each line of the source is in one part.
+    let (_, source) = bgh(&["decompile", file]);
+    let all: String = parts.iter().map(|p| p.1.as_str()).collect();
+    for line in source.lines().filter(|l| l.starts_with("            ") && l.len() > 40) {
+        assert_eq!(source.matches(line).count(), all.matches(line).count(), "{line}");
+    }
+    for line in read(&out, "functions.tsv").lines().skip(1) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let title = format!("//   {} ({})\n", cells[1], cells[0]);
+        let holders: Vec<&str> = parts.iter().filter(|p| p.1.contains(&title)).map(|p| p.0.as_str()).collect();
+        assert_eq!(holders, [cells[2]], "{line}");
+    }
+    let (ok, text) = bgh(&["export", file, "--for-ai", "--function", "Zoo.Tools.Twice", "--out", dir.join("one").to_str().unwrap()]);
+    assert!(ok && text.starts_with("1 functions written in 1 parts"), "{text}");
+}

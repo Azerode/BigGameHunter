@@ -71,21 +71,23 @@ impl ManagedPack for CSharpPack {
                 break (d.out, code, about);
             }
         };
+        let mut types = written.types;
         let mut out = Lines::default();
         for space in names.spaces.borrow().iter() {
             out.line(&format!("using {};", space_name(space)));
         }
-        for part in [about, code] {
+        for (part, has_types) in [(about, false), (code, true)] {
             if part.count > 0 {
                 out.space();
                 let start = out.count;
+                types.iter_mut().filter(|_| has_types).for_each(|t| t.first += start);
                 out.text.push_str(&part.text);
                 out.count += part.count;
                 out.methods.extend(part.methods.into_iter().map(|m| (m.0, m.1 + start, m.2)));
                 out.links.extend(part.links.into_iter().map(|l| Link { line: l.line + start, ..l }));
             }
         }
-        Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, calls: written.calls, pieces: written.pieces, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
+        Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, types, calls: written.calls, pieces: written.pieces, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
     }
 }
 

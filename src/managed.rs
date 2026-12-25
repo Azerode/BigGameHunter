@@ -50,10 +50,14 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
             let method = chosen.iter().flatten().find_map(|m| a.address(*m)).map(|m| whole.home(m));
             crate::links::features(&subject, method, options)
         }
+        "export" if options.for_ai && chosen.is_none() && options.feature.is_none() && options.trigger.is_none() => for_ai(&a, None, options)?,
         "export" => {
             let methods = wanted(&a, chosen, options)?;
             let depth = options.depth.map(|d| d.parse().map_err(|_| format!("`{d}` is not a valid number"))).transpose()?;
             let selection = needs(&a, &methods, depth);
+            if options.for_ai {
+                return for_ai(&a, Some(&selection), options);
+            }
             let output = packs::managed(&a).0.write(&a, Some(&selection));
             let asked: BTreeSet<u64> = methods.iter().filter_map(|m| a.address(*m)).collect();
             let needed = output.functions.iter().filter(|f| !asked.contains(&f.addr)).count();
@@ -70,6 +74,11 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
         "view" => Answer { data: View { program, ..view(&a, options) }.encode(), ..Answer::default() },
         _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features`, `triggers` and `behaviours` do")),
     })
+}
+
+fn for_ai(a: &Assembly, wanted: Option<&Selection>, options: &Request) -> Result<Answer, String> {
+    let summary = identify(a, &Request { json: false, ..*options }).text;
+    crate::bundle::managed(a, packs::managed(a).0.manifest().name, options.program, &summary, wanted, options.part_size)
 }
 
 /// The methods to export: those of a feature or of a trigger, or a chosen one.
