@@ -27,11 +27,43 @@ jobs:
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static lld llvm
       - run: rustup target add x86_64-unknown-linux-musl
       - run: cargo test --no-fail-fast
-      - run: cargo build --release --target x86_64-unknown-linux-musl
+      # A static program cannot open a window, so this one is for the command line.
+      - run: cargo build --release --no-default-features --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bgh-linux-x64-command-line
+          path: target/x86_64-unknown-linux-musl/release/bgh
+
+  linux-window:
+    # An older system, so that the result runs on more of them.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - name: Install a virtual screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick libgl1 libgl1-mesa-dri \
+            libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+      # The title of the window has the name of the program once it is shown.
+      - name: Open a program in the window
+        run: |
+          cat > open.sh <<'END'
+          target/release/bgh /bin/ls &
+          timeout 120 xdotool search --sync --name '^ls - BigGameHunter$' || exit 1
+          sleep 3
+          import -window root window.png
+          kill $!
+          END
+          xvfb-run -s '-screen 0 1280x800x24' bash open.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-linux
+          path: window.png
       - uses: actions/upload-artifact@v4
         with:
           name: bgh-linux-x64
-          path: target/x86_64-unknown-linux-musl/release/bgh
+          path: target/release/bgh
 
   windows:
     runs-on: windows-2022
@@ -42,6 +74,31 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --no-fail-fast
       - run: cargo build --release
+      # The title of the window has the name of the program once it is shown.
+      - name: Open a program in the window
+        shell: pwsh
+        run: |
+          $bgh = Start-Process target\release\bgh.exe -ArgumentList C:\Windows\System32\where.exe -PassThru
+          $end = (Get-Date).AddSeconds(120)
+          do {
+            Start-Sleep 1
+            $bgh.Refresh()
+            if ($bgh.HasExited) { throw "the window closed with code $($bgh.ExitCode)" }
+          } until ($bgh.MainWindowTitle -eq 'where.exe - BigGameHunter' -or (Get-Date) -gt $end)
+          $title = $bgh.MainWindowTitle
+          Start-Sleep 3
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$PWD\window.png")
+          Stop-Process $bgh
+          if ($title -ne 'where.exe - BigGameHunter') { throw "the program was not shown: '$title'" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-windows
+          path: window.png
       - uses: actions/upload-artifact@v4
         with:
           name: bgh-windows-x64

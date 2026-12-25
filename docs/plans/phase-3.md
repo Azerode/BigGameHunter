@@ -98,3 +98,40 @@ Each statement remembers the instructions that it comes from, from the moment th
 - 66 to 82% of the instructions belong to a line. The others mostly save registers, prepare the function or jump from one block to the next.
 - On a program with symbols, the functions and variables of each line of C are on the lines of the source that the compiler gives for the same addresses.
 - The C of Bash and Make is exactly the same as before, 6% slower for Bash and with 23% more memory.
+
+## Part 3 in detail: the window
+
+### Approach
+
+`bgh` without arguments opens the window. So does `bgh app.exe`, which is what happens when a file is dropped on the icon of `bgh.exe`. The window asks the restricted process once for everything that it shows: functions, C, machine code, calls and strings. Moving from one function to another then takes no time.
+
+### Choices
+
+- **Drawing.** On Windows, the window uses Direct3D, which has a software version in every virtual machine. OpenGL is often missing there, and studying malware needs a virtual machine. On Linux, it uses OpenGL.
+- **Opening files.** The list of files is drawn by the window itself. The one of Linux systems would need a service that is not always there. Dropping a file on the window also works.
+- **Nothing is written.** The window keeps no settings yet, neither in the registry nor in a folder.
+- **The answer is not trusted.** The restricted process may have been taken over by the file under study. What it sends is checked, and names cannot contain control characters.
+
+### Steps
+
+1. **One answer with everything.** A `view` request gives a compact list, read again on the other side with checks at each step. It joins the tests with damaged data.
+2. **Functions.** A list with a filter, the program's own functions first, those of libraries on request.
+3. **C and machine code side by side.** Only the chosen function is shown. A click on a line selects its instructions, and a click on an instruction selects its lines. Colours tell keywords, texts, numbers and comments apart.
+4. **Following.** A click on the name of a function opens it. Back and forward, with the buttons of the mouse too. A panel gives the callers and the functions called.
+5. **Search.** In names, strings and C. A click on a result opens its place.
+6. **Data and types.** The start of the source and the header, in one entry of the list.
+7. **Waiting and errors.** The window stays usable while a program is read, shows for how long, and can give up. Errors appear in the window.
+8. **Tests.** The window runs without a screen in the tests: they open a program, click and look at the result, on Linux and Windows. A real window is opened on both systems by the automatic checks.
+
+### Limits accepted in this part
+
+- The version for Linux that includes the window needs the usual C library (GNU). The one for servers, without window, still runs everywhere.
+- Projects can be opened in the window, but changed only from the command line until part 4.
+
+### Results of part 3
+
+- Bash (1.4 MB, 2,320 functions) opens in about 10 seconds. The window then takes less than 180 MB, and changing function or searching takes no noticeable time.
+- Every function of the program is found in the C with its comments, with nothing shared between two of them. This was checked on programs of the tests for each processor, on Bash and Make, and on 12 Windows libraries.
+- Answers cut at any place, or with any byte changed, are refused or give a view that still holds together.
+- Texts in Japanese, Chinese or Russian appear with the fonts of the system, read only when they are needed.
+- The checks of each pull request open a real window on Linux and Windows, wait for a program to be shown and keep a picture of it.

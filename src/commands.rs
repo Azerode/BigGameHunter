@@ -197,6 +197,8 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             image.arch.describe()
         ));
     }
+    // The window also shows what `identify` says.
+    let summary = if command == "view" { identify(&image, Vec::new(), options).text } else { String::new() };
     let program = Program::with_project(image, sets, project);
     let chosen = match options.function {
         Some(name) => Some(program.find(name).ok_or(format!("no function `{name}`. `bgh functions` lists them"))?),
@@ -206,12 +208,22 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
         "functions" => functions(&program, chosen, options),
         "disasm" => disassemble(&program, chosen, options),
         "decompile" => source(&program, chosen, options),
+        "view" => {
+            let (view, refused) = crate::links::view(&program, summary);
+            Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
+        }
         "calls" => crate::links::calls(&program, chosen, options),
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
     };
-    let refused: Vec<String> = program.refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).chain(answer.warning).collect();
-    Ok(Answer { warning: Some(refused.join("\n")).filter(|r| !r.is_empty()), ..answer })
+    let warnings: Vec<String> = unusable(&program.refused).into_iter().chain(answer.warning).collect();
+    Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
+}
+
+/// A warning about decisions of the project that nothing can use.
+fn unusable(refused: &[String]) -> Option<String> {
+    let lines: Vec<String> = refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 fn make_signatures(libraries: &[&[u8]], request: &[String]) -> Result<Answer, String> {
@@ -433,8 +445,7 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
 fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
     let only = chosen.map(|f| BTreeSet::from([f.addr]));
     let output = decompile(program, only.as_ref());
-    let refused: Vec<String> = output.refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).collect();
-    let warning = Some(refused.join("\n")).filter(|r| !r.is_empty());
+    let warning = unusable(&output.refused);
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();
     let report = || vec![

@@ -2,12 +2,25 @@
 name = "bgh"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.95"
 description = "Turns compiled programs into readable C"
 license = "MIT"
 repository = "https://github.com/Azerode/BigGameHunter"
 
+# The library and the command line need nothing else than Rust. Without the
+# window: `cargo build --release --no-default-features`.
+[features]
+default = ["window"]
+window = ["dep:eframe"]
+
 [dependencies]
+
+# Virtual machines have no OpenGL on Windows, but Direct3D always works there.
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38.1", optional = true, default-features = false, features = ["default_fonts", "system_fonts", "wgpu"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38.1", optional = true, default-features = false, features = ["default_fonts", "system_fonts", "glow", "x11", "wayland"] }
 
 [profile.release]
 lto = true

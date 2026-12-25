@@ -6,13 +6,18 @@
 
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub struct Limits {
     pub seconds: u64,
     pub megabytes: u64,
     pub isolated: bool,
+    /// Set to give up before the end.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// First argument of a worker process.
@@ -24,7 +29,9 @@ const MAX_ANSWER: u64 = 4 << 30;
 /// Starts a worker, gives it the file, and returns what it answers.
 pub fn run(args: &[String], input: Vec<u8>, limits: &Limits) -> Result<Vec<u8>, String> {
     let program = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    system::hide(&mut command);
+    let mut child = command
         .arg(WORKER)
         .args([limits.seconds.to_string(), limits.megabytes.to_string(), limits.isolated.to_string()])
         .args(args)
@@ -57,7 +64,15 @@ pub fn run(args: &[String], input: Vec<u8>, limits: &Limits) -> Result<Vec<u8>, 
         let result = stdout.take(MAX_ANSWER).read_to_end(&mut answer);
         drop(send.send(result.map(|_| answer)));
     });
-    match receive.recv_timeout(Duration::from_secs(limits.seconds)) {
+    let start = Instant::now();
+    let answer = loop {
+        let answer = receive.recv_timeout(Duration::from_millis(50));
+        let late = start.elapsed() >= Duration::from_secs(limits.seconds) || limits.stop.load(Ordering::Relaxed);
+        if !matches!(answer, Err(RecvTimeoutError::Timeout)) || late {
+            break answer;
+        }
+    };
+    match answer {
         Ok(Ok(answer)) => {
             let status = child.wait().map_err(|e| e.to_string())?;
             if status.success() {
@@ -76,6 +91,10 @@ pub fn run(args: &[String], input: Vec<u8>, limits: &Limits) -> Result<Vec<u8>, 
         Ok(Err(e)) => {
             stop(&mut child);
             Err(format!("cannot read the analysis result: {e}"))
+        }
+        Err(_) if limits.stop.load(Ordering::Relaxed) => {
+            stop(&mut child);
+            Err("stopped".to_string())
         }
         Err(_) => {
             stop(&mut child);
@@ -98,7 +117,7 @@ pub fn enter(mut args: impl Iterator<Item = String>) -> io::Result<(Vec<u8>, Vec
     let (seconds, megabytes) = (number(), number());
     let isolated = args.next().as_deref() != Some("false");
     if isolated {
-        if let Err(e) = system::confine_self(&Limits { seconds, megabytes, isolated }) {
+        if let Err(e) = system::confine_self(&Limits { seconds, megabytes, isolated, stop: Arc::default() }) {
             eprintln!("{e}");
             std::process::exit(ISOLATION_FAILED);
         }
@@ -221,6 +240,8 @@ mod system {
         Ok(())
     }
 
+    pub fn hide(_: &mut std::process::Command) {}
+
     #[test]
     fn a_confined_thread_can_only_compute() {
         use std::io::ErrorKind::PermissionDenied;
@@ -332,5 +353,12 @@ mod system {
 
     pub fn confine_self(_: &Limits) -> Result<()> {
         Ok(())
+    }
+
+    /// Without this, a worker that the window starts opens a console.
+    pub fn hide(command: &mut std::process::Command) {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(NO_WINDOW);
     }
 }
