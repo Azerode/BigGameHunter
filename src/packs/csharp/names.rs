@@ -1,5 +1,6 @@
 //! Names of types and members, as C# can write them.
 
+use super::infer::extensions;
 use super::library::spaces;
 use crate::dotnet::signature::{Signature, Type, TypeId};
 use crate::dotnet::Assembly;
@@ -53,6 +54,8 @@ pub struct Names<'a> {
     nameless: RefCell<BTreeSet<usize>>,
     /// Those that the text had to name.
     pub needed: RefCell<BTreeSet<usize>>,
+    /// Methods of the program that extend other types.
+    pub extensions: HashSet<&'a str>,
     /// `nint` is the usual name since .NET 7.
     recent: bool,
 }
@@ -107,6 +110,7 @@ impl<'a> Names<'a> {
             spaces: RefCell::default(),
             nameless: RefCell::new((0..a.types.len()).filter(|i| is_nameless(a, *i)).collect()),
             needed: RefCell::default(),
+            extensions: extensions(a),
             recent: runtime(a) >= 7,
         };
         out.name_types();

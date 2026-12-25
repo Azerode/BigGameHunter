@@ -5,6 +5,7 @@ mod body;
 mod coerce;
 mod declare;
 mod hidden;
+mod infer;
 mod library;
 mod lines;
 mod locals;

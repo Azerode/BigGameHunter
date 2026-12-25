@@ -7,6 +7,7 @@ use super::names::{bare, valid, Names, Scope};
 use crate::dotnet::attributes::Value;
 use crate::dotnet::signature::{Type, TypeId};
 use super::library;
+use super::infer::{deducible, extends};
 use crate::dotnet::made::CLONE;
 use crate::dotnet::simplify::same;
 use crate::dotnet::tables;
@@ -726,20 +727,32 @@ impl Printer<'_> {
 
     /// The name of a method with what comes before it.
     pub fn method_name(&self, object: Option<&Expr>, m: &MethodRef, direct: bool) -> String {
+        let is_local = m.own.is_some_and(|i| self.local_names.is_some_and(|l| l.contains_key(&i)));
+        let name = self.bare_name(object, m, direct);
+        if is_local { name } else { name + &self.given(m) }
+    }
+
+    /// The types that a generic method receives.
+    fn given(&self, m: &MethodRef) -> String {
+        // The compiler finds by itself the types that have no name.
+        if m.args.is_empty() || m.args.iter().any(|a| self.names.is_nameless(a)) {
+            return String::new();
+        }
+        format!("<{}>", m.args.iter().map(|a| self.ty(a)).collect::<Vec<_>>().join(", "))
+    }
+
+    /// The name of a method without the types that it receives.
+    fn bare_name(&self, object: Option<&Expr>, m: &MethodRef, direct: bool) -> String {
         if let Some(name) = m.own.and_then(|i| self.local_names?.get(&i)) {
             return name.clone();
         }
         let name = m.own.map_or_else(|| valid(&m.name), |i| self.names.methods[i].clone());
-        // The compiler finds by itself the types that have no name.
-        let nameless = m.args.iter().any(|a| self.names.is_nameless(a));
-        let given: Vec<String> = m.args.iter().filter(|_| !nameless).map(|a| self.ty(a)).collect();
-        let given = if given.is_empty() { String::new() } else { format!("<{}>", given.join(", ")) };
         // The class has it only for those who ask through an interface.
         let above = m.own.filter(|_| m.name.contains('.')).and_then(|i| self.a.types[self.a.methods[i].owner].overrides.iter().find(|o| o.0 == i));
         if let (Some((_, asked)), Some(o)) = (above, object) {
-            return format!("(({}){}).{name}{given}", self.ty(&asked.owner.with(m.owner.generic_args(), &[])), self.at(o, UNARY));
+            return format!("(({}){}).{name}", self.ty(&asked.owner.with(m.owner.generic_args(), &[])), self.at(o, UNARY));
         }
-        format!("{}{given}", self.member(object, &m.owner, self.is_base(object, m, direct), &name, &m.name))
+        self.member(object, &m.owner, self.is_base(object, m, direct), &name, &m.name)
     }
 
     /// An argument that a method receives.
@@ -794,7 +807,7 @@ impl Printer<'_> {
                 return (format!("{} with {{ }}", self.at(o, UNARY)), WITH);
             }
         }
-        let args: Vec<String> = c.args.iter().enumerate().map(|(i, a)| self.argument(a, m, i, count)).collect();
+        let mut args: Vec<String> = c.args.iter().enumerate().map(|(i, a)| self.argument(a, m, i, count)).collect();
         if m.name == ".ctor" {
             // A structure that is filled where it is.
             if let Some(o) = &c.object {
@@ -805,7 +818,20 @@ impl Printer<'_> {
         if let Some(o) = c.object.as_ref().filter(|_| m.name == "Invoke" && self.is_delegate(&m.owner)) {
             return (format!("{}({})", self.at(o, PRIMARY), args.join(", ")), PRIMARY);
         }
-        (format!("{}({})", self.method_name(c.object.as_ref(), m, c.direct), args.join(", ")), PRIMARY)
+        let given = if deducible(self.a, m, &c.args) { String::new() } else { self.given(m) };
+        let is_local = m.own.is_some_and(|i| self.local_names.is_some_and(|l| l.contains_key(&i)));
+        if !is_local && extends(self.a, m, &c.args, &self.names.extensions) {
+            if let Type::Named(id, _) = &m.owner {
+                let space = self.a.names_of(*id).0;
+                if !space.is_empty() {
+                    self.names.spaces.borrow_mut().insert(space.to_string());
+                }
+            }
+            let name = m.own.map_or_else(|| valid(&m.name), |i| self.names.methods[i].clone());
+            args.remove(0);
+            return (format!("{}.{name}{given}({})", self.at(&c.args[0], PRIMARY), args.join(", ")), PRIMARY);
+        }
+        (format!("{}{}({})", self.bare_name(c.object.as_ref(), m, c.direct), if is_local { "" } else { &given }, args.join(", ")), PRIMARY)
     }
 
     fn is_delegate(&self, t: &Type) -> bool {

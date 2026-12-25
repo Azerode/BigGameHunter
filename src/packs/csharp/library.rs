@@ -116,3 +116,30 @@ pub fn mode(a: &Assembly, method: &MethodRef, index: usize) -> Option<&'static s
         _ => None,
     })
 }
+
+/// Whether a type of .NET has a word about one of its methods.
+fn says(a: &Assembly, t: &Type, word: &str, name: &str) -> bool {
+    find(a, t).is_some_and(|e| e.more.split(' ').any(|w| w.strip_prefix(word) == Some(name)))
+}
+
+/// Whether a method of .NET can be called as if its first argument had it.
+pub fn extends(a: &Assembly, m: &MethodRef) -> bool {
+    says(a, &m.owner, "this:", &m.name)
+}
+
+/// Whether a type of .NET has its own method with the name of an extension.
+pub fn hides(a: &Assembly, t: &Type, name: &str) -> bool {
+    says(a, t, "own:", name)
+}
+
+/// What `foreach` gives for a type of .NET. Pairs are only known when they are
+/// among some types.
+pub fn item(a: &Assembly, t: &Type, among: &[Type]) -> Option<Type> {
+    let given = find(a, t)?.more.split(' ').find_map(|w| w.strip_prefix("each:"))?;
+    let args: Vec<Type> = given.chars().filter_map(|c| t.generic_args().get(c.to_digit(10)? as usize).cloned()).collect();
+    match &args[..] {
+        [one] => Some(one.clone()),
+        [_, _] => among.iter().find(|p| p.generic_args() == args && matches!(p, Type::Named(id, _) if a.names_of(*id).1 == "KeyValuePair`2")).cloned(),
+        _ => None,
+    }
+}
