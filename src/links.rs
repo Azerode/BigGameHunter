@@ -64,7 +64,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
 }
 
 /// Behaviours, traces and hidden texts, one after the other.
-fn findings(program: &Program, decompiler: &Decompiler, output: &Output) -> Vec<Finding> {
+pub fn findings(program: &Program, decompiler: &Decompiler, output: &Output) -> Vec<Finding> {
     let mut out = Vec::new();
     for b in bgh::features::behaviours::behaviours(program, output, &decompiler.hidden) {
         let mut evidence: BTreeMap<String, BTreeSet<(u64, u64)>> = BTreeMap::new();

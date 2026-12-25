@@ -202,7 +202,8 @@ int main(int argc, char **argv) { return other(argc) + read_all(argv[0]) + weigh
     compiles(cc, &out);
     bgh(&["export", program, "--feature", "files", "--depth", "0", "--out", out.to_str().unwrap(), "--force"]);
     assert_eq!(functions(&out.join("needed.c")), set(&[]));
-    assert!(std::fs::read_to_string(out.join("program.h")).unwrap().contains("int64_t weight(); // 0x"));
+    let header = std::fs::read_to_string(out.join("program.h")).unwrap();
+    assert!(header.lines().any(|l| l.contains(" weight(int a1); // 0x")), "{header}");
     let refused = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_bgh")).arg("export").arg(program).args(args).output().unwrap();
         assert!(!out.status.success());

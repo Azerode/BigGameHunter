@@ -104,3 +104,33 @@ Each part is one pull request, with its own plan below, written before the work 
 - **Hidden texts.** A program that hides ten texts in eight ways (one repeated byte, a repeated key, rotations, RC4, a table, letters of two bytes, letter by letter, and on the spot) was built with six compilers at five levels: all ten are found in the thirty builds. The search stops after a fixed number of steps, whatever the program does.
 - **Partly known values.** Compilers often change one byte of a register and leave the rest. The computation follows which bits are known, or programs optimised for size would hide most of their texts.
 - **Clearer C.** More than 100 other functions of Windows are declared. Without them, the C lost every argument after the fourth. Arguments passed on the stack now appear in the call itself, instead of in a small array that all the calls shared.
+
+## Part 4 in detail: bundle for an AI
+
+### Steps
+
+1. **Pieces.** The code is cut into parts that an AI can read at once, 40,000 characters by default. Each part is complete: the structures, the declarations of the functions and data that it uses, then its code. Functions of the same feature stay together, and a function comes close to those that it calls.
+2. **What is known.** At the top of each part: where its functions are in the program, what they do and why the application thinks so, which other parts they need, and what is not certain. A map gives the parts, the features, the behaviours and the traces of the whole program.
+3. **Instructions.** A first file tells the AI how to work: what the names mean, in which order to convert, how to keep the link with the original addresses, and what to do with doubts.
+4. **Whole or not.** `bgh export app.exe --for-ai` takes everything. With `--feature`, `--trigger` or `--function`, only that and what it needs.
+5. **Window.** The same from the File menu, and from the menu of a feature.
+6. **Tests.** Every function is in one part and only one. No part is larger than the limit, unless one function alone is. Each part compiles alone, as a proof that no declaration is missing.
+
+### Choices
+
+- **No AI and no network in the application.** It writes files. The user chooses the AI, and whether to give it the files.
+- **Texts of the program are not instructions.** A program under study can contain a sentence written to mislead an AI. The instructions say that everything in the code, names and texts included, is only data.
+- **No lost data.** Large tables are in files of their own, instead of being repeated in each part.
+
+### Limits accepted in this part
+
+- The size is counted in characters, because each AI counts its tokens in its own way. A third of it is a fair guess.
+- A single function larger than the limit stays whole. Cutting it would take away what makes it readable.
+- The bundle was not tried with an AI service, since the application and its tests contact none.
+
+### Results of part 4
+
+- **Size.** Bash, 2,320 functions, gives 197 parts in 15 seconds. 177 of them are under the 40,000 characters asked. The other 20 hold one large function, or use large structures.
+- **Order.** 82% of the links between parts go to an earlier part, so what a part calls is most often already converted.
+- **Complete parts.** Each part of a test program made of all the others compiles alone. In Bash, 174 parts out of 197 do; the others use library functions that are not declared yet, which also stops the whole program.
+- **Windows headers.** Network functions now use the headers of Windows in Windows programs. The C of the test program for behaviours compiles again, which it did not at the end of part 3.

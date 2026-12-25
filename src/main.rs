@@ -1,5 +1,6 @@
 //! The `bgh` command.
 
+mod bundle;
 mod commands;
 mod json;
 mod links;
@@ -35,6 +36,8 @@ Usage:
                                     addresses, commands and texts that it hides
   bgh export FILE                   write one feature alone, with all that it needs:
                                     --feature ID, --trigger ID or --function NAME
+                                    With --for-ai, a folder that an AI can work from: all
+                                    of the program, or one of these, in small parts
   bgh search FILE TEXT              look for a text in names, strings and C
   bgh packs list                    supported languages
   bgh signatures LIBRARY... --out FILE
@@ -50,6 +53,7 @@ Options:
   --feature ID        what `export` writes, as `bgh features` calls it
   --trigger ID        the same for `bgh triggers`
   --depth N           `export` follows N calls, and only declares what is further
+  --part-size N       characters in each part of `export --for-ai` (default 40000)
   --symbols FILE      separate symbols of this program (.pdb or .debug); found by
                       themselves when they are next to it under the same name
   --signatures FILE   recognise one more library, from a file that `bgh signatures`
@@ -145,8 +149,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             _ => Err(format!("`{v}` is not a valid number")),
         };
         match a.as_str() {
-            "--json" | "--all" | "--asm" => flags.push(a),
-            "--function" | "--name" | "--feature" | "--trigger" | "--depth" => {
+            "--json" | "--all" | "--asm" | "--for-ai" => flags.push(a),
+            "--function" | "--name" | "--feature" | "--trigger" | "--depth" | "--part-size" => {
                 let name = value()?;
                 flags.extend([a, name]);
             }
@@ -215,8 +219,15 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
     if flags.iter().any(|f| f == "--asm") && !matches!(command, "decompile" | "export") {
         return Err("--asm only applies to `decompile` and `export`".into());
     }
-    if flags.iter().any(|f| ["--feature", "--trigger", "--depth"].contains(&f.as_str())) && command != "export" {
-        return Err("--feature, --trigger and --depth only apply to `export`".into());
+    if flags.iter().any(|f| ["--feature", "--trigger", "--depth", "--for-ai", "--part-size"].contains(&f.as_str())) && command != "export" {
+        return Err("--feature, --trigger, --depth, --for-ai and --part-size only apply to `export`".into());
+    }
+    let given = |name: &str| flags.iter().any(|f| f == name);
+    if given("--part-size") && !given("--for-ai") {
+        return Err("--part-size only applies with --for-ai".into());
+    }
+    if given("--for-ai") && (options.out.is_none() || given("--json") || given("--asm")) {
+        return Err("--for-ai writes several files: it needs --out DIR, without --json or --asm".into());
     }
     options.request.push(command.to_string());
     options.request.extend(flags);
@@ -252,6 +263,9 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
             options.request.extend([how.to_string(), symbols.len().to_string()]);
             input.extend(symbols);
         }
+    }
+    if let Some(name) = options.file.as_ref().and_then(|f| f.file_name()).filter(|_| options.request.iter().any(|r| r == "--for-ai")) {
+        options.request.extend([commands::PROGRAM.to_string(), name.to_string_lossy().into_owned()]);
     }
     let others = [(commands::SIGNATURES, &options.signatures), (commands::LIBRARY, &options.libraries)];
     for (how, file) in others.iter().flat_map(|(how, files)| files.iter().map(move |f| (how, f))) {
@@ -305,8 +319,8 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
                     Ok((view::View::decode(&answer.data)?, warnings))
                 }
             }),
-            export: Box::new(move |asked, part, folder, stop| {
-                let answer = request(asked, vec!["export".to_string(), part.option.to_string(), part.value.clone()], stop)?;
+            export: Box::new(move |asked, command, folder, stop| {
+                let answer = request(asked, command, stop)?;
                 save(folder, &answer.files, true)?;
                 Ok(printable(answer.text.trim()))
             }),
@@ -363,10 +377,20 @@ fn replace(file: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&other, file).map_err(failed)
 }
 
+/// Whether a file has a name that an export can have.
+fn is_ours(name: &str) -> bool {
+    commands::FILES.contains(&name) || bundle::FILES.contains(&name) || bundle::is_part(name)
+}
+
 fn save(dir: &Path, files: &[(String, String)], force: bool) -> Result<(), String> {
     // The answer comes from the restricted process, so its names are not trusted.
-    if let Some((name, _)) = files.iter().find(|(n, _)| !commands::FILES.contains(&n.as_str())) {
+    if let Some((name, _)) = files.iter().find(|(n, _)| !is_ours(n)) {
         return Err(format!("the analysis process answered with an unexpected file name: {name}"));
+    }
+    // Parts of an older bundle would be taken for parts of this one.
+    let old = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned());
+    if let Some(name) = old.into_iter().find(|o| bundle::is_part(o) && files.iter().all(|f| f.0 != *o)) {
+        return Err(format!("{} belongs to another export. Remove it, or choose another folder", dir.join(name).display()));
     }
     if !force {
         if let Some((name, _)) = files.iter().find(|(n, _)| dir.join(n).exists()) {

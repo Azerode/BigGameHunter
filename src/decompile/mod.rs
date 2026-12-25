@@ -293,6 +293,10 @@ impl<'a> Decompiler<'a> {
 
     /// Writes some functions with all that they need, and nothing else.
     pub fn write_alone(&self, wanted: &Alone) -> Output {
+        self.alone(wanted).1
+    }
+
+    fn alone(&self, wanted: &Alone) -> (Vec<Body>, Output) {
         let mut partial = wanted.partial.clone();
         loop {
             let addresses: Vec<u64> = partial.iter().map(|p| p.function).collect();
@@ -311,9 +315,47 @@ impl<'a> Decompiler<'a> {
             let before = partial.len();
             partial.retain(|p| !used(p.function));
             if partial.len() == before {
-                return output;
+                return (bodies, output);
             }
         }
+    }
+
+    /// Everything, or some functions with their needs, to be written in
+    /// several pieces.
+    pub fn pieces(&self, wanted: Option<&Alone>) -> Pieces<'_> {
+        let (bodies, selected) = match wanted {
+            Some(wanted) => self.alone(wanted),
+            None => (self.bodies.clone(), self.write()),
+        };
+        let prepared = emit::prepare(&self.cx, &bodies);
+        Pieces { decompiler: self, bodies, prepared, selected }
+    }
+}
+
+/// Functions that are written in several pieces.
+pub struct Pieces<'a> {
+    decompiler: &'a Decompiler<'a>,
+    bodies: Vec<Body>,
+    prepared: emit::Prepared,
+    selected: Output,
+}
+
+impl Pieces<'_> {
+    /// All of them in one piece.
+    pub fn selected(&self) -> &Output {
+        &self.selected
+    }
+
+    /// One output for each set of functions. It declares all that they use,
+    /// and defines nothing else.
+    pub fn write(&self, sets: &[BTreeSet<u64>]) -> Vec<Output> {
+        let order: Vec<u64> = (0..sets.len() as u64).collect();
+        let d = self.decompiler;
+        let outputs = in_parallel(&order, |i| {
+            let alone = Alone { functions: sets[i as usize].clone(), depth: Some(0), ..Alone::default() };
+            emit::write_with(&d.cx, &self.bodies, &self.prepared, &d.failed, &d.hidden, Some(&alone), true)
+        });
+        outputs.into_iter().map(Option::unwrap_or_default).collect()
     }
 }
 
