@@ -108,12 +108,24 @@ struct Evidence {
 struct Inference<'a> {
     /// Only uses what the symbols describe.
     certain: bool,
+    /// Then only follows structures: a few declarations by the user must not
+    /// change the rest of the program.
+    structures: bool,
     body: &'a Body,
     cx: &'a Context<'a>,
     shared: &'a Shared,
     vars: Vec<Evidence>,
     objects: Vec<Evidence>,
     object_sizes: Vec<Vec<(u8, bool)>>,
+}
+
+/// Whether a type leads to a structure.
+fn of_record(t: &CType) -> bool {
+    match t {
+        CType::Record(_) => true,
+        CType::Pointer(t) | CType::Array(t, _) => of_record(t),
+        _ => false,
+    }
 }
 
 pub fn element(size: u8, float: bool) -> CType {
@@ -260,6 +272,9 @@ impl Inference<'_> {
     }
 
     fn set_declared(&mut self, e: &Expr, t: &CType) {
+        if self.certain && self.structures && !of_record(t) {
+            return;
+        }
         match e {
             Expr::Var(v) if self.body.func.vars[*v].size == t.size(self.body.func.word) && self.body.func.vars[*v].float == t.is_float() => {
                 let var = &mut self.vars[*v];
@@ -483,6 +498,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         objects: vec![Evidence::default(); body.objects.len()],
         object_sizes: vec![Vec::new(); body.objects.len()],
         certain: cx.symbols(),
+        structures: !cx.program.has_symbols,
     };
     let role = cx.declaration(body.addr);
     let described = cx.program.described(body.addr).is_some();

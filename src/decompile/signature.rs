@@ -133,6 +133,33 @@ impl Signature {
     }
 }
 
+/// Moves declared parameters of x86 to the registers that the code reads:
+/// declarations do not say which convention a compiler chose.
+pub fn use_registers(params: &mut [Param], seen: &[Param]) {
+    let reads = |r: usize| seen.iter().any(|p| p.place == Place::Register(r));
+    let slots = |list: &[Param]| list.iter().map(|p| usize::from(p.size.div_ceil(4))).sum::<usize>();
+    let on_stack = |p: &&Param| matches!(p.place, Place::Stack(_));
+    // `fastcall` starts with ecx, functions called from one file with eax.
+    let order: &[usize] = if reads(1) && !reads(0) { &[1, 2] } else { int_registers(Abi::X86) };
+    let ints = order.iter().rposition(|&r| reads(r)).map_or(0, |i| i + 1);
+    let vectors = float_registers(Abi::X86).rposition(reads).map_or(0, |i| i + 1);
+    // Registers saved for another reason look like parameters.
+    let all = slots(params);
+    if ints + vectors == 0 || slots(&seen.iter().filter(on_stack).cloned().collect::<Vec<_>>()) >= all {
+        return;
+    }
+    let mut ints = order[..ints].iter().copied();
+    let mut vectors = float_registers(Abi::X86).take(vectors);
+    let mut slot = 0;
+    for p in params {
+        let register = if p.float { vectors.next() } else { Some(()).filter(|_| p.size <= 4).and_then(|_| ints.next()) };
+        p.place = register.map_or(Place::Stack(slot), Place::Register);
+        if register.is_none() {
+            slot += usize::from(p.size.div_ceil(4));
+        }
+    }
+}
+
 /// Types of the values consumed by a `printf` or `scanf` format.
 /// Returns `None` when the format uses something unusual.
 pub fn format_arguments(format: &str, scan: bool, abi: Abi) -> Option<Vec<CType>> {

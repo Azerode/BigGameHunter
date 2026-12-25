@@ -95,6 +95,11 @@ pub enum FrameBase {
 }
 
 impl Symbols {
+    /// None, for a system whose addresses have this size.
+    pub fn for_words_of(word: u8) -> Symbols {
+        Symbols { word, ..Symbols::default() }
+    }
+
     /// Reads what the file itself contains.
     pub fn load(image: &Image) -> Symbols {
         let mut out = Symbols { word: image.abi.word(), base: image.base, ..Symbols::default() };

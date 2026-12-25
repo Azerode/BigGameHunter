@@ -2,9 +2,10 @@
 
 mod common;
 
-use bgh::signatures;
 use bgh::image::{Arch, Image};
 use bgh::model::Program;
+use bgh::project::Project;
+use bgh::signatures;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -64,7 +65,7 @@ fn damaged_files_never_crash() {
             originals.push(std::fs::read(out).unwrap());
         }
     }
-    try_damaged(&dir, originals.len(), 400, &|i, r| Image::load(&damage(&originals[i], &[HEADERS], r)).ok());
+    try_damaged(&dir, originals.len(), 400, &|i, r| Image::load(&damage(&originals[i], &[HEADERS], r)).ok().map(|i| (i, Project::default())));
 }
 
 #[test]
@@ -103,7 +104,7 @@ fn damaged_symbols_never_crash() {
             (name.clone(), if n == hit { damage(bytes, &[(0, bytes.len().min(4096))], r) } else { bytes.clone() })
         };
         image.debug = debug.iter().enumerate().map(change).collect();
-        Some(image)
+        Some((image, Project::default()))
     });
 }
 
@@ -145,8 +146,56 @@ fn damaged_libraries_never_crash() {
     assert!(used > 100, "only {used} damaged files were read");
 }
 
+/// Projects can be written by anybody, with any type at any place.
+#[test]
+fn damaged_projects_never_crash() {
+    let Some(cc) = common::compiler() else { return };
+    let dir = common::scratch("damaged-projects");
+    let mut compilers = vec![(cc, "-O1")];
+    let others = [("i686-w64-mingw32-gcc", "-O1"), ("aarch64-linux-gnu-gcc", "-O2")];
+    compilers.extend(others.into_iter().filter(|c| common::installed(c.0)));
+    let build = |(i, (cc, flag)): (usize, &(&str, &str))| {
+        let program = dir.join(format!("{i}.exe"));
+        common::compile(cc, &[flag, "-s"], &common::records()[0], &program).unwrap();
+        let bytes = std::fs::read(program).unwrap();
+        let image = || Image::load(&bytes).unwrap();
+        let functions: Vec<u64> = Program::analyse(image()).own_functions().map(|f| f.addr).collect();
+        let data: Vec<u64> = image().sections.iter().filter(|s| !s.exec).map(|s| s.addr).collect();
+        (bytes, functions, data)
+    };
+    let originals: Vec<_> = compilers.iter().enumerate().map(build).collect();
+    let types = [
+        "int", "char *", "double", "float", "void", "struct a", "struct a *", "struct b *", "union c", "unsigned char", "long long", "struct missing *",
+        "short *", "void **",
+    ];
+    try_damaged(&dir, originals.len(), 600, &|i, r| {
+        let (program, functions, data) = &originals[i];
+        let t = |r: &mut Random| types[r.next(types.len())];
+        let mut text = Project::new(program).write();
+        text += &format!("struct a {{ {} x; {} y[{}]; struct a *next; }};\n", t(r), t(r), r.next(5));
+        text += &format!("struct b {{ struct a in; {} (*f)(int); }};\nunion c {{ {} x; struct b y; }};\n", t(r), t(r));
+        for (n, f) in functions.iter().enumerate() {
+            let params: Vec<String> = (0..r.next(5)).map(|p| format!("{} p{p}", t(r))).collect();
+            let inside = if r.next(8) == 0 { r.next(16) as u64 } else { 0 };
+            text += &format!("function 0x{:x} {} f{n}({})\nlocal 0x{f:x} v1 v2\n", f + inside, t(r), params.join(", "));
+        }
+        for (n, d) in data.iter().flat_map(|d| (0..4).map(move |k| d + k * 8)).enumerate() {
+            text += &format!("variable 0x{:x} {} d{n}[{}]\n", d + r.next(8) as u64, t(r), 1 + r.next(300));
+        }
+        if r.next(4) == 0 {
+            let len = text.len();
+            text = String::from_utf8_lossy(&damage(text.as_bytes(), &[(0, len)], r)).into_owned();
+        }
+        // Lines that cannot be read are refused; those before them stay.
+        let mut project = Project::new(program);
+        text.lines().skip(2).for_each(|l| drop(project.set(l)));
+        drop(Project::parse(&text));
+        Some((Image::load(program).ok()?, project))
+    });
+}
+
 /// Analyses damaged programs, and reports those that crash or take too long.
-fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize, &mut Random) -> Option<Image> + Sync)) {
+fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize, &mut Random) -> Option<(Image, Project)> + Sync)) {
     let number = |name: &str, default| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
     let (rounds, seed) = (number("BGH_FUZZ_ROUNDS", rounds), number("BGH_FUZZ_SEED", 1));
     let failures = Mutex::new(Vec::new());
@@ -165,11 +214,11 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         std::fs::write(&file, format!("seed {seed}")).unwrap();
         let start = Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let Some(image) = make(i % originals, &mut r) else { return Vec::new() };
+            let Some((image, project)) = make(i % originals, &mut r) else { return Vec::new() };
             if !matches!(image.arch, Arch::X86 | Arch::X64 | Arch::Arm64) {
                 return Vec::new();
             }
-            let program = Program::analyse(image);
+            let program = Program::with_project(image, Vec::new(), project);
             let output = bgh::decompile::decompile(&program, None);
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
         }));
