@@ -5,7 +5,8 @@ use crate::json::Json;
 use crate::sandbox;
 use bgh::decompile::{decompile, Alone, Decompiler, Output};
 use bgh::features::subject::Subject;
-use bgh::features::{features, triggers::triggers, Feature};
+use bgh::features::triggers::{triggers, Trigger};
+use bgh::features::{features, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
 use bgh::packs;
@@ -126,15 +127,15 @@ pub struct Request<'a> {
     pub asm: bool,
     pub function: Option<&'a str>,
     /// What to export.
-    feature: Option<&'a str>,
-    trigger: Option<&'a str>,
-    depth: Option<&'a str>,
+    pub feature: Option<&'a str>,
+    pub trigger: Option<&'a str>,
+    pub depth: Option<&'a str>,
     /// A bundle for an AI, with parts of this size.
-    for_ai: bool,
-    part_size: Option<&'a str>,
+    pub for_ai: bool,
+    pub part_size: Option<&'a str>,
     pub text: &'a str,
     /// Name of the file under study.
-    program: &'a str,
+    pub program: &'a str,
 }
 
 pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
@@ -474,6 +475,20 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
     text(out)
 }
 
+pub const NOTHING_CHOSEN: &str = "`export` needs one of --feature, --trigger and --function";
+
+/// The feature that has this short name or this title.
+pub fn feature<'a>(all: &'a [Feature], name: &str) -> Result<&'a Feature, String> {
+    let same = |g: &&Feature| g.id.eq_ignore_ascii_case(name) || g.title.to_lowercase() == name.to_lowercase();
+    all.iter().find(same).ok_or(format!("no feature `{name}`. `bgh features` lists them"))
+}
+
+/// The trigger that has this short name, when its code is known.
+pub fn trigger<'a>(all: &'a [Trigger], id: &str) -> Result<&'a Trigger, String> {
+    let found = all.iter().find(|t| t.id == id).ok_or(format!("no trigger `{id}`. `bgh triggers` lists them"))?;
+    if found.answers.is_empty() { Err(format!("the code that `{id}` runs was not found")) } else { Ok(found) }
+}
+
 /// `bgh export`: a feature, a trigger or a function, with all that it needs.
 fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: &Request) -> Result<Answer, String> {
     let decompiler = Decompiler::new(program, None);
@@ -485,20 +500,14 @@ fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: 
         (Some(f), None, None) if own(f) => Alone { functions: BTreeSet::from([f.addr]), ..Alone::default() },
         (Some(f), None, None) => return Err(format!("{} belongs to a library or to the compiler", f.name)),
         (None, Some(name), None) => {
-            let same = |g: &&Feature| g.id.eq_ignore_ascii_case(name) || g.title.to_lowercase() == name.to_lowercase();
             let all = features(&Subject::native(program, &decompiler, &decompiler.write()));
-            let found = all.iter().find(same).ok_or(format!("no feature `{name}`. `bgh features` lists them"))?;
-            Alone { functions: found.members.iter().map(|m| m.addr).collect(), ..Alone::default() }
+            Alone { functions: feature(&all, name)?.members.iter().map(|m| m.addr).collect(), ..Alone::default() }
         }
         (None, None, Some(id)) => {
             let all = triggers(program, &decompiler, &decompiler.write());
-            let found = all.iter().find(|t| t.id == id).ok_or(format!("no trigger `{id}`. `bgh triggers` lists them"))?;
-            if found.answers.is_empty() {
-                return Err(format!("the code that `{id}` runs was not found"));
-            }
-            found.alone()
+            trigger(&all, id)?.alone()
         }
-        _ => return Err("`export` needs one of --feature, --trigger and --function".into()),
+        _ => return Err(NOTHING_CHOSEN.into()),
     };
     alone.depth = options.depth.map(|d| d.parse().map_err(|_| format!("`{d}` is not a valid number"))).transpose()?;
     if options.for_ai {

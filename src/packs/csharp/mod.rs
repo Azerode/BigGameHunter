@@ -17,6 +17,7 @@ mod sugar;
 
 use super::{Detection, ManagedPack, Manifest};
 use crate::decompile::{Link, Output, SourceFile};
+use crate::dotnet::needs::Selection;
 use crate::dotnet::Assembly;
 use declare::{automatic, Declarer};
 use lines::Lines;
@@ -55,7 +56,7 @@ impl ManagedPack for CSharpPack {
         Detection { score, evidence }
     }
 
-    fn write(&self, a: &Assembly, only: Option<&BTreeSet<usize>>) -> Output {
+    fn write(&self, a: &Assembly, only: Option<&Selection>) -> Output {
         let mut names = Names::new(a);
         let auto = automatic(a, &mut names);
         // Some types only show that they need a name once the text is written.

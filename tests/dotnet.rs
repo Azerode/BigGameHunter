@@ -90,6 +90,37 @@ fn programs_do_the_same_once_compiled_again() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// What a method needs comes with it: the start of a program brings all that
+/// the program does.
+#[test]
+fn a_method_works_alone() {
+    let dir = common::scratch("dotnet-alone");
+    let Some(compiler) = DotNet::all().into_iter().next() else { return };
+    let mut failures = Vec::new();
+    for some in PROGRAMS.chunks(4) {
+        std::thread::scope(|s| {
+            let started: Vec<_> = some.iter().map(|(name, _)| s.spawn({
+                let (dir, compiler) = (dir.join(name), &compiler);
+                move || {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let (first, second) = (dir.join("first.exe"), dir.join("second.exe"));
+                    compiler.compile(&common::dotnet_source(name), &first, true)?;
+                    let (_, list, _) = bgh(&["functions", first.to_str().unwrap()]);
+                    let main = list.split_whitespace().find(|w| *w == "Main" || w.ends_with(".Main")).ok_or("no start")?;
+                    let (ok, _, error) = bgh(&["export", first.to_str().unwrap(), "--function", main, "--out", dir.to_str().unwrap()]);
+                    if !ok {
+                        return Err(error);
+                    }
+                    compiler.compile(&dir.join("program.cs"), &second, true).map_err(|e| format!("{name}: {e}"))?;
+                    if DotNet::run(&first) == DotNet::run(&second) { Ok(()) } else { Err(format!("{name} does something else")) }
+                }
+            })).collect();
+            failures.extend(started.into_iter().filter_map(|t| t.join().unwrap().err()));
+        });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 #[test]
 fn commands_answer_for_dotnet_programs() {
     let Some(file) = build("dotnet-commands", "Objects") else { return };
@@ -227,6 +258,12 @@ fn triggers_are_found() {
             assert!(at.is_some_and(|i| lines[i + 1].ends_with(&format!(" in {method}"))), "{}: {id}\n{text}", c.name);
         }
         assert!(text.contains("window Notes.MainForm \"My notes\"") && !text.contains("Help"), "{text}");
+        // The item of a menu alone, with only what it needs.
+        let (ok, source, error) = bgh(&["export", file.to_str().unwrap(), "--trigger", "menu-MainForm.open"]);
+        assert!(ok && ["void OnOpen(", "void Read(", "string Name = ", "TextBox text;"].iter().all(|t| source.contains(t)), "{source}{error}");
+        assert!(["void Write(", "InitializeComponent", "NotesController", "Button go"].iter().all(|t| !source.contains(t)), "{source}");
+        let (_, source, _) = bgh(&["export", file.to_str().unwrap(), "--trigger", "menu-MainForm.open", "--depth", "0"]);
+        assert!(source.contains("void Read()\n        {\n            throw null;"), "{source}");
         // Two answers for one button.
         let go = lines.iter().position(|l| l.contains("Button \"Go\", Click")).unwrap();
         assert!(lines[go + 1].contains("0x") && lines[go + 2].contains("0x"), "{text}");

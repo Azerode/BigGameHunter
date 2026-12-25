@@ -6,6 +6,7 @@ use crate::json::Json;
 use crate::links::{list_calls, shorten, show_found, Found};
 use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, View};
 use bgh::decompile::{Output, SourceFile};
+use bgh::dotnet::needs::{needs, Selection};
 use bgh::dotnet::whole::{listed, Listed, Whole};
 use bgh::dotnet::Assembly;
 use bgh::image::Image;
@@ -25,7 +26,7 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
     Ok(match command {
         "functions" => functions(&a, &shown, options),
         "disasm" => disassemble(&a, &shown, options),
-        "decompile" => source(&a, packs::managed(&a).0.write(&a, chosen.as_ref()), options),
+        "decompile" => source(&a, packs::managed(&a).0.write(&a, chosen.map(Selection::of).as_ref()), options),
         "calls" => {
             // Any method can call the chosen one, so the whole program is needed.
             let output = Whole::new(&a, None).output;
@@ -49,10 +50,44 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
             let method = chosen.iter().flatten().find_map(|m| a.address(*m)).map(|m| whole.home(m));
             crate::links::features(&subject, method, options)
         }
+        "export" => {
+            let methods = wanted(&a, chosen, options)?;
+            let depth = options.depth.map(|d| d.parse().map_err(|_| format!("`{d}` is not a valid number"))).transpose()?;
+            let selection = needs(&a, &methods, depth);
+            let output = packs::managed(&a).0.write(&a, Some(&selection));
+            let asked: BTreeSet<u64> = methods.iter().filter_map(|m| a.address(*m)).collect();
+            let needed = output.functions.iter().filter(|f| !asked.contains(&f.addr)).count();
+            let mut answer = source(&a, output, options);
+            if !options.json {
+                let _ = writeln!(answer.text, "{needed} of them are there because the others need them.");
+                if !selection.stubs.is_empty() {
+                    let _ = writeln!(answer.text, "Only declared, with `throw null;` as their code: {}.", selection.stubs.len());
+                }
+            }
+            answer
+        }
         "search" => search(&a, chosen.as_ref(), options)?,
         "view" => Answer { data: View { program, ..view(&a, options) }.encode(), ..Answer::default() },
         _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features`, `triggers` and `behaviours` do")),
     })
+}
+
+/// The methods to export: those of a feature or of a trigger, or a chosen one.
+fn wanted(a: &Assembly, chosen: Option<BTreeSet<usize>>, options: &Request) -> Result<BTreeSet<usize>, String> {
+    let named = |addresses: BTreeSet<u64>| listed(a).into_iter().filter(|m| addresses.contains(&m.addr)).map(|m| m.index).collect();
+    match (chosen, options.feature, options.trigger) {
+        (Some(methods), None, None) => Ok(methods),
+        (None, Some(name), None) => {
+            let (whole, project) = (Whole::new(a, None), Project::default());
+            let all = bgh::features::features(&whole.subject(a, &project));
+            Ok(named(crate::commands::feature(&all, name)?.members.iter().map(|m| m.addr).collect()))
+        }
+        (None, None, Some(id)) => {
+            let all = bgh::dotnet::triggers::triggers(a, &Whole::new(a, None));
+            Ok(named(crate::commands::trigger(&all, id)?.answers.iter().map(|a| a.at).collect()))
+        }
+        _ => Err(crate::commands::NOTHING_CHOSEN.into()),
+    }
 }
 
 /// The texts of the source, with the place where the code first uses each, and
@@ -81,7 +116,7 @@ fn search(a: &Assembly, chosen: Option<&BTreeSet<usize>>, options: &Request) -> 
         return Err("which text?".into());
     }
     let matches = |t: &str| t.to_lowercase().contains(&wanted);
-    let whole = Whole::new(a, chosen);
+    let whole = Whole::new(a, chosen.cloned().map(Selection::of).as_ref());
     let Whole { methods: all, output, .. } = &whole;
     let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
     let mut found = Vec::new();

@@ -2,6 +2,7 @@
 //! what the search for features needs to know.
 
 use super::code::{Insn, Op, Operand};
+use super::needs::Selection;
 use super::{tables, Assembly, Member, Type, TypeId};
 use crate::decompile::{Called, Output};
 use crate::features::subject::{Subject, Text};
@@ -33,7 +34,7 @@ pub struct Whole {
 
 impl Whole {
     /// Writes the source, where every call is made by a method that it shows.
-    pub fn new(a: &Assembly, chosen: Option<&BTreeSet<usize>>) -> Whole {
+    pub fn new(a: &Assembly, chosen: Option<&Selection>) -> Whole {
         let methods = listed(a);
         let mut output = packs::managed(a).0.write(a, chosen);
         for c in &mut output.calls {

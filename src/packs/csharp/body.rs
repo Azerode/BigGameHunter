@@ -41,6 +41,16 @@ pub struct Code {
     pub refused: Option<Refused>,
     /// It waits for results.
     pub is_async: bool,
+    /// It only says that the method exists.
+    pub is_stub: bool,
+}
+
+impl Code {
+    /// A method without what it does.
+    pub fn stub(method: usize, addr: u64) -> Code {
+        let stmts = vec![Stmt::Throw(Some(Expr::new(Kind::Null, Type::Null, 0)), 0)];
+        Code { method, addr, stmts, is_stub: true, ..Code::default() }
+    }
 }
 
 /// Whether a method returns `ref readonly`.

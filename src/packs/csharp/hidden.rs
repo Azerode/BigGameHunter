@@ -719,7 +719,7 @@ pub fn is_made(a: &Assembly, index: usize) -> bool {
 
 /// Whether the source has no trace of a type: all its methods went back to
 /// where they were.
-pub fn is_gone(a: &Assembly, index: usize, absorbed: &BTreeSet<usize>) -> bool {
+pub fn is_gone(a: &Assembly, index: usize, absorbed: &dyn Fn(usize) -> bool) -> bool {
     let trivial = |m: usize| matches!(a.methods[m].name.as_str(), ".ctor" | ".cctor");
-    is_made(a, index) && a.types[index].methods.clone().all(|m| trivial(m) || absorbed.contains(&m))
+    is_made(a, index) && a.types[index].methods.clone().all(|m| trivial(m) || absorbed(m))
 }

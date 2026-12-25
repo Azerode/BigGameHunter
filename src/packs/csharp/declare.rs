@@ -7,6 +7,7 @@ use super::names::{space_name, valid, Names, Scope};
 use super::record::{is_record, Head};
 use super::print::{character, declared_operator, float, quoted, Made, Printer};
 use crate::decompile::{guarded, Called, Summary};
+use crate::dotnet::needs::Selection;
 use crate::dotnet::attributes::{Attribute, Value};
 use crate::dotnet::signature::Type;
 use crate::dotnet::tables;
@@ -117,10 +118,10 @@ impl<'a> Declarer<'a> {
     }
 
     /// Writes the types whose methods are wanted, by namespace.
-    pub fn program(&mut self, only: Option<&BTreeSet<usize>>, out: &mut Lines) {
+    pub fn program(&mut self, only: Option<&Selection>, out: &mut Lines) {
         let mut spaces: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (i, t) in self.a.types.iter().enumerate().filter(|(_, t)| t.outer.is_none()) {
-            let implied = only.is_none() && self.names.is_implied(i);
+            let implied = only.is_none_or(|o| o.around.is_some()) && self.names.is_implied(i);
             if !implied && !self.is_hidden(i) && only.is_none_or(|o| self.contains(i, o)) {
                 spaces.entry(&t.space).or_default().push(i);
             }
@@ -141,9 +142,9 @@ impl<'a> Declarer<'a> {
         }
     }
 
-    fn contains(&self, ty: usize, wanted: &BTreeSet<usize>) -> bool {
+    fn contains(&self, ty: usize, wanted: &Selection) -> bool {
         let t = &self.a.types[ty];
-        t.methods.clone().any(|m| wanted.contains(&m)) || t.nested.iter().any(|n| self.contains(*n, wanted))
+        wanted.has_type(ty) || wanted.around.is_none() && t.methods.clone().any(|m| wanted.has_method(m)) || t.nested.iter().any(|n| self.contains(*n, wanted))
     }
 
     // Attributes.
@@ -247,7 +248,7 @@ impl<'a> Declarer<'a> {
         }
     }
 
-    fn type_declaration(&mut self, index: usize, only: Option<&BTreeSet<usize>>, out: &mut Lines) {
+    fn type_declaration(&mut self, index: usize, only: Option<&Selection>, out: &mut Lines) {
         let a = self.a;
         let t = &a.types[index];
         let mut p = self.printer(Some(index), None);
@@ -290,7 +291,7 @@ impl<'a> Declarer<'a> {
         let mut codes = self.codes(index, only);
         let is_record = is_record(a, index);
         let kind = if is_record { kind.replace("struct", "record struct").replace("class", "record") } else { kind };
-        let head = if is_record && only.is_none() { self.record_head(index, &mut codes) } else { Head::default() };
+        let head = if is_record && only.is_none_or(|o| o.is_whole(index)) { self.record_head(index, &mut codes) } else { Head::default() };
         // A record compares itself with others.
         let itself = a.itself(index);
         let own = |t: &Type| is_record && t.generic_args() == [itself.clone()] && a.is(t, "System", "IEquatable`1");
@@ -368,11 +369,16 @@ impl<'a> Declarer<'a> {
     }
 
     /// The code of the methods of a type that are written.
-    fn codes(&mut self, index: usize, only: Option<&BTreeSet<usize>>) -> HashMap<usize, Code> {
+    fn codes(&mut self, index: usize, only: Option<&Selection>) -> HashMap<usize, Code> {
         let a = self.a;
         let t = &a.types[index];
-        let wanted = |m: usize| only.is_none_or(|o| o.contains(&m));
+        let wanted = |m: usize| only.is_none_or(|o| o.methods.contains(&m));
         let mut codes: HashMap<usize, Code> = t.methods.clone().filter(|m| wanted(*m)).filter_map(|m| prepare(a, m).map(|c| (m, c))).collect();
+        // Fields that are not written do not need a value.
+        for c in codes.values_mut().filter(|c| a.methods[c.method].name == ".cctor" && t.flags & flag::EARLY != 0) {
+            let unused = |f: usize| only.is_some_and(|o| o.around.is_some() && !o.has_field(f));
+            c.stmts.retain(|s| !matches!(s, Stmt::Do(Expr { kind: Kind::Assign(place, _), .. }) if matches!(&place.kind, Kind::Field(None, f) if f.own.is_some_and(unused))));
+        }
         for (_, c) in &codes {
             self.absorbed.extend(&c.absorbed);
         }
@@ -382,24 +388,28 @@ impl<'a> Declarer<'a> {
             let home = a.address(*m).unwrap_or(c.addr);
             self.out.pieces.extend(c.absorbed.iter().filter(|p| self.absorbed.contains(p)).filter_map(|p| a.address(*p)).map(|p| (p, home)));
         }
+        let stubs = t.methods.clone().filter(|m| only.is_some_and(|o| o.stubs.contains(m)) && !self.absorbed.contains(m));
+        codes.extend(stubs.filter_map(|m| Some((m, Code::stub(m, a.body(m)?.addr)))));
         codes
     }
 
-    fn members(&mut self, index: usize, only: Option<&BTreeSet<usize>>, mut codes: HashMap<usize, Code>, head: &Head, out: &mut Lines) {
+    fn members(&mut self, index: usize, only: Option<&Selection>, mut codes: HashMap<usize, Code>, head: &Head, out: &mut Lines) {
         let a = self.a;
         let t = &a.types[index];
-        let wanted = |m: usize| only.is_none_or(|o| o.contains(&m));
+        let wanted = |m: usize| only.is_none_or(|o| o.has_method(m));
         let mut done: BTreeSet<usize> = head.hidden.clone();
         done.iter().filter_map(|m| codes.remove(m)).for_each(|c| self.sum_up(&c));
-        let first = if only.is_none() { self.initials(index, &mut codes) } else { HashMap::new() };
+        let shows_fields = only.is_none_or(|o| o.around.is_some());
+        let mut first = if shows_fields { self.initials(index, &mut codes) } else { HashMap::new() };
+        first.retain(|f, _| only.is_none_or(|o| o.has_field(*f)));
         for i in first.values() {
             self.calls(a.address(i.method).unwrap_or(0), &i.calls);
         }
         // The first line already says what this constructor does.
         done.extend(head.made_by);
         head.made_by.and_then(|m| codes.remove(&m)).iter().for_each(|c| self.sum_up(c));
-        if only.is_none() {
-            self.fields(index, &first, out);
+        if shows_fields {
+            self.fields(index, only, &first, out);
         }
         for n in 0..t.properties.len() {
             let property = &t.properties[n];
@@ -442,7 +452,7 @@ impl<'a> Declarer<'a> {
             }
         }
         for n in &t.nested {
-            if self.is_hidden(*n) || is_gone(a, *n, &self.absorbed) || only.is_some_and(|o| !self.contains(*n, o)) {
+            if self.is_hidden(*n) || is_gone(a, *n, &|m| self.absorbed.contains(&m) || !wanted(m)) || only.is_some_and(|o| !self.contains(*n, o)) {
                 continue;
             }
             // The place that the compiler reserves for tables of the file.
@@ -519,14 +529,14 @@ impl<'a> Declarer<'a> {
         out
     }
 
-    fn fields(&self, index: usize, first: &HashMap<usize, Initial>, out: &mut Lines) {
+    fn fields(&self, index: usize, only: Option<&Selection>, first: &HashMap<usize, Initial>, out: &mut Lines) {
         let a = self.a;
         let t = &a.types[index];
         let events: HashSet<&str> = t.events.iter().map(|e| e.name.as_str()).collect();
         let p = self.printer(Some(index), None);
         for f in t.fields.clone() {
             let field = &a.fields[f];
-            if self.auto.contains(&f) || events.contains(field.name.as_str()) || t.name.starts_with("<PrivateImplementationDetails>") {
+            if only.is_some_and(|o| !o.has_field(f)) || self.auto.contains(&f) || events.contains(field.name.as_str()) || t.name.starts_with("<PrivateImplementationDetails>") {
                 continue;
             }
             self.attributes(tables::FIELD, f, &p, out);
@@ -682,6 +692,9 @@ impl<'a> Declarer<'a> {
     fn sum_up(&mut self, code: &Code) {
         let mut gotos = 0;
         code.stmts.iter().for_each(|s| s.walk(&mut |s| gotos += usize::from(matches!(s, Stmt::Goto(_)))));
+        if code.is_stub {
+            return;
+        }
         self.out.summaries.push(Summary { name: self.a.title(code.method), addr: self.a.address(code.method).unwrap_or(code.addr), level: "L2", notes: code.notes.clone(), gotos, size: 0 });
     }
 

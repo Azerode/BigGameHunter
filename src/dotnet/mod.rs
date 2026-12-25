@@ -9,6 +9,7 @@ pub mod flow;
 pub mod lift;
 pub mod made;
 pub mod names;
+pub mod needs;
 pub mod setup;
 pub mod shape;
 pub mod signature;
