@@ -77,7 +77,10 @@ impl Context<'_> {
     /// Signature from the symbols, unless the code shows that the compiler
     /// passes the parameters in another way.
     fn described(&self, addr: u64, facts: &Facts) -> Option<Signature> {
-        self.program.described(addr)?;
+        let standard = self.program.is_standard(addr);
+        if !standard {
+            self.program.described(addr)?;
+        }
         let abi = self.program.image.abi;
         let mut s = Signature::from_prototype(self.program.declaration(addr)?, abi);
         let on_x87 = self.x87_results.get(&addr) == Some(&true);
@@ -91,7 +94,7 @@ impl Context<'_> {
         for seen in &facts.params {
             match s.params.iter_mut().find(|p| p.place == seen.place) {
                 Some(p) => p.extent = seen.extent,
-                None if s.variadic => {}
+                None if s.variadic || standard => {}
                 None => return None,
             }
         }
@@ -755,14 +758,27 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
             *s = (*s).min(*w);
         }
     }
+    // Number of times that each result is read as an integer, and as a floating
+    // point number. A few wrong ones are possible, so it takes many to decide.
+    let mut read: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+    for (callee, kind) in facts.values().flat_map(|f| &f.used_results) {
+        let count = read.entry(*callee).or_default();
+        *if matches!(kind, Returns::Float(_)) { &mut count.1 } else { &mut count.0 } += 1;
+    }
+    let integer = |callee: &u64| read[callee].0 >= 4 && read[callee].0 > 4 * read[callee].1;
     for f in facts.values() {
         for (callee, kind) in &f.used_results {
             if let Some(r) = out.get_mut(callee) {
                 match (*r, *kind) {
                     (Returns::Unknown, k) => *r = k,
                     (Returns::Int(a), Returns::Int(b)) => *r = Returns::Int(a.max(b.min(widest[callee]))),
+                    // Copies of memory leave something in the register for
+                    // floating point results. Callers know better.
+                    (Returns::Float(_), Returns::Int(_)) if integer(callee) => {
+                        *r = Returns::Int(facts[callee].int_result.size.unwrap_or(0).max(widest[callee]));
+                    }
                     (Returns::Float(_), _) => {}
-                    (_, k @ Returns::Float(_)) => *r = k,
+                    (_, k @ Returns::Float(_)) if !integer(callee) => *r = k,
                     _ => {}
                 }
             }

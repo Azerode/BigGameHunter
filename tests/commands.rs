@@ -101,6 +101,44 @@ fn stripped_programs_keep_their_functions() {
     }
 }
 
+/// Nothing calls these functions by their address, and no table for exceptions
+/// lists them: only the data does.
+#[test]
+fn functions_of_a_table_are_found() {
+    const SOURCE: &str = "
+        #include <stdio.h>
+        static int first(int n) { return n * 7 + 1; }
+        static int second(int n) { while (n > 100) n /= 3; return n; }
+        static int third(int n) { return printf(\"%d\\n\", n); }
+        struct command { const char *name; int (*run)(int); };
+        struct command commands[] = { { \"first\", first }, { \"second\", second }, { \"third\", third } };
+        int main(int argc, char **argv) { return commands[argc % 3].run(argc); }";
+    let dir = common::scratch("table");
+    std::fs::write(dir.join("table.c"), SOURCE).unwrap();
+    let native = common::compiler();
+    let mut compilers: Vec<(&str, &str)> = native.into_iter().map(|c| (c, "-g0")).collect();
+    compilers.extend(native.filter(|c| common::makes_x86(c)).map(|c| (c, "-m32")));
+    let others = ["x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc", "aarch64-linux-gnu-gcc"];
+    compilers.extend(others.into_iter().filter(|c| common::installed(c)).map(|c| (c, "-g0")));
+    for (cc, target) in compilers {
+        for level in ["-Os", "-O2"] {
+            let flags = [level, target, "-fno-asynchronous-unwind-tables", "-fno-unwind-tables"];
+            let build = |name: &str, more: &[&str]| {
+                let out = dir.join(name);
+                common::compile(cc, &[&flags, more].concat(), &dir.join("table.c"), &out).unwrap();
+                Image::load(&std::fs::read(out).unwrap()).unwrap()
+            };
+            let full = build("full.exe", &[]);
+            let program = Program::analyse(build("stripped.exe", &["-s"]));
+            for name in ["first", "second", "third"] {
+                let s = full.symbols.iter().find(|s| s.name.trim_start_matches('_') == name).unwrap();
+                let found = program.own_functions().any(|f| f.addr == s.addr);
+                assert!(found, "{cc} {flags:?}: {name} at 0x{:x} was not found", s.addr);
+            }
+        }
+    }
+}
+
 /// Reading the same file twice must give the same text.
 #[test]
 fn the_result_is_always_the_same() {
@@ -135,6 +173,9 @@ fn the_core_names_no_language() {
             if !path.ends_with("packs") {
                 stack.extend(std::fs::read_dir(path).unwrap().map(|f| f.unwrap().path()));
             }
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap().to_lowercase();

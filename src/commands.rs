@@ -6,6 +6,7 @@ use bgh::decompile::decompile;
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
 use bgh::packs;
+use bgh::signatures::Set;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -17,14 +18,20 @@ pub const REPORT: &str = "report.json";
 /// Every file `decompile` can write.
 pub const FILES: &[&str] = &["program.h", "program.c", REPORT];
 
-/// Say where the symbols start in the input, and whether the user chose them.
+/// Announce the length of another file that follows the program in the input.
+/// These two are symbols, which the user chose or not.
 pub const ASKED: &str = "--symbols-asked";
 pub const BESIDE: &str = "--symbols-beside";
+/// Signatures of a library, and a library to make signatures from.
+pub const SIGNATURES: &str = "--signatures-file";
+pub const LIBRARY: &str = "--library-file";
 
 #[derive(Default)]
 pub struct Answer {
     pub text: String,
     pub files: Vec<(String, String)>,
+    /// A file that is not text.
+    pub data: Vec<u8>,
     pub error: Option<String>,
     /// Said to the user, although the answer is complete.
     pub warning: Option<String>,
@@ -34,11 +41,15 @@ impl Answer {
     /// A list of (kind, length, bytes). A file is its name, then its content.
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut put = |kind: u8, text: &str| {
+        let mut put_bytes = |kind: u8, bytes: &[u8]| {
             out.push(kind);
-            out.extend((text.len() as u64).to_le_bytes());
-            out.extend(text.as_bytes());
+            out.extend((bytes.len() as u64).to_le_bytes());
+            out.extend(bytes);
         };
+        if !self.data.is_empty() {
+            put_bytes(b'D', &self.data);
+        }
+        let mut put = |kind: u8, text: &str| put_bytes(kind, text.as_bytes());
         put(b'T', &self.text);
         for (name, text) in &self.files {
             put(b'N', name);
@@ -65,6 +76,10 @@ impl Answer {
             let length = usize::try_from(u64::from_le_bytes(*length)).map_err(|_| broken())?;
             let text = rest.get(..length).ok_or_else(broken)?;
             bytes = &rest[length..];
+            if kind == b'D' {
+                answer.data = text.to_vec();
+                continue;
+            }
             let text = String::from_utf8_lossy(text).into_owned();
             match kind {
                 b'T' => answer.text = text,
@@ -107,11 +122,27 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     if command == "packs" {
         return Ok(list_packs(&options));
     }
-    let attached = [ASKED, BESIDE].iter().find_map(|how| {
-        let i = request.iter().position(|a| a == how)?;
-        Some((*how, request.get(i + 1)?.parse::<usize>().ok().filter(|n| *n <= input.len())?))
-    });
-    let (input, symbols) = attached.map_or((input, None), |(how, n)| (&input[..n], Some((how, &input[n..]))));
+    // Other files follow the program, in the order of the request.
+    let mut attached: Vec<(&str, usize)> = Vec::new();
+    for (i, how) in request.iter().enumerate().filter(|a| [ASKED, BESIDE, SIGNATURES, LIBRARY].contains(&a.1.as_str())) {
+        attached.push((how, request.get(i + 1).and_then(|n| n.parse().ok()).ok_or("wrong request")?));
+    }
+    let total: usize = attached.iter().map(|a| a.1).sum();
+    let (input, mut rest) = input.split_at_checked(input.len().wrapping_sub(total)).ok_or("wrong request")?;
+    let mut symbols = None;
+    let (mut sets, mut libraries) = (Vec::new(), Vec::new());
+    for (how, length) in attached {
+        let file;
+        (file, rest) = rest.split_at(length);
+        match how {
+            SIGNATURES => sets.push(bgh::signatures::decode(file).map_err(|e| e.to_string())?),
+            LIBRARY => libraries.push(file),
+            _ => symbols = Some((how, file)),
+        }
+    }
+    if command == "signatures" {
+        return make_signatures(&libraries, request);
+    }
     let mut image = Image::load(input).map_err(|e| e.to_string())?;
     let mut warning = None;
     if let Some((how, symbols)) = symbols {
@@ -121,13 +152,13 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
             Err(e) => warning = Some(format!("the symbols next to the program are not used: {e}")),
         }
     }
-    let answer = analyse(image, command, &options)?;
+    let answer = analyse(image, sets, command, &options)?;
     Ok(Answer { warning, ..answer })
 }
 
-fn analyse(image: Image, command: &str, options: &Request) -> Result<Answer, String> {
+fn analyse(image: Image, sets: Vec<Set>, command: &str, options: &Request) -> Result<Answer, String> {
     if command == "identify" {
-        return Ok(identify(&image, options));
+        return Ok(identify(&image, sets, options));
     }
     if !matches!(image.arch, Arch::X64 | Arch::X86 | Arch::Arm64) {
         return Err(format!(
@@ -135,7 +166,7 @@ fn analyse(image: Image, command: &str, options: &Request) -> Result<Answer, Str
             image.arch.describe()
         ));
     }
-    let program = Program::analyse(image);
+    let program = Program::with_signatures(image, sets);
     let chosen = match options.function {
         Some(name) => Some(program.find(name).ok_or(format!("no function `{name}`. `bgh functions` lists them"))?),
         None => None,
@@ -146,6 +177,26 @@ fn analyse(image: Image, command: &str, options: &Request) -> Result<Answer, Str
         "decompile" => Ok(source(&program, chosen, options)),
         _ => Err("unknown command".to_string()),
     }
+}
+
+fn make_signatures(libraries: &[&[u8]], request: &[String]) -> Result<Answer, String> {
+    let name = request.iter().position(|a| a == "--name").and_then(|i| request.get(i + 1)).ok_or("the library has no name")?;
+    let known = |n: &str| packs::all().iter().any(|p| p.header(n).is_some());
+    let mut read = Vec::new();
+    for (i, l) in libraries.iter().enumerate() {
+        read.push(bgh::signatures::read(l, &known).map_err(|e| format!("library {}: {e}", i + 1))?);
+    }
+    let target = read.first().ok_or("which library?")?.target;
+    if read.iter().any(|l| l.target != target) {
+        return Err("these libraries are made for different systems or processors".into());
+    }
+    let set = Set::new(name, target, &read);
+    let count = set.signatures.len();
+    if count == 0 {
+        return Err("there is no code to recognise in it. The library may only describe a DLL".into());
+    }
+    let text = format!("{count} signatures of {name}, for {} programs on {}\n", target.format.describe(), target.arch.describe());
+    Ok(Answer { text, data: bgh::signatures::encode(&set), ..Answer::default() })
 }
 
 fn text(text: String) -> Answer {
@@ -185,7 +236,9 @@ fn list_packs(options: &Request) -> Answer {
     text(out)
 }
 
-fn identify(image: &Image, options: &Request) -> Answer {
+fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
+    sets.extend(bgh::signatures::included(image));
+    let included = bgh::signatures::libraries(image, &sets);
     let (pack, found) = packs::select(image);
     let language = pack.manifest().name;
     if options.json {
@@ -218,6 +271,12 @@ fn identify(image: &Image, options: &Request) -> Answer {
             ),
             ("libraries", Json::list(&image.libraries, Json::text)),
             (
+                "included",
+                Json::list(&included, |(name, count)| {
+                    Json::Object(vec![("library", Json::text(name)), ("functions", Json::Number(*count as u64))])
+                }),
+            ),
+            (
                 "imports",
                 Json::list(image.imports.values(), |i| {
                     Json::Object(vec![("name", Json::text(&i.name)), ("library", Json::text(&i.library))])
@@ -242,6 +301,9 @@ fn identify(image: &Image, options: &Request) -> Answer {
         out.push_str("              This is a .NET program; this version cannot read its code\n");
     }
     let _ = writeln!(out, "Libraries     {}", if image.libraries.is_empty() { "none".into() } else { image.libraries.join(", ") });
+    for (i, (name, count)) in included.iter().enumerate() {
+        let _ = writeln!(out, "{:<13} {name}, {count} functions recognised", if i == 0 { "Included" } else { "" });
+    }
     let _ = writeln!(out, "Imports       {}", image.imports.len());
     out.push_str("Sections\n");
     for s in &image.sections {
@@ -284,6 +346,7 @@ fn functions(program: &Program, chosen: Option<&Function>, options: &Request) ->
                 ("instructions", Json::Number(f.code.len() as u64)),
                 ("found_by", Json::text(f.found.describe())),
                 ("runtime", Json::Bool(!own.contains(&f.addr))),
+                ("library", Json::Bool(f.library)),
             ])
         }));
     }
@@ -293,7 +356,7 @@ fn functions(program: &Program, chosen: Option<&Function>, options: &Request) ->
     }
     let hidden = program.functions.len() - shown.len();
     if hidden > 0 && chosen.is_none() {
-        let _ = writeln!(out, "{hidden} functions added by the compiler are hidden; --all shows them");
+        let _ = writeln!(out, "{hidden} functions of libraries or added by the compiler are hidden; --all shows them");
     }
     text(out)
 }
@@ -374,7 +437,7 @@ mod tests {
 
     #[test]
     fn answers_survive_the_pipe() {
-        let a = Answer { text: "é".into(), files: vec![("n".into(), "c".into())], error: Some("e".into()), warning: Some("w".into()) };
+        let a = Answer { text: "é".into(), files: vec![("n".into(), "c".into())], data: vec![0xff, 0], error: Some("e".into()), warning: Some("w".into()) };
         let bytes = a.encode();
         let b = Answer::decode(&bytes).unwrap();
         assert_eq!((a.text, a.files, a.error), (b.text, b.files, b.error));

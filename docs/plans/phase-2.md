@@ -165,3 +165,62 @@ Beyond the plan:
 - On x86, an array that ends where its section does is recognised when a loop counts up to its end.
 
 Known limits: those accepted above, and the ones in [what is missing](../missing.md).
+
+## Part 5 in detail: library recognition
+
+### Approach
+
+A program linked statically contains the C library: often a thousand functions around ten of its own. Without symbols they all look alike. Signatures recognise the library ones, so that they get their real name and stay out of the output.
+
+A signature describes one function of a library: its length, a hash of its bytes, the places a linker changes, and what each of these places refers to. The bytes at those places are left out of the hash. Nothing of the library itself is stored.
+
+A new module, `src/signatures`, holds all of it. The rest of the application only learns which functions belong to a library, and their names.
+
+### Steps
+
+1. **Reading libraries.** Archives (`.a`, `.lib`) of ELF and COFF objects for x64, x86 and ARM64. Object files say exactly which bytes the linker changes. The instructions that linkers rewrite are left out as well.
+2. **A signature file.** Small, and read with the same care as any other untrusted file. `bgh signatures LIBRARY... --out FILE` makes one, so that anybody can teach BigGameHunter a library it does not know.
+3. **Finding candidates.** Every function found in the program is compared with the signatures of its processor and format.
+4. **Choosing.** Short functions are often identical. What a function calls decides between them: a match must agree with the names of the functions it leads to. A recognised function also names the ones it calls, even those too short to have a signature. When several names remain possible, none is given.
+5. **Using the result.** Recognised functions are named and hidden like the present support code, and calls to them use the declarations of the C library. What library code calls directly is library code too. `main` is found in static programs.
+6. **Included signatures.** The GNU C library of several distributions, musl, and the support code of MinGW and GCC. Each comes from public packages, and the script that made them is kept in the repository.
+7. **Other libraries.** `--signatures FILE` adds one for a run. `identify` lists the libraries recognised.
+8. **Tests.** Static programs are built, stripped and read, and the names found are compared with the symbols that were removed. A wrong name counts as a failure; a missing one lowers the score. Damaged libraries and signature files join the test of damaged files.
+
+### Limits accepted in this part
+
+- The static runtime of Microsoft compilers is not public, so its signatures cannot be made here. Anybody with Visual Studio can make them with the command above.
+- A library compiled with other options has other bytes, and is not recognised.
+- C++ libraries wait for the phase that reads C++.
+
+### Results of part 5
+
+Fifteen static programs of Debian and Ubuntu (`bash`, `busybox`, `zsh` and `sash`, on x64, x86 and ARM64), stripped by their distribution, were compared with the symbols that it publishes separately.
+
+- 19,596 library functions get a name, 723 to 1,884 in each program. 24 of these names are wrong: 0 to 3 in each program, and 9 in one built with a version of the library that is not included. In `busybox`, which only contains the C library, 91 to 95% of the library functions are named.
+- One function of these programs, out of about 21,000, was taken for a library function and hidden.
+- `bash` for Ubuntu 22.04 was built with version 2.34 of the GNU C library, which is not included. Only 40% of its library functions are named, and the rest is shown.
+- Lua, taught with `bgh signatures` from its public `.lib` files, is recognised in its DLL: 1,144 functions with Clang, 979 with Visual Studio 2022 in a debug build with incremental linking.
+- The search takes less than a second. The signatures add 2.3 MB to the executable.
+
+These programs showed other weaknesses, now corrected:
+
+- Functions whose address is only in the data, such as those of a table of commands, are found. `busybox` went from 3% of its functions to 85% on x86, 95% on ARM64 and 98% on x64.
+- `main` is found in static programs for x86 and ARM64.
+- A function that copies memory with vector registers is no longer thought to return a floating point number when many callers read an integer. 92% of the functions of `zsh` are complete, against 68% before.
+- When a program has its own `malloc` or `free`, they get the standard declaration.
+- The support functions of Linux programs are named and hidden without symbols.
+
+Known limits: those accepted above, and the ones in [what is missing](../missing.md).
+
+## Results of phase 2
+
+The exit test asks for 95% of the functions found and 80% written without `goto` on each architecture. On the fifteen programs above:
+
+| | Found | Without `goto` | Complete |
+| --- | --- | --- | --- |
+| x64 | 99% | 83% | 88% |
+| x86 | 94.5% | 87% | 86% |
+| ARM64 | 98% | 80% | 96% |
+
+On x86, all the missing functions are in `busybox`. Two thirds of those that are not found there are never used: nothing in the program refers to them. `bash` and `zsh` are at 100% on every architecture. ARM64 only just reaches the target for `goto`, and `bash` and `zsh` alone are at 76%.

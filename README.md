@@ -18,12 +18,13 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). [Phase 2](docs/plans/phase-2.md) is in progress. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
 | Processors | x64, x86, ARM64 | |
 | Symbols | DWARF, PDB | |
+| Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
 | Languages | C | C++, C#, VB6, and others through language packs |
 | Interface | Command line | Desktop application |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
@@ -36,9 +37,12 @@ bgh functions app.exe                    every function found, and how it was fo
 bgh disasm app.exe --function main       machine code of one function
 bgh decompile app.exe --out ./app-src    write the C source
 bgh packs list                           supported languages
+bgh signatures lua.lib --out lua.sig     learn to recognise a static library
 ```
 
 When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused.
+
+A program can include whole libraries. BigGameHunter recognises the functions of common C libraries, names them and hides them, so that only the program's own code is left. `--all` shows them. To recognise another library, make its signatures once from its `.a` or `.lib` file, then add `--signatures lua.sig` to any command.
 
 `decompile` writes `program.c`, `program.h` and `report.json`, which says what could not be recovered in each function and how many `goto` it has. Every command accepts `--json`. `bgh --help` lists all options.
 

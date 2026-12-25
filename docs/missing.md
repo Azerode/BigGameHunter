@@ -2,11 +2,13 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 24 December 2026, with debugging symbols.
+Last update: 25 December 2026, with library recognition.
 
 ## Reading programs
 
-- [ ] Recognition of library code included in a program, so that it is named and hidden (next)
+- [ ] Recognition of the static runtime of Microsoft compilers: its files are not public. Anybody with Visual Studio can make the signatures with `bgh signatures`
+- [ ] Recognition of other versions of the C library than those included (GNU 2.27, 2.31, 2.35 and 2.39, musl, MinGW), and of libraries compiled with other options
+- [ ] Recognition of libraries built with link-time code generation (`/GL`), whose files contain no machine code
 - [ ] Structures of programs without symbols: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`
 - [ ] Names of the local variables that an optimised program keeps in registers. Symbols give the others
 - [ ] Enumerations by name: symbols describe them, but they appear as integers
@@ -50,6 +52,8 @@ Last update: 24 December 2026, with debugging symbols.
 - [ ] A type declared several times under the same name with different contents keeps only the largest one in PDB files
 - [ ] About 3 to 4% of the functions of optimised programs have a value or an instruction that is not recovered (1% on ARM64 Linux). They say so
 - [ ] 9 to 17% of the functions of optimised programs still use `goto`
+- [ ] Functions that nothing refers to are not found when the program has no symbols and no table for exceptions
+- [ ] Programs optimised for size (`-Os`) are less complete on x64 and x86, about 82%: a register saved only to align the stack can look like a parameter or a result
 - [ ] Vectorised loops are correct but long
 - [ ] 64-bit values in 32-bit programs sometimes appear as two halves
 - [ ] A structure returned in two registers loses its second half

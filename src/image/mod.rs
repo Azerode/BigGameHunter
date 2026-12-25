@@ -6,6 +6,8 @@
 mod elf;
 mod pe;
 
+pub(crate) use pe::undecorated;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 

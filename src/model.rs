@@ -6,6 +6,7 @@ use crate::decompile::switch;
 use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::ctype::{CType, Prototype};
 use crate::packs::{self, Detection, LanguagePack};
+use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols};
 use crate::x64::{decode, Insn, Operand, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -75,8 +76,10 @@ pub struct Function {
     pub leaders: BTreeSet<u64>,
     /// Switch tables, by address of the indirect jump.
     pub switches: BTreeMap<u64, SwitchTable>,
-    /// Import this function only forwards to.
+    /// Library function that this one is, or only forwards to.
     pub forwards: Option<String>,
+    /// Part of a library.
+    pub library: bool,
     pub returns: bool,
     /// Bytes that could not be decoded were reached.
     pub damaged: bool,
@@ -118,16 +121,28 @@ pub struct Program {
     /// Estimated size of variables whose symbol gives none.
     extents: HashMap<u64, u64>,
     symbol_names: HashMap<u64, String>,
-    unwind_ends: HashMap<u64, u64>,
+    unwind_ends: BTreeMap<u64, u64>,
     /// Pieces of functions that the compiler moved away: start and end.
     parts: BTreeMap<u64, u64>,
+    /// Libraries included in the program, with the number of functions recognised.
+    pub libraries: BTreeMap<String, usize>,
+    /// Functions that come from them.
+    recognised: HashMap<u64, String>,
+    /// The program's own versions of functions that these libraries call.
+    replaced: HashSet<u64>,
 }
 
 impl Program {
     pub fn analyse(image: Image) -> Program {
+        Program::with_signatures(image, Vec::new())
+    }
+
+    /// Also recognises other libraries than the usual ones.
+    pub fn with_signatures(image: Image, mut signatures: Vec<signatures::Set>) -> Program {
+        signatures.extend(signatures::included(&image));
         let (pack, detection) = packs::select(&image);
         let symbol_names = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
-        let mut unwind_ends: HashMap<u64, u64> = image.unwind.iter().copied().collect();
+        let mut unwind_ends: BTreeMap<u64, u64> = image.unwind.iter().copied().collect();
         let parts = image.pieces.iter().copied().collect();
         let mut symbols = Symbols::load(&image);
         for (&addr, f) in symbols.functions.iter().filter(|f| f.1.size > 0) {
@@ -145,11 +160,14 @@ impl Program {
             symbol_names,
             unwind_ends,
             parts,
+            libraries: BTreeMap::new(),
+            recognised: HashMap::new(),
+            replaced: HashSet::new(),
         };
         for (&slot, import) in &program.image.imports {
             program.objects.insert(slot | IMPORTED, (identifier(&import.name), 8));
         }
-        program.discover();
+        program.discover(&signatures);
         program
     }
 
@@ -201,7 +219,7 @@ impl Program {
         None
     }
 
-    fn discover(&mut self) {
+    fn discover(&mut self, signatures: &[signatures::Set]) {
         let mut names: BTreeMap<u64, String> = BTreeMap::new();
         let mut starts: BTreeMap<u64, Found> = BTreeMap::new();
         let mut add = |addr: u64, how: Found| {
@@ -268,6 +286,7 @@ impl Program {
         for round in 0..4 {
             self.explore_all(&mut starts, &no_return);
             if round == 0 {
+                self.recognise(signatures, &mut names);
                 for (addr, name) in self.pack.find_functions(self) {
                     names.entry(addr).or_insert(name);
                     let how = starts.entry(addr).or_insert(Found::Startup);
@@ -284,6 +303,81 @@ impl Program {
             no_return = found;
         }
         self.assign_names(&names);
+        self.mark_library();
+    }
+
+    /// Names the functions and variables of known libraries.
+    fn recognise(&mut self, signatures: &[signatures::Set], names: &mut BTreeMap<u64, String>) {
+        let starts: Vec<u64> = self.functions.keys().copied().collect();
+        let found = signatures::search(&self.image, signatures, &starts);
+        for (addr, (name, set)) in found.names {
+            let name = names.entry(addr).or_insert(name).clone();
+            self.symbol_names.entry(addr).or_insert_with(|| name.clone());
+            if set.is_none() {
+                self.replaced.insert(addr);
+            }
+            // Start-up code calls the functions that the program must have.
+            let Some(set) = set.filter(|_| self.pack.role(&name, &self.image).is_none()) else { continue };
+            *self.libraries.entry(signatures[set].library.clone()).or_default() += 1;
+            self.recognised.insert(addr, name);
+        }
+        for (addr, name) in found.data {
+            if self.pack.library_object(&name).is_some() && self.object_containing(addr).is_none() {
+                self.objects.insert(addr, (name, self.image.abi.word().into()));
+            }
+        }
+    }
+
+    /// Library code can only call library code, and a linker puts it together.
+    /// This finds the functions without a signature of their own.
+    fn mark_library(&mut self) {
+        /// Functions looked at on each side, and those that must be known.
+        const AROUND: usize = 30;
+        const KNOWN: usize = 10;
+        if self.recognised.len() < 2 * KNOWN {
+            return;
+        }
+        let starts: Vec<u64> = self.functions.keys().copied().collect();
+        let known: Vec<bool> = starts.iter().map(|a| self.recognised.contains_key(a)).collect();
+        let count = |part: &[bool]| part.iter().filter(|k| **k).count();
+        let mut found: Vec<u64> = Vec::new();
+        for (i, &addr) in starts.iter().enumerate() {
+            let (before, after) = (&known[i.saturating_sub(AROUND)..i], &known[i + 1..(i + 1 + AROUND).min(known.len())]);
+            if !known[i] && count(before) >= KNOWN && count(after) >= KNOWN.min(after.len().div_ceil(2)) {
+                found.push(addr);
+            }
+        }
+        let mut queue: Vec<u64> = found.iter().copied().chain(self.recognised.keys().copied()).collect();
+        while let Some(addr) = queue.pop() {
+            let calls = self.functions.get(&addr).map(Function::calls).unwrap_or_default();
+            for t in calls {
+                let unnamed = !self.symbol_names.contains_key(&t) && self.functions.get(&t).is_some_and(|f| f.name.starts_with("sub_"));
+                if unnamed && !found.contains(&t) {
+                    found.push(t);
+                    queue.push(t);
+                }
+            }
+        }
+        for a in &found {
+            let named = self.functions.get(a).is_some_and(|f| self.pack.role(&f.name, &self.image).is_some());
+            if let Some(f) = self.functions.get_mut(a).filter(|_| !named) {
+                f.library = f.forwards.is_none();
+            }
+        }
+        // What the program itself calls is worth reading, whoever wrote it. So is
+        // what comes with it: a linker keeps the parts of a program together.
+        let mut queue: Vec<u64> = self.own_functions().map(|f| f.addr).collect();
+        while let Some(addr) = queue.pop() {
+            let next = self.functions.range(addr + 1..).next().map(|f| *f.0);
+            let previous = self.functions.range(..addr).next_back().map(|f| *f.0);
+            let calls: Vec<u64> = self.functions[&addr].instructions().filter_map(Insn::target).collect();
+            for t in calls.into_iter().chain(next).chain(previous) {
+                if let Some(f) = self.functions.get_mut(&t).filter(|f| f.library && !self.recognised.contains_key(&t)) {
+                    f.library = false;
+                    queue.push(t);
+                }
+            }
+        }
     }
 
     /// Compilers move rarely used code out of its function. Such a piece has its
@@ -325,7 +419,17 @@ impl Program {
         self.functions.clear();
         let mut total = 0;
         let mut queue: Vec<u64> = starts.keys().rev().copied().collect();
-        while let Some(addr) = queue.pop() {
+        // Functions that only appear in the data, such as those of a table of
+        // commands. Code explored before shows which places are inside others.
+        let mut listed = self.listed_in_data().into_iter();
+        loop {
+            let Some(addr) = queue.pop() else {
+                let inside = |t: u64| self.functions.range(..=t).rev().take(8).any(|(_, f)| f.code.contains_key(&t));
+                let Some(t) = listed.find(|&t| !starts.contains_key(&t) && !inside(t)) else { break };
+                starts.insert(t, Found::Referenced);
+                queue.push(t);
+                continue;
+            };
             if self.functions.contains_key(&addr) || total > MAX_INSTRUCTIONS {
                 continue;
             }
@@ -364,7 +468,7 @@ impl Program {
                 // A step that jumps to a function of the symbols.
                 let step = bytes.first() == Some(&0xe9)
                     && self.decode(address).and_then(|i| i.target()).is_some_and(|t| self.symbols.functions.contains_key(&t));
-                if step || prologue.iter().any(|p| bytes.starts_with(p)) {
+                if step || prologue.iter().any(|p| bytes.starts_with(p)) || self.may_start(address) {
                     references.push((address, Found::Referenced));
                 }
             }
@@ -376,6 +480,88 @@ impl Program {
             }
             self.functions.insert(addr, function);
         }
+    }
+
+    /// Places in the code whose address is in the data, and where a function
+    /// seems to start.
+    fn listed_in_data(&self) -> BTreeSet<u64> {
+        let image = &self.image;
+        let word = image.abi.word() as usize;
+        let tables = self.switch_tables();
+        let mut out = BTreeSet::new();
+        for s in image.sections.iter().filter(|s| !s.exec && s.data.len() >= word) {
+            let mut in_table = false;
+            for at in (0..=s.data.len() - word).step_by(word) {
+                let value = s.data[at..at + word].iter().rev().fold(0, |v, &b| v << 8 | u64::from(b));
+                let code = image.is_code(value);
+                in_table = code && (in_table || tables.contains(&(s.addr + at as u64)));
+                if code && !in_table && self.may_start(value) && !self.inside_described(value) {
+                    out.insert(value);
+                }
+            }
+        }
+        // The tables for exceptions give the limits of the functions they know.
+        out.retain(|t| !self.unwind_ends.range(..t).next_back().is_some_and(|(_, end)| t < end));
+        out
+    }
+
+    /// Tables of addresses that x86 and x64 code jumps through. They lead inside
+    /// functions.
+    fn switch_tables(&self) -> HashSet<u64> {
+        let mut out = HashSet::new();
+        if self.image.arch == Arch::Arm64 {
+            return out;
+        }
+        for s in self.image.sections.iter().filter(|s| s.exec) {
+            for (i, w) in s.data.windows(7).enumerate() {
+                // jmp or mov, with an address made of a fixed part and an index
+                if !matches!(w[0], 0xff | 0x8b) || w[1] & 0xc7 != 4 || w[2] & 7 != 5 {
+                    continue;
+                }
+                let register = |w: &[u8]| w[0] == 0xff && w[1] & 0xf8 == 0xe0;
+                let after = &s.data[i + 7..(i + 20).min(s.data.len())];
+                if if w[0] == 0xff { w[1] >> 3 == 4 } else { after.windows(2).any(register) } {
+                    out.insert(u64::from(u32::from_le_bytes([w[3], w[4], w[5], w[6]])));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the bytes around an address look like the start of a function.
+    fn may_start(&self, addr: u64) -> bool {
+        let Some(s) = self.image.section_at(addr) else { return false };
+        let at = (addr - s.addr) as usize;
+        let (Some(before), Some(code)) = (s.data.get(..at), s.data.get(at..)) else { return false };
+        if self.image.arch == Arch::Arm64 {
+            let word = |b: &[u8]| b.first_chunk::<4>().map(|b| u32::from_le_bytes(*b));
+            // ret, b, br, nop, nothing, and bl to a function that never returns
+            let ends = |w: u32| matches!(w, 0xd65f_03c0 | 0xd503_201f | 0) || w >> 26 & 0x1f == 5 || w & 0xffff_fc1f == 0xd61f_0000;
+            return addr % 4 == 0 && word(code).is_some_and(|w| w != 0) && before.last_chunk::<4>().is_none_or(|b| word(b).is_some_and(ends));
+        }
+        const PADDING: &[&[u8]] = &[
+            &[0xc3],
+            &[0xcc],
+            &[0x90],
+            &[0x66, 0x90],
+            &[0x0f, 0x1f, 0x00],
+            &[0x0f, 0x1f, 0x40, 0x00],
+            &[0x0f, 0x1f, 0x44, 0x00, 0x00],
+            &[0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00],
+            &[0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+            &[0x8d, 0x76, 0x00],
+            &[0x8d, 0xb6, 0x00, 0x00, 0x00, 0x00],
+            &[0x8d, 0xb4, 0x26, 0x00, 0x00, 0x00, 0x00],
+            &[0x8d, 0x74, 0x26, 0x00],
+        ];
+        // The function before can also end with a jump, or with a call that never returns.
+        let left = before.len() >= 5 && matches!(before[at - 5], 0xe8 | 0xe9) && {
+            let distance = i32::from_le_bytes([before[at - 4], before[at - 3], before[at - 2], before[at - 1]]);
+            self.image.is_code(addr.wrapping_add(i64::from(distance) as u64))
+        };
+        let cleans = before.len() >= 3 && before[at - 3] == 0xc2 && before[at - 1] == 0;
+        let short = before.len() >= 2 && before[at - 2] == 0xeb;
+        before.is_empty() || left || cleans || short || PADDING.iter().any(|p| before.ends_with(p))
     }
 
     /// Whether the symbols put an address in the middle of a function.
@@ -407,7 +593,7 @@ impl Program {
                 matches!(w, 0xd503_245f | 0xd503_233f) || w & 0xffc0_7fff == 0xa980_7bfd || w & 0xff00_03ff == 0xd100_03ff
             };
             let word = self.image.read_uint(*a, 4).filter(|_| self.image.is_code(*a) && a % 4 == 0);
-            !function.code.contains_key(a) && word.is_some_and(|w| starts(w as u32))
+            !function.code.contains_key(a) && word.is_some_and(|w| starts(w as u32) || self.may_start(*a))
         });
         out
     }
@@ -419,6 +605,8 @@ impl Program {
         starts: &BTreeMap<u64, Found>,
         no_return: &HashSet<u64>,
     ) -> Function {
+        // Without a header, the code itself tells how to call the function.
+        let known = self.recognised.get(&addr).filter(|n| self.pack.header(n).is_some() || self.pack.never_returns(n));
         let mut f = Function {
             addr,
             name: String::new(),
@@ -426,7 +614,8 @@ impl Program {
             code: BTreeMap::new(),
             leaders: BTreeSet::from([addr]),
             switches: BTreeMap::new(),
-            forwards: self.forwarded_import(addr),
+            forwards: known.cloned().or_else(|| self.forwarded_import(addr)),
+            library: known.is_none() && self.recognised.contains_key(&addr),
             returns: false,
             damaged: false,
         };
@@ -545,6 +734,13 @@ impl Program {
         self.symbols.functions.get(&addr).filter(|f| !f.changed && !copy)
     }
 
+    /// Whether a function is the program's own version of a standard one. The
+    /// library calls it like its own.
+    pub fn is_standard(&self, addr: u64) -> bool {
+        self.replaced.contains(&addr)
+            && self.functions.get(&addr).and_then(|f| self.pack.prototype(&f.name, &self.image)).is_some_and(|p| !p.variadic)
+    }
+
     /// Declaration of a function, from the symbols or from the role that its
     /// name gives it.
     pub fn declaration(&self, addr: u64) -> Option<Prototype> {
@@ -556,13 +752,14 @@ impl Program {
             let params = f.params.iter().map(|p| p.t.clone()).collect();
             Some(Prototype { name: name.clone(), result, params, variadic: f.variadic })
         });
-        declared.or_else(|| self.pack.role(name, &self.image))
+        let standard = || self.pack.prototype(name, &self.image).filter(|_| self.is_standard(addr));
+        declared.or_else(|| self.pack.role(name, &self.image)).or_else(standard)
     }
 
     /// Functions worth showing: not import stubs, not runtime support code.
     pub fn own_functions(&self) -> impl Iterator<Item = &Function> {
         self.functions.values().filter(|f| {
-            let own = f.forwards.is_none() && !self.pack.is_runtime(&f.name) && f.position_register().is_none();
+            let own = f.forwards.is_none() && !f.library && !self.pack.is_runtime(&f.name) && f.position_register().is_none();
             own && self.behind(f.addr).is_none()
         })
     }
