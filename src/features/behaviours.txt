@@ -1,0 +1,351 @@
+# Behaviours that matter when a program may be harmful. None of them proves
+# anything: honest programs do each of these things too, and `why` says when.
+#
+#   behaviour ID TITLE
+#   why TEXT           shown with the behaviour
+#   need WHAT          all the needs must be met in one function, or in those
+#                      that it calls. The lines after it say how, and one is
+#                      enough:
+#     call NAME...     a library function, called or asked for by its name. A
+#                      star at the end stands for any end. `A`, `W`, `64` and
+#                      `_chk` at the end are ignored. `NAME#1=0x40` wants this
+#                      value for the second argument, and `NAME#1&0x40` these bits
+#     text TEXT        a string that contains this text, in any case. `^` in
+#                      front: that starts with it
+#   here               the needs must be met by the function itself
+#   or                 another way to do the same thing, with its own needs
+
+behaviour startup Starts with the system
+why Survives a restart of the computer. Updaters, drivers and services do it too.
+need place
+text CurrentVersion\Run
+text CurrentVersion\Policies\Explorer\Run
+text CurrentVersion\Winlogon
+text Windows NT\CurrentVersion\Windows
+text Image File Execution Options
+text Active Setup\Installed Components
+need writes it
+call RegSetValue RegSetValueEx RegSetKeyValue SHSetValue SHRegSetUSValue RegCreateKey RegCreateKeyEx NtSetValueKey ZwSetValueKey RtlWriteRegistryValue
+or
+need service
+call CreateService
+or
+need task
+text schtasks /create
+text schtasks.exe /create
+text \Start Menu\Programs\Startup
+text Schedule.Service
+text reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+or
+need folder
+call SHGetSpecialFolderPath#2=7 SHGetFolderPath#1=7 SHGetSpecialFolderPath#2=0x18 SHGetFolderPath#1=0x18
+or
+need file of Linux that starts programs
+text /etc/cron
+text /var/spool/cron
+text crontab -
+text @reboot
+text /etc/systemd/system/
+text .config/systemd/user
+text systemctl enable
+text .config/autostart
+text /etc/rc.local
+text /etc/init.d/
+text /etc/ld.so.preload
+text /etc/profile.d/
+need writes or runs it
+call fopen open openat creat fwrite write rename symlink copy_file_range system popen exec* posix_spawn* fputs fprintf
+
+behaviour injection Enters other programs
+why Runs its code inside another program, to hide or to have its rights. Debuggers, antivirus and accessibility tools do it too.
+need writes there
+call WriteProcessMemory NtWriteVirtualMemory ZwWriteVirtualMemory NtMapViewOfSection ZwMapViewOfSection
+need runs it there
+call CreateRemoteThread CreateRemoteThreadEx NtCreateThreadEx ZwCreateThreadEx RtlCreateUserThread QueueUserAPC NtQueueApcThread SetThreadContext NtSetContextThread Wow64SetThreadContext
+or
+need writes there
+call process_vm_writev ptrace#0=4 ptrace#0=5
+or
+need every program that loads the desktop
+text \AppInit_DLLs
+need writes it
+call RegSetValue RegSetValueEx
+
+behaviour hollowing Replaces the content of a program that it starts
+why Starts an ordinary program stopped, and puts its own code in place. Very few honest programs do it.
+need stopped program
+call CreateProcess#5&4 CreateProcessInternal CreateProcessAsUser#6&4
+need writes there
+call WriteProcessMemory NtWriteVirtualMemory NtMapViewOfSection ZwMapViewOfSection NtUnmapViewOfSection ZwUnmapViewOfSection
+need lets it go
+call ResumeThread NtResumeThread
+
+behaviour download Downloads and runs
+why Gets a program from the network and starts it. Installers and updaters do it too.
+need downloads
+call URLDownloadToFile URLDownloadToCacheFile InternetReadFile InternetReadFileEx WinHttpReadData curl_easy_perform recv
+need writes
+call URLDownloadToFile URLDownloadToCacheFile WriteFile fwrite fopen write
+need runs
+call ShellExecute ShellExecuteEx CreateProcess WinExec system popen _wsystem wsystem execl execv execve execvp execlp posix_spawn posix_spawnp
+or
+need command
+text DownloadString(
+text DownloadFile(
+text certutil -urlcache
+text bitsadmin /transfer
+or
+need command
+text curl 
+text wget 
+need runs
+text | sh
+text | bash
+text |sh
+text |bash
+text ;chmod 
+text && chmod 
+
+behaviour memory Makes code in memory
+why Runs code that is not in the file, for example after decrypting it. Browsers and languages that compile while they run do it too.
+need memory that can be written and run
+call VirtualAlloc#3=0x40 VirtualAllocEx#4=0x40 VirtualProtect#2=0x40 VirtualProtectEx#3=0x40 NtProtectVirtualMemory#3=0x40 NtAllocateVirtualMemory#5=0x40 mmap#2=7 mprotect#2=7
+or
+need memory that can be run
+call VirtualProtect#2=0x20 VirtualProtect#2=0x10 mprotect#2=5 VirtualAlloc#3=0x20
+need written before
+call VirtualAlloc mmap memfd_create
+or
+need program without a file
+call memfd_create
+need runs it
+call fexecve execve execveat
+
+behaviour keyboard Watches the keyboard
+why Reads what is typed in other programs. Tools for shortcuts and games do it too.
+need reads keys
+call SetWindowsHookEx#0=13 SetWindowsHookEx#0=2 SetWindowsHookEx#0=0 GetAsyncKeyState GetKeyboardState GetRawInputData XQueryKeymap XRecordEnableContext XRecordCreateContext
+or
+need reads the device
+text /dev/input/event
+need reads
+call open open64 fopen read
+
+behaviour screen Takes pictures of the screen
+why Copies what other programs show. Tools for screenshots and remote help do it too.
+need whole screen
+call GetDC#0=0 GetWindowDC#0=0 GetDesktopWindow CreateDC XDefaultRootWindow XRootWindow
+need copies it
+call BitBlt StretchBlt PrintWindow XGetImage XShmGetImage
+
+behaviour clipboard Watches the clipboard
+why Reads what the user copies, such as passwords. Any program where one can paste reads it too; what counts is watching or replacing it.
+need watches
+call AddClipboardFormatListener SetClipboardViewer
+or
+need reads
+call GetClipboardData
+need replaces
+call SetClipboardData
+
+behaviour recording Records sound or pictures
+why Uses the microphone or the camera. Programs for calls and recordings do it too.
+need device
+call waveInOpen waveInStart mciSendString capCreateCaptureWindow snd_pcm_readi pa_simple_read DirectSoundCaptureCreate
+or
+need device
+text /dev/video
+need opens it
+call open open64 ioctl
+
+behaviour debugger Looks for a debugger
+why Behaves in another way, or stops, when it is being studied. Games and protected software do it too.
+need looks
+call IsDebuggerPresent CheckRemoteDebuggerPresent NtQueryInformationProcess#1=7 NtQueryInformationProcess#1=0x1e NtQueryInformationProcess#1=0x1f NtSetInformationThread#1=0x11 ZwSetInformationThread#1=0x11 ptrace#0=0
+or
+need looks
+text TracerPid
+need reads
+call fopen open open64 strstr strncmp fgets
+or
+need looks for the window of a tool
+text OllyDbg
+text x64dbg
+text x32dbg
+text WinDbgFrameClass
+text ProcessHacker
+text procmon.exe
+text wireshark.exe
+text ida64.exe
+need looks
+call FindWindow Process32First Process32Next CreateToolhelp32Snapshot strcmp stricmp lstrcmpi wcsicmp EnumWindows
+
+behaviour machine Looks for a virtual machine
+why Researchers study programs in virtual machines. Drivers and tools for systems look for them too.
+need sign
+text VBoxGuest
+text VBoxService
+text VBoxTray
+text VBoxMouse
+text vmtoolsd
+text VMwareTray
+text VMware Tools
+text VirtualBox Guest Additions
+text \\.\HGFS
+text SbieDll.dll
+text HARDWARE\ACPI\DSDT\VBOX__
+text SystemBiosVersion
+text cuckoomon
+text /sys/class/dmi/id/product_name
+text /sys/class/dmi/id/sys_vendor
+text hypervisor
+
+behaviour protection Turns off protections
+why Weakens the antivirus, the firewall or the control of rights. Tools for administrators do it too.
+need command or setting
+text DisableAntiSpyware
+text DisableRealtimeMonitoring
+text Add-MpPreference
+text Set-MpPreference
+text advfirewall set
+text firewall set opmode
+text EnableLUA
+text DisableTaskMgr
+text DisableRegistryTools
+text stop WinDefend
+text MsMpEng.exe
+text AmsiScanBuffer
+text EtwEventWrite
+text setenforce 0
+text iptables -F
+text ufw disable
+text systemctl stop firewalld
+
+behaviour backups Deletes backups
+why Prevents the return of old files. Software that encrypts files for ransom does it.
+need command
+text vssadmin delete shadows
+text vssadmin.exe delete shadows
+text shadowcopy delete
+text wbadmin delete
+text recoveryenabled no
+text bootstatuspolicy ignoreallfailures
+text resize shadowstorage
+
+behaviour ransom Encrypts many files
+why Goes through folders and encrypts what it finds. Tools for backups do it too.
+need goes through folders
+call FindFirstFile FindFirstFileEx FindNextFile opendir readdir nftw ftw fts_read
+need encrypts
+call CryptEncrypt BCryptEncrypt EVP_EncryptInit EVP_EncryptInit_ex EVP_EncryptUpdate AES_encrypt AES_cbc_encrypt AES_set_encrypt_key
+need writes
+call WriteFile fwrite write MoveFile MoveFileEx rename
+
+behaviour erase Deletes itself
+why Leaves no file behind. Programs that uninstall do it too.
+need later
+call MoveFileEx#2=4 MoveFileEx#2=5
+or
+need command
+text & del 
+text &del 
+text && del 
+text /c del 
+need own file
+call GetModuleFileName
+or
+here
+need own file
+text /proc/self/exe
+need deletes
+call unlink unlinkat remove
+
+behaviour passwords Reads stored passwords
+why Opens the places where browsers and the system keep passwords. Managers of passwords and tools to change browser do it too.
+need place
+text \Login Data
+text /Login Data
+text logins.json
+text key4.db
+text signons.sqlite
+text \Local State
+text wallet.dat
+text \FileZilla\sitemanager.xml
+text \FileZilla\recentservers.xml
+text /etc/shadow
+text .ssh/id_
+text .aws/credentials
+text lsass.exe
+text SAM\SAM\Domains
+text WinSCP 2\Sessions
+or
+need asks the system
+call CredEnumerate LsaRetrievePrivateData VaultEnumerateItems MiniDumpWriteDump SamIConnect
+
+behaviour rights Raises its rights
+why Gets the rights of an administrator, of another user or of the system. Installers and tools for administrators do it too.
+need asks
+call AdjustTokenPrivileges RtlAdjustPrivilege NtAdjustPrivilegesToken
+or
+need takes those of another
+call ImpersonateLoggedOnUser DuplicateTokenEx CreateProcessWithToken CreateProcessAsUser SetThreadToken
+or
+need goes around the question to the user
+text ms-settings\shell\open\command
+text mscfile\shell\open\command
+text fodhelper.exe
+text eventvwr.exe
+or
+need asks for an administrator
+text ^runas
+need starts
+call ShellExecute ShellExecuteEx
+or
+need becomes root
+call setuid#0=0 seteuid#0=0 setresuid#0=0 setreuid#0=0
+
+behaviour shell Gives commands to somebody else
+why Joins a command line to the network. Servers for remote control do it too.
+need network
+call socket WSASocket connect accept accept4 recv
+need joins them
+call dup2 dup3 CreatePipe CreateProcess posix_spawn_file_actions_adddup2
+need command line
+text cmd.exe
+text ^cmd
+text /bin/sh
+text /bin/bash
+text powershell
+
+behaviour programs Watches the other programs
+why Lists what is running. Monitors of the system do it too.
+need lists
+call CreateToolhelp32Snapshot EnumProcesses NtQuerySystemInformation#0=5 WTSEnumerateProcesses
+or
+need stops them
+call TerminateProcess
+need opens them
+call OpenProcess
+or
+need command
+text taskkill /f
+text taskkill.exe /f
+
+behaviour hides Hides its files or its window
+why Avoids being seen by the user. Programs hide their settings and their helpers too.
+need hides
+call SetFileAttributes#1&2 GetConsoleWindow
+need hides
+call SetFileAttributes#1&2 ShowWindow#1=0
+or
+need changes the dates of files
+call SetFileTime
+need reads those of another
+call GetFileTime
+
+behaviour names Asks for functions by names that it hides
+why The list of functions in the file no longer says what the program does. Protected software does it too.
+need asks
+call GetProcAddress LdrGetProcedureAddress dlsym
+need hidden name
+hidden

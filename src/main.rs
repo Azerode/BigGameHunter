@@ -30,6 +30,9 @@ Usage:
                                     and others, with the evidence
   bgh triggers FILE                 menus, buttons, shortcuts and exported functions, and the
                                     code that they run
+  bgh behaviours FILE               what matters when a program may be harmful: starting with
+                                    the system, entering other programs, watching the user,
+                                    addresses, commands and texts that it hides
   bgh export FILE                   write one feature alone, with all that it needs:
                                     --feature ID, --trigger ID or --function NAME
   bgh search FILE TEXT              look for a text in names, strings and C
@@ -199,11 +202,11 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "search"
         }
         ["search", ..] => return Err("`search` needs a file and a text. See `bgh --help`".into()),
-        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "export"), file] => {
+        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "behaviours" | "export"), file] => {
             options.file = Some(file.into());
             c
         }
-        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "export"] => return Err("which file? See `bgh --help`".into()),
+        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "behaviours" | "export"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
     if options.out.is_some() && !matches!(command, "decompile" | "export" | "signatures" | "project-new") {

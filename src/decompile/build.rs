@@ -1359,6 +1359,7 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<St
     if func.word == 4 {
         stackargs::widen(func, &|k| escapes.contains_key(&k));
     }
+    separate_arguments(func);
     let slots = collect_slots(func, frame_end);
     let mut objects: Vec<StackObject> = Vec::new();
 
@@ -1502,6 +1503,91 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<St
         .map(|(&k, &v)| ((k / word - 1) as usize, v))
         .collect();
     (merged, params)
+}
+
+/// The bottom of the frame holds the arguments of each call in turn. When they
+/// have different sizes, each one becomes a variable of its own.
+fn separate_arguments(func: &mut Func) {
+    // Nothing that is reached through a pointer is below the first address
+    // that is used as a value.
+    let mut lowest = i64::MAX;
+    let mut slots: BTreeMap<i64, BTreeSet<u8>> = BTreeMap::new();
+    let mut look = |e: &Expr, whole: bool| {
+        if whole && matches!(e, Expr::Stack(_)) {
+            return;
+        }
+        let mut direct: Vec<*const Expr> = Vec::new();
+        e.visit(&mut |e| match e {
+            Expr::Load { addr, size, .. } if matches!(**addr, Expr::Stack(_)) => {
+                let Expr::Stack(k) = **addr else { return };
+                slots.entry(k).or_default().insert(*size);
+                direct.push(&**addr);
+            }
+            Expr::Stack(k) if !direct.contains(&std::ptr::from_ref(e)) => lowest = lowest.min(*k),
+            _ => {}
+        });
+    };
+    for b in &func.blocks {
+        for s in &b.stmts {
+            match s {
+                Stmt::Store { addr, value, .. } => {
+                    look(addr, true);
+                    look(value, false);
+                }
+                _ => s.exprs().into_iter().for_each(|e| look(e, false)),
+            }
+        }
+        b.term.exprs().into_iter().for_each(|e| look(e, false));
+    }
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Store { addr: Expr::Stack(k), size, .. } = s {
+            slots.entry(*k).or_default().insert(*size);
+        }
+    }
+    let end = |k: i64, sizes: &BTreeSet<u8>| k + sizes.last().map_or(0, |s| i64::from(*s));
+    let alone = |k: i64, to: i64| slots.range(k + 1..to).next().is_none() && slots.range(..k).next_back().is_none_or(|(b, s)| end(*b, s) <= k);
+    let mixed: Vec<i64> = slots.iter().filter(|(k, s)| s.len() > 1 && end(**k, s) <= lowest && alone(**k, end(**k, s))).map(|s| *s.0).collect();
+    for k in mixed {
+        // Each read must follow a write of the same size in the same block.
+        let mut good = true;
+        for b in &func.blocks {
+            let mut now = None;
+            let mut read = |e: &Expr, now: Option<u8>| e.visit(&mut |e| if let Expr::Load { addr, size, .. } = e {
+                good &= **addr != Expr::Stack(k) || now == Some(*size);
+            });
+            for s in &b.stmts {
+                s.exprs().into_iter().for_each(|e| read(e, now));
+                if let Stmt::Store { addr: Expr::Stack(a), size, .. } = s {
+                    now = if *a == k { Some(*size) } else { now };
+                }
+            }
+            b.term.exprs().into_iter().for_each(|e| read(e, now));
+        }
+        if !good {
+            continue;
+        }
+        let mut blocks = std::mem::take(&mut func.blocks);
+        for block in &mut blocks {
+            let mut now = None;
+            let replace = |e: &mut Expr, now: Option<VarId>| e.visit_mut(&mut |e| if let (Expr::Load { addr, size, float }, Some(v)) = (&*e, now) {
+                if **addr == Expr::Stack(k) {
+                    *e = if *float { Expr::cast(Cast::BitsToFloat, *size, *size, Expr::Var(v)) } else { Expr::Var(v) };
+                }
+            });
+            for s in &mut block.stmts {
+                s.exprs_mut().into_iter().for_each(|e| replace(e, now));
+                if let Stmt::Store { addr: Expr::Stack(a), size, value, from, .. } = s {
+                    if *a == k {
+                        let v = func.new_var(*size, Origin::StackSlot(k));
+                        now = Some(v);
+                        *s = Stmt::Assign(v, value.clone(), from.clone());
+                    }
+                }
+            }
+            block.term.exprs_mut().into_iter().for_each(|e| replace(e, now));
+        }
+        func.blocks = blocks;
+    }
 }
 
 /// Largest distance between an array and the address its accesses start from.

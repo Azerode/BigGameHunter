@@ -4,7 +4,7 @@ use super::ir::*;
 use super::links::{self, mark, Callback, Called, Link};
 use super::structure::{structure, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
-use super::{Alone, Body, Context};
+use super::{Alone, Body, Context, Hidden};
 use crate::ctype::CType;
 use crate::image::{Format, Image};
 use crate::symbols::{Part, Step};
@@ -94,6 +94,7 @@ fn character(c: u64) -> Option<String> {
 /// Everything shared by the files being written.
 struct Files<'a> {
     cx: &'a Context<'a>,
+    hidden: &'a [Hidden],
     shared: &'a Shared,
     headers: RefCell<BTreeSet<&'static str>>,
     helpers: RefCell<BTreeSet<&'static str>>,
@@ -1567,11 +1568,12 @@ fn is_logical(e: &Expr) -> bool {
 }
 
 /// Writes all the functions, or those of `alone` with all that they need.
-pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, alone: Option<&Alone>) -> Output {
+pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hidden], alone: Option<&Alone>) -> Output {
     let (typed, shared) = infer_all(bodies, cx);
     let globals = plan_globals(cx, &shared);
     let files = Files {
         cx,
+        hidden,
         shared: &shared,
         headers: RefCell::new(BTreeSet::from(["stdint.h"])),
         helpers: RefCell::default(),
@@ -1772,6 +1774,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let inside = files.cx.program.project.comments.iter().filter(|c| *c.0 != body.addr && source.code.contains_key(c.0));
     for (addr, text) in inside {
         links::comment(&mut code, *addr, &one_line(text));
+    }
+    for h in files.hidden.iter().filter(|h| h.function == body.addr) {
+        links::comment(&mut code, h.at, &format!("text made here: {}", quote(&h.text)));
     }
     let mut used: BTreeSet<VarId> = BTreeSet::new();
     let mut objects: BTreeSet<usize> = BTreeSet::new();

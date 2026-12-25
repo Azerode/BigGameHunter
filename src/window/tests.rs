@@ -2,7 +2,7 @@
 
 use super::*;
 use bgh::features::{Feature, Member};
-use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, ShownTrigger};
+use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownInsn};
 use egui::epaint::Shape;
 use egui::{pos2, vec2, Event, Pos2, RawInput, Rect};
 
@@ -24,9 +24,10 @@ fn example() -> View {
     View {
         features: vec![group("text", vec![member(0x10, "calls puts at 0x1a")]), group("count", vec![member(0x20, "uses counter")])],
         triggers: vec![
-            ShownTrigger { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Count".into(), places: vec![(0x20, 0x26)] },
-            ShownTrigger { id: "menu-1-3".into(), group: "menu 1".into(), title: "File > Lost".into(), places: Vec::new() },
+            Finding { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Count".into(), places: vec![(0x20, 0x26)], ..Finding::default() },
+            Finding { id: "menu-1-3".into(), group: "menu 1".into(), title: "File > Lost".into(), places: Vec::new(), ..Finding::default() },
         ],
+        behaviours: vec![Finding { group: "Watches the counter".into(), title: "calls peek".into(), note: "Clocks do it too.".into(), places: vec![(0x20, 0x26)], ..Finding::default() }],
         program: (1, 2),
         summary: "Format  a test".into(),
         functions,
@@ -675,4 +676,16 @@ fn menus_lead_to_code_that_is_exported_alone() {
     s.choose("File", "Export the C…");
     s.click("Save", "Save");
     assert!(folder.0.join("program.exe-src/program.c").exists());
+}
+
+#[test]
+fn behaviours_lead_to_their_code() {
+    let folder = Folder::new("behaviours");
+    let program = folder.0.join("program.exe");
+    std::fs::write(&program, "").unwrap();
+    let mut s = editable(&program);
+    s.click("Behaviours (1)", "Behaviours");
+    assert!(s.sees("Watches the counter") && s.sees("not a verdict"));
+    s.click("calls peek", "peek");
+    assert!(s.sees("counter = a;") && s.app.insns == [0x26].into());
 }

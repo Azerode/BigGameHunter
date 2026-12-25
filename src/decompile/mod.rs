@@ -10,8 +10,10 @@
 mod arm64;
 mod arm64_vector;
 mod build;
+mod compute;
 mod emit;
 mod graph;
+mod hidden;
 mod imports;
 pub mod ir;
 mod lift;
@@ -32,6 +34,7 @@ mod vector;
 mod x87;
 
 pub use emit::{Output, SourceFile, Summary};
+pub use hidden::{Contact, Hidden};
 pub use links::{Called, Callback, Link};
 pub use reactions::Reaction;
 
@@ -216,6 +219,10 @@ pub struct Decompiler<'a> {
     facts: BTreeMap<u64, Facts>,
     failed: BTreeSet<u64>,
     bodies: Vec<Body>,
+    /// Texts that the program decrypts or builds.
+    pub hidden: Vec<Hidden>,
+    /// Addresses of the network that it writes as numbers.
+    pub contacts: Vec<Contact>,
 }
 
 impl<'a> Decompiler<'a> {
@@ -272,13 +279,14 @@ impl<'a> Decompiler<'a> {
             failed.insert(*addr);
         }
         cx.signatures.retain(|addr, _| !failed.contains(addr));
-        let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
-        Decompiler { cx, facts, failed, bodies }
+        let bodies: Vec<Body> = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
+        let (hidden, contacts) = (hidden::find(program, &bodies), hidden::contacts(&bodies));
+        Decompiler { cx, facts, failed, bodies, hidden, contacts }
     }
 
     /// Writes all the functions.
     pub fn write(&self) -> Output {
-        let mut output = emit::write(&self.cx, &self.bodies, &self.failed, None);
+        let mut output = emit::write(&self.cx, &self.bodies, &self.failed, &self.hidden, None);
         output.refused.extend(self.facts.iter().filter_map(|(addr, f)| self.cx.disagreement(*addr, f)));
         output
     }
@@ -296,7 +304,7 @@ impl<'a> Decompiler<'a> {
             });
             let cut: BTreeMap<u64, Body> = addresses.iter().copied().zip(cut).filter_map(|(a, b)| Some((a, b??))).collect();
             let bodies: Vec<Body> = self.bodies.iter().map(|b| cut.get(&b.addr).unwrap_or(b).clone()).collect();
-            let output = emit::write(&self.cx, &bodies, &self.failed, Some(wanted));
+            let output = emit::write(&self.cx, &bodies, &self.failed, &self.hidden, Some(wanted));
             // What a function does for one command is not enough when others
             // call it for something else.
             let used = |f: u64| output.calls.iter().any(|c| c.to == Some(f) && !cut.contains_key(&c.from));

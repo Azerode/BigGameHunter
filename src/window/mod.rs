@@ -8,7 +8,7 @@ mod files;
 #[cfg(test)]
 mod tests;
 
-use crate::view::View;
+use crate::view::{Finding, View};
 use bgh::project::Project;
 use code::{Kind, Word};
 use document::{Document, Hit, Page, MOST_HITS};
@@ -98,6 +98,7 @@ enum Tab {
     Calls,
     Features,
     Triggers,
+    Behaviours,
     Search,
     Messages,
 }
@@ -936,6 +937,7 @@ impl App {
             ui.selectable_value(&mut self.tab, Tab::Calls, "Calls");
             ui.selectable_value(&mut self.tab, Tab::Features, format!("Features ({})", d.view.features.len()));
             ui.selectable_value(&mut self.tab, Tab::Triggers, format!("Menus and exports ({})", d.view.triggers.len()));
+            ui.selectable_value(&mut self.tab, Tab::Behaviours, format!("Behaviours ({})", d.view.behaviours.len()));
             ui.selectable_value(&mut self.tab, Tab::Search, "Search results");
             let title = if d.warnings.is_empty() { "Program".to_string() } else { format!("Program ({} warnings)", d.warnings.len()) };
             ui.selectable_value(&mut self.tab, Tab::Messages, title);
@@ -944,7 +946,17 @@ impl App {
         match self.tab {
             Tab::Calls => calls(ui, d, self.page, actions),
             Tab::Features => features(ui, d, &mut self.feature, actions),
-            Tab::Triggers => triggers(ui, d, actions),
+            Tab::Triggers if d.view.triggers.is_empty() => {
+                ui.label("No menu, button or exported function was found in this program.");
+            }
+            Tab::Triggers => findings(ui, d, &d.view.triggers, true, actions),
+            Tab::Behaviours if d.view.behaviours.is_empty() => {
+                ui.label("No behaviour of the list was found. That does not mean that the program is safe.");
+            }
+            Tab::Behaviours => {
+                ui.weak("Honest programs do these things too: this is a list of places to read, not a verdict. Hover over a group to know more.");
+                findings(ui, d, &d.view.behaviours, false, actions);
+            }
             Tab::Search => results(ui, d, &self.hits, actions),
             Tab::Messages => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1207,30 +1219,31 @@ fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mu
     });
 }
 
-/// Menu items, buttons, shortcuts and exported functions, and their code.
-fn triggers(ui: &mut Ui, d: &Document, actions: &mut Vec<Action>) {
-    let all = &d.view.triggers;
-    if all.is_empty() {
-        ui.label("No menu, button or exported function was found in this program.");
-        return;
-    }
+/// Things found in the program, by group, and their code. Triggers can be
+/// exported alone.
+fn findings(ui: &mut Ui, d: &Document, all: &[Finding], export: bool, actions: &mut Vec<Action>) {
     let height = ui.text_style_height(&TextStyle::Body) + 4.0;
-    egui::ScrollArea::vertical().id_salt("triggers").auto_shrink(false).show_rows(ui, height, all.len(), |ui, rows| {
+    egui::ScrollArea::vertical().id_salt(("findings", export)).auto_shrink(false).show_rows(ui, height, all.len(), |ui, rows| {
         for (i, t) in all.iter().enumerate().take(rows.end).skip(rows.start) {
             ui.horizontal(|ui| {
                 // The name of a group is only shown once.
                 let first = i == rows.start || all[i - 1].group != t.group;
                 let group = RichText::new(if first { t.group.as_str() } else { "" }).weak();
-                ui.add_sized([180.0, height], egui::Label::new(group).truncate());
+                let label = ui.add_sized([180.0, height], egui::Label::new(group).truncate());
+                if !t.note.is_empty() {
+                    label.on_hover_text(format!("{}\n{}", t.group, t.note));
+                }
                 let known = t.places.iter().filter_map(|p| Some((d.function(p.0)?, p.1)));
                 let places: Vec<(usize, u64)> = known.collect();
                 let title = if t.title.is_empty() { t.id.as_str() } else { t.title.as_str() };
                 let answer = ui.add_enabled(!places.is_empty(), egui::Button::new(shortened(title)).frame(false));
-                answer.context_menu(|ui| {
-                    if ui.button("Export alone…").clicked() {
-                        actions.push(Action::Alone(Part { option: "--trigger", value: t.id.clone() }));
-                    }
-                });
+                if export {
+                    answer.context_menu(|ui| {
+                        if ui.button("Export alone…").clicked() {
+                            actions.push(Action::Alone(Part { option: "--trigger", value: t.id.clone() }));
+                        }
+                    });
+                }
                 if let Some((f, at)) = places.first().filter(|_| answer.clicked()) {
                     actions.push(Action::GoTo(*f, *at));
                 }

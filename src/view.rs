@@ -5,7 +5,7 @@
 use bgh::features::{Feature, Member};
 
 /// Announces the format, so that two versions never mix.
-const MAGIC: &[u8] = b"BGH view 4\n";
+const MAGIC: &[u8] = b"BGH view 5\n";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct View {
@@ -22,15 +22,20 @@ pub struct View {
     pub variables: Vec<ShownData>,
     pub calls: Vec<ShownCall>,
     pub features: Vec<Feature>,
-    pub triggers: Vec<ShownTrigger>,
+    pub triggers: Vec<Finding>,
+    /// Behaviours, traces and texts that the program hides.
+    pub behaviours: Vec<Finding>,
 }
 
-/// A menu item, a button or another start of a feature.
+/// A menu item, a button or another start of a feature. Also the evidence of a
+/// behaviour, or a trace.
 #[derive(Debug, Default, PartialEq)]
-pub struct ShownTrigger {
+pub struct Finding {
     pub id: String,
     pub group: String,
     pub title: String,
+    /// Says more about the group, or about this one.
+    pub note: String,
     /// Functions and instructions where its code starts.
     pub places: Vec<(u64, u64)>,
 }
@@ -185,13 +190,15 @@ impl View {
                 w.list(&m.evidence, |w, e| w.text(e));
             });
         });
-        w.list(&self.triggers, |w, t| {
-            [&t.id, &t.group, &t.title].into_iter().for_each(|text| w.text(text));
-            w.list(&t.places, |w, (function, at)| {
-                w.number(*function);
-                w.number(*at);
+        for findings in [&self.triggers, &self.behaviours] {
+            w.list(findings, |w, t| {
+                [&t.id, &t.group, &t.title, &t.note].into_iter().for_each(|text| w.text(text));
+                w.list(&t.places, |w, (function, at)| {
+                    w.number(*function);
+                    w.number(*at);
+                });
             });
-        });
+        }
         w.0
     }
 
@@ -220,13 +227,14 @@ impl View {
         let member = |r: &mut Reader| Some(Member { addr: r.number()?, deduced: r.flag()?, evidence: r.list(Reader::text)? });
         let features = r.list(|r| Some(Feature { id: r.text()?, title: r.text()?, members: r.list(member)? }))?;
         let place = |r: &mut Reader| Some((r.number()?, r.number()?));
-        let triggers = r.list(|r| Some(ShownTrigger { id: r.text()?, group: r.text()?, title: r.text()?, places: r.list(place)? }))?;
+        let mut findings = || r.list(|r| Some(Finding { id: r.text()?, group: r.text()?, title: r.text()?, note: r.text()?, places: r.list(place)? }));
+        let (triggers, behaviours) = (findings()?, findings()?);
         let count = source.lines().count();
         let inside = |(first, length): (usize, usize)| first.checked_add(length).is_some_and(|end| end <= count);
         let ordered = links.is_sorted_by(|a, b| a.0 < b.0) && links.last().is_none_or(|l| l.0 < count);
         let sorted = functions.is_sorted_by(|a, b| a.addr < b.addr) && functions.iter().all(|f| f.code.is_sorted_by(|a, b| a.addr < b.addr));
         let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines));
-        whole.then_some(View { program, summary, functions, source, header, links, strings, variables, calls, features, triggers })
+        whole.then_some(View { program, summary, functions, source, header, links, strings, variables, calls, features, triggers, behaviours })
     }
 }
 
@@ -247,7 +255,8 @@ mod tests {
             variables: Vec::new(),
             calls: vec![ShownCall { from: 16, site: 17, name: "f".into(), to: Some(32) }],
             features: vec![Feature { id: "network".into(), title: "Network".into(), members: vec![Member { addr: 16, evidence: vec!["calls connect".into()], deduced: true }] }],
-            triggers: vec![ShownTrigger { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Open".into(), places: vec![(16, 17)] }],
+            triggers: vec![Finding { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Open".into(), note: String::new(), places: vec![(16, 17)] }],
+            behaviours: vec![Finding { group: "Watches".into(), title: "calls f".into(), note: "why".into(), places: vec![(16, 17)], ..Finding::default() }],
         }
     }
 

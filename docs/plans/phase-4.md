@@ -74,3 +74,33 @@ Each part is one pull request, with its own plan below, written before the work 
 - Looking at Notepad showed a wrong reading of some tables of jumps: `switch` appeared on the content of the table instead of the index. It is corrected for all programs.
 - What a feature needs can be large. One command of Bash needs 1,207 functions, because reporting an error can end up almost anywhere in the program. `--depth N` stops after N calls, and only declares the rest.
 - Nearly 80 functions of Windows interfaces are now declared, so their arguments appear in the C.
+
+## Part 3 in detail: behaviours
+
+### Steps
+
+1. **Behaviours.** A second text file of rules. A behaviour is a combination: entering another program takes a call that opens it, one that writes into it and one that runs code there, in one function or in those that it calls. For each behaviour, the application says what it means, why honest programs do it too, and where the evidence is.
+2. **Names looked up at run time.** A program that wants to hide a function asks for it by name with `GetProcAddress` or `dlsym`. The name then counts as a call.
+3. **Values of arguments.** `VirtualAlloc` is ordinary, and memory that is both writable and executable is not. Rules can ask for the value of an argument.
+4. **Hidden texts.** Malware keeps its addresses encrypted, or builds them letter by letter. The application already has each function in a form that it can compute, so it computes those that transform data, step by step, on the data that the program gives them. Nothing of the program runs: no instruction reaches the processor, and there is no file or network to reach. The texts found appear in the C, in a comment next to the call.
+5. **Traces.** Web addresses, names of machines, IP addresses and ports, registry keys, files, commands, names of pipes and locks. Each one with the functions that use it, whether it was visible or hidden.
+6. **Command and window.** `bgh behaviours app.exe`, and a tab in the window.
+7. **Tests.** Small programs that contain the evidence of each behaviour without any harmful effect: they are compiled and read, never run. Ordinary programs, to count the false alarms.
+
+### Choices
+
+- **No verdict.** The application never says that a program is malicious, and gives no score. It says what it saw, and the user decides.
+- **Rules anybody can extend**, as for features.
+
+### Limits accepted in this part
+
+- Only data that the program itself gives to its functions is computed. A text encrypted with a key that comes from the network or from the command line stays hidden, and so does one whose place is computed by the rest of the program.
+- A packed program, whose code is itself encrypted in the file, shows only the code that unpacks it.
+- A behaviour spread over functions that do not call each other is not seen as one.
+
+### Results of part 3
+
+- **Behaviours.** There are 21 of them, in `src/features/behaviours.txt`, each with what it needs, why it matters and who else does it. On twelve ordinary programs (Bash, GnuPG, OpenSSL, curl, tar, and Notepad, Regedit, Explorer, Cmd, Wineboot and two libraries of Wine), only Wineboot shows some: it writes the keys that start programs, and stops the other programs. Both are true, since that is its work.
+- **Hidden texts.** A program that hides ten texts in eight ways (one repeated byte, a repeated key, rotations, RC4, a table, letters of two bytes, letter by letter, and on the spot) was built with six compilers at five levels: all ten are found in the thirty builds. The search stops after a fixed number of steps, whatever the program does.
+- **Partly known values.** Compilers often change one byte of a register and leave the rest. The computation follows which bits are known, or programs optimised for size would hide most of their texts.
+- **Clearer C.** More than 100 other functions of Windows are declared. Without them, the C lost every argument after the fourth. Arguments passed on the stack now appear in the call itself, instead of in a small array that all the calls shared.
