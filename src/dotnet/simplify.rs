@@ -81,7 +81,8 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
         s.copies(lifted);
         s.addresses(lifted);
         let fewer = lifted.blocks.values().map(|b| b.stmts.len()).sum::<usize>() < before;
-        if !s.structures(lifted, &regions) && !fewer {
+        let passing = s.passing(lifted, &regions);
+        if !s.structures(lifted, &regions) && !fewer && !passing {
             break;
         }
         s.tidy_all(lifted);
@@ -136,7 +137,7 @@ fn thread(body: &Body, lifted: &mut Lifted, regions: &BTreeMap<u32, Vec<usize>>)
 }
 
 /// A value once it is in a variable of this type.
-fn as_kept(ty: &Type, value: Expr) -> Expr {
+pub(super) fn as_kept(ty: &Type, value: Expr) -> Expr {
     let number = |t: &Type| t.is_primitive() || matches!(t, Type::Named(..));
     let at = value.at;
     match value.kind {
@@ -683,11 +684,22 @@ impl Simplifier<'_, '_> {
         let lazy = matches!(e.kind, Kind::Both(..) | Kind::Either(..) | Kind::OrElse(..) | Kind::Unless(..) | Kind::Choose(_));
         // The address of a structure is known before the values that its method
         // takes, but the method reads it later.
-        let in_place = |p: &Expr| matches!(p.kind, Kind::Var(v) if v != wanted && self.a.is_value(&self.vars[v].ty) == Some(true));
+        let is_struct = |v: VarId| v != wanted && self.a.is_value(&self.vars[v].ty) == Some(true);
+        let in_place = |p: &Expr| match &p.kind {
+            Kind::Var(v) => is_struct(*v),
+            // The object that a method of a structure works on.
+            Kind::Deref(a) => matches!(a.kind, Kind::Var(v) if self.vars[v].origin == Origin::This && v != wanted),
+            _ => false,
+        };
         let by_address = match &e.kind {
             Kind::Call(c) => c.object.as_ref().is_some_and(in_place),
             Kind::Property(p) => p.object.as_ref().is_some_and(in_place),
             Kind::Address(p) | Kind::Given(p) => in_place(p),
+            Kind::Assign(place, _) => match &place.kind {
+                Kind::Property(p) => p.object.as_ref().is_some_and(in_place),
+                Kind::Field(Some(o), _) => in_place(o),
+                _ => false,
+            },
             _ => false,
         };
         for (i, p) in e.parts().into_iter().enumerate() {
@@ -1204,7 +1216,7 @@ impl Simplifier<'_, '_> {
             while i < b.stmts.len() {
                 if let Some((v, s)) = filled(&b.stmts[i]).and_then(|(v, value)| if let Kind::Var(s) = value.kind { Some((v, s)) } else { None }) {
                     let first = b.stmts[..i].iter().position(|e| filled(e).is_some_and(|f| f.0 == s));
-                    if first.is_some_and(|n| !b.stmts[n..i].iter().any(|e| uses_var(e, v))) && self.is_name_for(v, s) {
+                    if first.is_some_and(|n| !b.stmts[n..i].iter().any(|e| uses_var(e, v))) && self.is_name_for(v, s) && !same.contains_key(&s) {
                         b.stmts.remove(i);
                         same.insert(s, v);
                         continue;
@@ -1214,7 +1226,7 @@ impl Simplifier<'_, '_> {
                 if let Kind::Assign(place, value) = &mut b.stmts[i].kind {
                     let inner = if let Kind::Assign(inner, _) = &value.kind { &inner.kind } else { &Kind::Null };
                     if let (Kind::Var(s), Kind::Var(v)) = (&place.kind, inner) {
-                        if self.is_name_for(*v, *s) {
+                        if self.is_name_for(*v, *s) && !same.contains_key(s) {
                             same.insert(*s, *v);
                             b.stmts[i] = std::mem::replace(value, Expr::int(0, 0));
                         }

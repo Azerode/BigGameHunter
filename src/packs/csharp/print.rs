@@ -617,6 +617,8 @@ impl Printer<'_> {
             }
             Some(Expr { kind: Kind::Boxed(inner), .. }) if matches!(inner.ty, Type::Var(_) | Type::MethodVar(_)) || !self.is_interface(owner) => format!("{}.{name}", self.at(inner, PRIMARY)),
             Some(o) if self.hides(&o.ty, owner) && !self.answers(&o.ty, real) => format!("(({}){}).{name}", self.ty(owner), self.at(o, UNARY)),
+            // The span of an array has other methods than the array.
+            Some(o @ Expr { kind: Kind::ArrayOf(..), .. }) if !matches!(o.ty, Type::Array(..)) => format!("{}.{name}", cast_first(&self.ty(&o.ty), &self.at(o, UNARY))),
             Some(o) => format!("{}.{name}", self.at(o, PRIMARY)),
             None if *owner == Type::Unknown => name.to_string(),
             None if self.is_inside(owner) && !self.taken.contains(name) => name.to_string(),
@@ -693,7 +695,9 @@ impl Printer<'_> {
 
     /// Whether a call goes to the version of the base class.
     fn is_base(&self, object: Option<&Expr>, method: &MethodRef, direct: bool) -> bool {
-        direct && object.is_some_and(|o| self.is_this(o)) && !self.is_inside(&method.owner) && self.scope.ty.is_some_and(|t| !self.a.is_struct(t))
+        // The same method answers with or without `base`.
+        let can_change = method.own.is_none_or(|m| self.a.methods[m].flags & 0x40 != 0);
+        can_change && direct && object.is_some_and(|o| self.is_this(o)) && !self.is_inside(&method.owner) && self.scope.ty.is_some_and(|t| !self.a.is_struct(t))
     }
 
     fn property(&self, p: &Access) -> String {
@@ -951,7 +955,8 @@ impl Printer<'_> {
             }
             Kind::New(..) => {
                 let text = self.text(base);
-                (format!("{} {body}", text.strip_suffix("()").unwrap_or(&text)), PRIMARY)
+                let text = text.strip_suffix("()").unwrap_or(&text);
+                (if body.starts_with('\n') { format!("{text}{body}") } else { format!("{text} {body}") }, PRIMARY)
             }
             Kind::Default => (format!("new {} {body}", self.whole(&base.ty)), PRIMARY),
             _ => (format!("{} with {body}", self.at(base, UNARY)), WITH),
@@ -1078,6 +1083,11 @@ fn braces(items: &[String]) -> String {
 pub fn is_tuple(a: &crate::dotnet::Assembly, ty: &Type) -> bool {
     let count = ty.generic_args().len();
     (2..=7).contains(&count) && a.is(ty, "System", &format!("ValueTuple`{count}"))
+}
+
+/// `((type)value)`, before the name of a member.
+fn cast_first(ty: &str, value: &str) -> String {
+    format!("(({ty}){value})")
 }
 
 /// `(type)value`. A sign after the brackets would look like a subtraction.

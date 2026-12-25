@@ -5,7 +5,7 @@ use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
 use super::sugar::Sugar;
-use super::locals::{declare_inside, mentioned, natural, unique, Places};
+use super::locals::{declare_inside, mentioned, mentioned_in, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Printer};
 use crate::dotnet::flow::structure;
@@ -520,13 +520,24 @@ fn spans(a: &Assembly, e: &mut Expr) {
     *e = Expr { ty: e.ty.clone(), ..items };
 }
 
+fn uses_locals(e: &Expr, vars: &[Var]) -> bool {
+    let mut found = false;
+    e.walk(&mut |e| found |= matches!(e.kind, Kind::Var(v) if matches!(vars[v].origin, Origin::Local(_) | Origin::Slot)));
+    found
+}
+
 /// Takes the call to the other constructor out of the statements.
 fn take_first(a: &Assembly, code: &mut Code, stmts: &mut Vec<Stmt>) {
+    let is_this = |e: &Expr| matches!(e.kind, Kind::Var(v) if code.vars[v].origin == Origin::This);
     let is_first = |s: &Stmt| match s {
-        Stmt::Do(Expr { kind: Kind::Call(c), .. }) => c.method.name == ".ctor" && c.object.as_ref().is_some_and(|o| matches!(o.kind, Kind::Var(v) if code.vars[v].origin == Origin::This)),
+        Stmt::Do(Expr { kind: Kind::Call(c), .. }) => c.method.name == ".ctor" && c.object.as_ref().is_some_and(|o| is_this(o) || matches!(&o.kind, Kind::Deref(o) if is_this(o))),
         _ => false,
     };
     let Some(i) = stmts.iter().position(is_first) else { return };
+    // A structure can be made again at any time, but not before the method.
+    if a.is_struct(a.methods[code.method].owner) && (i > 0 || stmts[0].exprs().iter().any(|e| uses_locals(e, &code.vars))) {
+        return;
+    }
     let Stmt::Do(Expr { kind: Kind::Call(mut call), .. }) = stmts.remove(i) else { unreachable!() };
     // A constant that had to be in a variable first.
     for n in (0..i).rev() {
@@ -549,18 +560,34 @@ fn take_first(a: &Assembly, code: &mut Code, stmts: &mut Vec<Stmt>) {
         return;
     }
     // Its arguments can only use the parameters.
-    let mut used = BTreeSet::new();
-    call.args.iter().for_each(|e| {
-        e.walk(&mut |e| {
-            if let Kind::Var(v) = e.kind {
-                used.insert(v);
-            }
-        })
-    });
-    if used.iter().any(|v| matches!(code.vars[*v].origin, Origin::Local(_) | Origin::Slot)) {
+    if call.args.iter().any(|e| uses_locals(e, &code.vars)) {
         code.notes.push("the arguments for the constructor of the base class use local variables".into());
     }
     code.first = Some(*call);
+}
+
+/// Whether a lambda only uses its own variables, and those of `around`.
+fn is_alone(l: &Lambda, around: &BTreeSet<VarId>) -> bool {
+    let mut known = around.clone();
+    known.extend(l.params.iter().chain(&l.own));
+    let mut used = BTreeSet::new();
+    mentioned_in(&l.body, &mut used);
+    used.is_subset(&known)
+}
+
+/// The text of a value that a field receives, from the code that gives it.
+pub fn initial_text<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &Code, value: &Expr) -> String {
+    let mut own = BTreeSet::new();
+    let mut only = Code { method: code.method, addr: code.addr, vars: code.vars.clone(), stmts: vec![Stmt::Do(value.clone())], ..Code::default() };
+    value.walk(&mut |e| {
+        if let Kind::Lambda(l) = &e.kind {
+            own.extend(&l.own);
+        }
+    });
+    only.own = own;
+    let shown = name_variables(a, names, &mut only);
+    let [Stmt::Do(value)] = &only.stmts[..] else { return String::new() };
+    printer(a, names, &only, shown).text(value)
 }
 
 /// The value that a field receives before the constructor of the base class.
@@ -569,7 +596,13 @@ pub fn initial(e: &Stmt, vars: &[Var]) -> Option<(usize, Expr)> {
     let Kind::Field(object, f) = &place.kind else { return None };
     let on_this = object.as_ref().is_none_or(|o| matches!(o.kind, Kind::Var(v) if vars[v].origin == Origin::This));
     let mut free = true;
-    value.walk(&mut |e| free &= !matches!(e.kind, Kind::Var(_)));
+    value.walk(&mut |e| {
+        free &= match &e.kind {
+            Kind::Var(_) => false,
+            Kind::Lambda(l) => is_alone(l, &BTreeSet::new()),
+            _ => true,
+        }
+    });
     (on_this && free).then(|| f.own.map(|f| (f, (**value).clone())))?
 }
 

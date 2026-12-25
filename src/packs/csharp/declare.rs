@@ -1,6 +1,6 @@
 //! Declarations: namespaces, types, and their members.
 
-use super::body::{initial, name_variables, parameters, prepare, printer, readonly_result, Code, Writer};
+use super::body::{initial, initial_text, name_variables, parameters, prepare, printer, readonly_result, Code, Writer};
 use super::hidden::{is_gone, is_made, used_by};
 use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
@@ -419,7 +419,7 @@ impl<'a> Declarer<'a> {
             if starts || self.absorbed.contains(&m) {
                 continue;
             }
-            if !self.is_implied(index, m, codes.get(&m)) {
+            if !self.is_implied(index, m, codes.get(&m), &head.hidden) {
                 out.space();
                 self.place([Some(m)], out, |d, out| d.method(m, codes.remove(&m), out));
             } else if let Some(c) = codes.remove(&m) {
@@ -440,7 +440,7 @@ impl<'a> Declarer<'a> {
     }
 
     /// Whether C# adds this method by itself: a constructor that does nothing.
-    fn is_implied(&self, index: usize, method: usize, code: Option<&Code>) -> bool {
+    fn is_implied(&self, index: usize, method: usize, code: Option<&Code>, hidden: &BTreeSet<usize>) -> bool {
         let m = &self.a.methods[method];
         let empty = code.is_some_and(|c| c.stmts.is_empty() && c.first.is_none() && c.notes.is_empty());
         if m.name == ".cctor" {
@@ -448,7 +448,7 @@ impl<'a> Declarer<'a> {
         }
         let t = &self.a.types[index];
         const ABSTRACT: u32 = 0x80;
-        let only = t.methods.clone().filter(|m| self.a.methods[*m].name == ".ctor").count() == 1;
+        let only = t.methods.clone().filter(|m| self.a.methods[*m].name == ".ctor" && !hidden.contains(m)).count() == 1;
         let usual = if t.flags & ABSTRACT != 0 { 4 } else { 6 };
         m.name == ".ctor" && empty && only && m.signature.params.is_empty() && m.flags & 7 == usual && !self.a.is_struct(index)
     }
@@ -459,7 +459,7 @@ impl<'a> Declarer<'a> {
         let a = self.a;
         let t = &a.types[index];
         let mut out = HashMap::new();
-        let p = self.printer(Some(index), None);
+        let text = |code: &Code, e: &Expr| initial_text(a, self.names, code, e);
         let own = |f: usize| t.fields.contains(&f);
         // Static fields.
         let start = t.methods.clone().find(|m| a.methods[*m].name == ".cctor");
@@ -467,7 +467,7 @@ impl<'a> Declarer<'a> {
             let all: Option<Vec<(usize, Expr)>> = code.stmts.iter().map(|s| initial(s, &code.vars).filter(|(f, _)| own(*f) && a.fields[*f].flags & flag::STATIC != 0)).collect();
             let ordered = |l: &Vec<(usize, Expr)>| l.windows(2).all(|w| w[0].0 < w[1].0);
             if let Some(list) = all.filter(|l| t.flags & flag::EARLY != 0 && ordered(l) && code.notes.is_empty()) {
-                out.extend(list.into_iter().map(|(f, e)| (f, p.text(&e))));
+                out.extend(list.into_iter().map(|(f, e)| (f, text(code, &e))));
                 code.stmts.clear();
             }
         }
@@ -489,25 +489,19 @@ impl<'a> Declarer<'a> {
         let mut count = 0;
         for i in 0..shortest {
             let (f, e) = &lists[0][i];
-            let text = p.text(e);
-            let same = lists.iter().all(|l| l[i].0 == *f && p.text(&l[i].1) == text);
-            if !same || last.is_some_and(|l| l >= *f) || self.uses_this(e) {
+            let shown = text(&codes[&starting[0]], e);
+            let same = lists.iter().zip(&starting).all(|(l, m)| l[i].0 == *f && text(&codes[m], &l[i].1) == shown);
+            if !same || last.is_some_and(|l| l >= *f) {
                 break;
             }
             last = Some(*f);
-            out.insert(*f, text);
+            out.insert(*f, shown);
             count += 1;
         }
         for m in starting {
             codes.get_mut(&m).unwrap().stmts.drain(..count);
         }
         out
-    }
-
-    fn uses_this(&self, e: &Expr) -> bool {
-        let mut found = false;
-        e.walk(&mut |e| found |= matches!(e.kind, Kind::Var(_)));
-        found
     }
 
     fn fields(&self, index: usize, first: &HashMap<usize, String>, out: &mut Lines) {

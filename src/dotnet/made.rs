@@ -4,7 +4,7 @@
 
 use super::lift::Lifted;
 use super::signature::Type;
-use super::simplify::{filled, uses_var, Simplifier};
+use super::simplify::{as_kept, filled, same, uses_var, Simplifier};
 use super::tree::*;
 use super::{Assembly, MethodRef};
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,10 +166,20 @@ impl Simplifier<'_, '_> {
             self.group(&b.stmts, b.end.expr(), i, v, value)
         });
         let Some(g) = group.filter(|g| is_over(self.a, lifted, regions, at, g.next, v)) else { return false };
+        // What a text and its reader both receive was in a variable for that.
+        if let (Kind::Interpolated(_), Some((_, Expr { kind: Kind::New(_, args), .. }))) = (&g.value.kind, filled(&b.stmts[g.first])) {
+            for w in args.iter().filter_map(|a| if let Kind::Var(w) = a.kind { Some(w) } else { None }) {
+                if !self.vars[w].shared && self.defs[w] == 1 && self.uses[w] == 2 && matches!(self.vars[w].origin, Origin::Local(_)) {
+                    self.vars[w].origin = Origin::Slot;
+                }
+            }
+        }
         let b = lifted.blocks.get_mut(&at).unwrap();
         let slot = self.vars.len();
         let (ty, from) = (g.value.ty.clone(), g.value.at);
         self.vars.push(Var { origin: Origin::Slot, ty: ty.clone(), shared: false, pinned: false, captured: false, temporary: true, name: None });
+        self.uses.push(1);
+        self.defs.push(1);
         let by = Expr::new(Kind::Var(slot), ty.clone(), from);
         let target = if g.next < b.stmts.len() { &mut b.stmts[g.next] } else { b.end.expr_mut().unwrap() };
         read(target, v, &by);
@@ -217,15 +227,55 @@ impl Simplifier<'_, '_> {
         m.signature.marks.iter().any(|t| self.a.names_of(*t).1 == "IsExternalInit")
     }
 
+    /// `v = f(); v.g()` is `f().g()` when the variable then takes another value:
+    /// it was only there to have a place for a structure.
+    pub(super) fn passing(&mut self, lifted: &mut Lifted, regions: &BTreeMap<u32, Vec<usize>>) -> bool {
+        let mut changed = false;
+        let all: Vec<u32> = lifted.blocks.keys().copied().collect();
+        for at in all {
+            let mut i = 0;
+            while i < lifted.blocks[&at].stmts.len() {
+                let b = &lifted.blocks[&at];
+                let next = b.stmts.get(i + 1).or(b.end.expr());
+                let var = filled(&b.stmts[i]).filter(|(v, value)| self.can_be_made(*v) && self.defs[*v] > 1 && !matches!(value.kind, Kind::Var(_) | Kind::Field(..) | Kind::Element(..) | Kind::Deref(_) | Kind::Default) && !uses_var(value, *v));
+                let Some((v, _)) = var.filter(|(v, _)| next.is_some_and(|e| count(e, *v) == 1 && is_object(e, *v))) else {
+                    i += 1;
+                    continue;
+                };
+                if is_over(self.a, lifted, regions, at, i + 1, v) {
+                    let slot = self.vars.len();
+                    self.vars.push(Var { origin: Origin::Slot, shared: false, temporary: true, name: None, ..self.vars[v].clone() });
+                    self.uses.push(1);
+                    self.defs.push(1);
+                    let b = lifted.blocks.get_mut(&at).unwrap();
+                    let by = Expr::new(Kind::Var(slot), self.vars[v].ty.clone(), b.stmts[i].at);
+                    let target = if i + 1 < b.stmts.len() { &mut b.stmts[i + 1] } else { b.end.expr_mut().unwrap() };
+                    read(target, v, &by);
+                    if let Kind::Assign(place, value) = &mut b.stmts[i].kind {
+                        **place = by;
+                        **value = as_kept(&self.vars[slot].ty, std::mem::replace(value, Expr::int(0, 0)));
+                    }
+                    changed = true;
+                }
+                i += 1;
+            }
+        }
+        if changed {
+            self.recount(lifted);
+        }
+        changed
+    }
+
     /// The steps that follow the start of a structure, when the next statement
     /// then reads it once.
     fn group(&self, stmts: &[Expr], end: Option<&Expr>, first: usize, v: VarId, value: &Expr) -> Option<Group> {
-        let is_text = self.a.is(&self.vars[v].ty, "System.Runtime.CompilerServices", "DefaultInterpolatedStringHandler");
+        let is_text = matches!(&self.vars[v].ty, Type::Named(id, _) if self.a.names_of(*id).1.ends_with("InterpolatedStringHandler"));
         let mut next = first + 1;
         if is_text {
-            if !matches!(&value.kind, Kind::New(_, args) if args.len() == 2) {
-                return None;
-            }
+            // The number of characters and of values, then what the method
+            // that reads the text gives.
+            let Kind::New(_, args) = &value.kind else { return None };
+            let more = args.get(2..)?;
             let mut pieces = Vec::new();
             while let Some(p) = stmts.get(next).and_then(|e| piece(e, v)) {
                 pieces.push(p);
@@ -233,7 +283,7 @@ impl Simplifier<'_, '_> {
             }
             let target = stmts.get(next).or(end)?;
             let mut ends = false;
-            target.walk(&mut |e| ends |= is_text_of(e, v));
+            target.walk(&mut |e| ends |= more.is_empty() && is_text_of(e, v) || takes_text(e, v, more));
             return (ends && count(target, v) == 1).then(|| Group { first, next, value: Expr::new(Kind::Interpolated(pieces), Type::Text, value.at) });
         }
         let mut made = value.clone();
@@ -316,6 +366,16 @@ fn keeps_address(a: &Assembly, e: &Expr, v: VarId) -> bool {
     found || e.parts().into_iter().any(|p| keeps_address(a, p, v))
 }
 
+/// Whether an expression calls a method of a variable.
+fn is_object(e: &Expr, v: VarId) -> bool {
+    let object = match &e.kind {
+        Kind::Call(c) => c.object.as_ref(),
+        Kind::Property(p) => p.object.as_ref(),
+        _ => None,
+    };
+    object.is_some_and(|o| o.kind == Kind::Var(v)) || e.parts().into_iter().any(|p| is_object(p, v))
+}
+
 /// How many times an expression reads the whole variable.
 fn reads_of(e: &Expr, v: VarId, out: &mut usize) {
     if e.kind == Kind::Var(v) {
@@ -340,9 +400,19 @@ fn is_text_of(e: &Expr, v: VarId) -> bool {
     matches!(&e.kind, Kind::Call(c) if c.method.name == "ToStringAndClear" && c.object.as_ref().is_some_and(|o| is_var(o, v)))
 }
 
+/// Whether a method receives the text, and all that its parts were given too.
+fn takes_text(e: &Expr, v: VarId, more: &[Expr]) -> bool {
+    let Kind::Call(c) = &e.kind else { return false };
+    c.args.iter().any(|a| is_lent(a, v)) && more.iter().all(|m| c.object.iter().chain(&c.args).any(|a| same(a, m)))
+}
+
+fn is_lent(e: &Expr, v: VarId) -> bool {
+    matches!(&e.kind, Kind::Address(p) | Kind::Given(p) if p.kind == Kind::Var(v))
+}
+
 /// Replaces the variable, or the text that comes from it.
 fn read(e: &mut Expr, v: VarId, by: &Expr) {
-    if e.kind == Kind::Var(v) || is_text_of(e, v) {
+    if e.kind == Kind::Var(v) || is_text_of(e, v) || is_lent(e, v) {
         *e = by.clone();
         return;
     }

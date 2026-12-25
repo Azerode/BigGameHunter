@@ -27,6 +27,36 @@ record Person(string Name, int Age) { public string Town { get; init; } = "?"; }
 
 record struct Pair(int A, int B);
 
+record Student(string Name, int Age, string Subject) : Person(Name, Age)
+{
+    public int Year = 1;
+    public override string ToString() => $"{Name} studies {Subject}";
+}
+
+abstract record Shape { public string Label { get; init; } = ""; public abstract double Area(); }
+
+sealed record Circle(double Radius) : Shape { public override double Area() => Radius * Radius * 3; }
+
+record Box<T>(T Value) { public Box<U> Map<U>(Func<T, U> f) => new(f(Value)); }
+
+readonly record struct Seconds(int Count)
+{
+    public Seconds(string text) : this(int.Parse(text)) { }
+    public int Minutes => Count / 60;
+}
+
+static class Extensions
+{
+    public static string Twice(this string s) => s + s;
+    public static string Twice(this string s, int times) => string.Concat(Enumerable.Repeat(s, times));
+    public static R Total<T, R>(this IEnumerable<T> all, Func<T, R> f) where R : System.Numerics.INumber<R>
+    {
+        R sum = R.Zero;
+        foreach (T t in all) sum += f(t);
+        return sum;
+    }
+}
+
 class Bag : IEnumerable<string>
 {
     readonly List<string> all = new();
@@ -77,6 +107,14 @@ static class Program
         $"n={n} d={d:F2} s={s,8}|{o,-6}| {{braces}} {(n > 3 ? "many" : "few")} \"{n:X4}\" {at?.Year}";
 
     static string Fixed3(double d) => string.Create(CultureInfo.InvariantCulture, $"{d:0.000}!");
+
+    static string Built(string name, int n)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"<{name}>").Append($"{n:X}{name,-5}|");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"{n / 2.0}");
+        return sb.ToString();
+    }
 
     static (int, string) Both(int n) => (n, n.ToString());
 
@@ -138,5 +176,15 @@ static class Program
         Console.WriteLine($"{number}{text}{limits.Low}{limits.High}{limits}");
         Console.WriteLine(Parse("42") + Parse("x") + " " + IsNumber("1.5") + Find(Map(), "two") + Find(Map(), "one") + Sum(29));
         Unnamed();
+        Console.Write(Built("name", 27));
+        var s = new Student("Bob", 20, "Physics");
+        Person same = s with { Age = 21 };
+        Console.WriteLine(s + " " + same + (same is Student) + s.Equals(same) + (same == s with { Age = 21 }));
+        Shape shape = new Circle(2) { Label = "round" };
+        Console.WriteLine(shape + " " + shape.Area() + new Box<int>(5).Map(x => x + 0.5));
+        var (a, b) = new Pair(3, 4);
+        Console.WriteLine(new Seconds(90) + " " + a + b + new Seconds(5).Equals(new Seconds(5)));
+        foreach (var kv in Map().OrderBy(kv => kv.Value).Where(kv => kv.Key.Length > 2)) Console.WriteLine($"{kv.Key}={kv.Value}");
+        Console.WriteLine("a-b".Twice().Twice(3) + new[] { 3, 4 }.Total(x => x * 2.5));
     }
 }
