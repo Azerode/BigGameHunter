@@ -540,6 +540,7 @@ impl Typer<'_> {
             Kind::Boxed(inner) if *ty == Type::Object => return *inner,
             Kind::New(m, mut args) if self.a.is(ty, "System", "Nullable`1") && m.owner == *ty && args.len() == 1 => return args.remove(0),
             Kind::Default if self.a.is(ty, "System", "Nullable`1") => return Expr::new(Kind::Null, Type::Null, at),
+            Kind::New(m, mut args) if matches!(args[..], [Expr { kind: Kind::Lambda(_), ty: Type::I, .. }]) && m.owner == *ty => return retype(args.remove(0), m.owner),
             Kind::As(inner) if *ty == Type::Bool => return Expr::new(Kind::Is(inner, e.ty), Type::Bool, at),
             kind => e.kind = kind,
         }

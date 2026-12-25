@@ -2,6 +2,10 @@
 
 use crate::decompile::Link;
 
+/// Comes before the addresses of a line inside a text. Texts of the program
+/// never have it as such.
+const MARK: char = '\u{1}';
+
 #[derive(Default)]
 pub struct Lines {
     pub text: String,
@@ -19,16 +23,39 @@ impl Lines {
         addresses.sort_unstable();
         addresses.dedup();
         for (i, line) in text.split('\n').enumerate() {
+            let (line, marks) = line.split_once(MARK).unwrap_or((line, ""));
             if !line.is_empty() {
                 self.text.extend(std::iter::repeat_n("    ", self.indent));
                 self.text.push_str(line);
             }
             self.text.push('\n');
             self.count += 1;
-            if i == 0 && !addresses.is_empty() {
+            if i > 0 {
+                addresses = marks.split(' ').filter_map(|a| u64::from_str_radix(a, 16).ok()).collect();
+            }
+            if !addresses.is_empty() {
                 self.links.push(Link { line: self.count, addresses: std::mem::take(&mut addresses) });
             }
         }
+    }
+
+    /// The lines as one text for `push`, which finds the instructions of each
+    /// again.
+    pub fn marked(&self, margin: &str) -> String {
+        let mut links = self.links.iter().peekable();
+        let mut out = String::new();
+        for (i, line) in self.text.lines().enumerate() {
+            if !line.is_empty() {
+                out.push_str(margin);
+                out.push_str(line);
+            }
+            while let Some(l) = links.next_if(|l| l.line == i + 1) {
+                out.push(MARK);
+                out.push_str(&l.addresses.iter().map(|a| format!("{a:x}")).collect::<Vec<_>>().join(" "));
+            }
+            out.push('\n');
+        }
+        out
     }
 
     pub fn line(&mut self, text: &str) {

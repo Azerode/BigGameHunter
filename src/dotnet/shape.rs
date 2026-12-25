@@ -11,11 +11,19 @@ pub fn shape(code: &mut Vec<Stmt>) {
     code.iter_mut().for_each(inner_labels);
     drop_labels(code);
     list(code);
-    // A `return` without value at the end says nothing.
+    last_return(code);
+    drop_labels(code);
+}
+
+/// A `return` without value at the end says nothing.
+fn last_return(code: &mut Vec<Stmt>) {
     while matches!(code.last(), Some(Stmt::Return(None, _))) {
         code.pop();
     }
-    drop_labels(code);
+    if let Some(Stmt::Try { body, catches, .. }) = code.last_mut() {
+        last_return(body);
+        catches.iter_mut().for_each(|c| last_return(&mut c.body));
+    }
 }
 
 /// The start of a `try` is also that of its first block. Jumps from the inside

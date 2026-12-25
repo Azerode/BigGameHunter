@@ -1,6 +1,8 @@
 //! Text of expressions.
 
+use super::body::Writer;
 use super::coerce::Typer;
+use super::lines::Lines;
 use super::names::{bare, valid, Names, Scope};
 use crate::dotnet::attributes::Value;
 use crate::dotnet::signature::{Type, TypeId};
@@ -9,8 +11,8 @@ use crate::dotnet::simplify::same;
 use crate::dotnet::tables;
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, Member, MethodRef};
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// How tightly the parts of an expression hold together.
 pub mod level {
@@ -42,6 +44,12 @@ pub struct Printer<'a> {
     pub taken: HashSet<String>,
     /// The text uses pointers.
     pub is_unsafe: Cell<bool>,
+    /// Variables that a `for` declares.
+    pub in_for: Option<&'a BTreeSet<VarId>>,
+    /// Names of the functions inside the method.
+    pub local_names: Option<&'a HashMap<usize, String>>,
+    /// Methods that the code calls, with the place of the call.
+    pub calls: RefCell<Vec<(u64, MethodRef)>>,
 }
 
 /// Functions of .NET that exist for many types under the same name.
@@ -374,6 +382,8 @@ impl Printer<'_> {
             },
             Kind::Default => self.default(&e.ty),
             Kind::Function(object, m) => (format!("&{}", self.method_name(object.as_deref(), m, false)), UNARY),
+            Kind::Lambda(l) => (self.lambda(l), ASSIGN),
+            Kind::Opens(_) => ("/* start */".into(), PRIMARY),
             Kind::Length(a) => (format!("{}.Length", self.at(a, PRIMARY)), PRIMARY),
             Kind::Assign(place, value) => {
                 if let Some(added) = self.appended(place, value) {
@@ -395,6 +405,39 @@ impl Printer<'_> {
             Kind::Helper(name, args) => self.helper(name, args, &e.ty),
             Kind::Lost(why) => two_comment(why),
         }
+    }
+
+    fn lambda(&self, l: &Lambda) -> String {
+        let m = &self.a.methods[l.method];
+        let own = MethodRef { owner: Type::Unknown, name: String::new(), signature: m.signature.clone(), args: Vec::new(), own: Some(l.method) };
+        // Types are only needed for what comes by address.
+        let typed = l.params.iter().any(|v| matches!(self.vars[*v].ty, Type::Ref(_)));
+        let params: Vec<String> = l
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, v)| match &self.vars[*v].ty {
+                _ if !typed => self.var_names[*v].clone(),
+                Type::Ref(t) => format!("{}{} {}", self.mode(&own, i), self.ty(t), self.var_names[*v]),
+                t => format!("{} {}", self.ty(t), self.var_names[*v]),
+            })
+            .collect();
+        let params = if let ([one], false) = (&params[..], typed) { one.clone() } else { format!("({})", params.join(", ")) };
+        let mut inside = Lines::default();
+        let mut w = Writer::new(self, l.addr);
+        match &l.body[..] {
+            [Stmt::Return(Some(e), _)] if !matches!(e.ty, Type::Ref(_)) => {
+                w.places([e]);
+                return format!("{params} => {}", self.at(e, ASSIGN));
+            }
+            [Stmt::Do(e)] if e.ty == Type::Void || matches!(e.kind, Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. }) => {
+                w.places([e]);
+                return format!("{params} => {}", self.text(e));
+            }
+            [] => return format!("{params} => {{ }}"),
+            _ => w.code(&l.body, &mut inside),
+        }
+        format!("{params} =>\n{{\n{}}}", inside.marked("    "))
     }
 
     pub fn typer(&self) -> Typer<'_> {
@@ -686,6 +729,9 @@ impl Printer<'_> {
 
     /// The name of a method with what comes before it.
     pub fn method_name(&self, object: Option<&Expr>, m: &MethodRef, direct: bool) -> String {
+        if let Some(name) = m.own.and_then(|i| self.local_names?.get(&i)) {
+            return name.clone();
+        }
         let name = m.own.map_or_else(|| valid(&m.name), |i| self.names.methods[i].clone());
         let given: Vec<String> = m.args.iter().map(|a| self.ty(a)).collect();
         let given = if given.is_empty() { String::new() } else { format!("<{}>", given.join(", ")) };
@@ -851,6 +897,9 @@ impl Printer<'_> {
     }
 
     fn new_object(&self, m: &MethodRef, args: &[Expr]) -> String {
+        if let [Expr { kind: Kind::Lambda(l), .. }] = args {
+            return format!("new {}({})", self.whole(&m.owner), self.lambda(l));
+        }
         if let [object, Expr { kind: Kind::Function(_, target), .. }] = args {
             let object = Some(object).filter(|o| !self.is_null(o));
             // The method of an object, even when the code does not look for a derived one.

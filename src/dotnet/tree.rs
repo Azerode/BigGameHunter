@@ -3,6 +3,7 @@
 
 use super::signature::{Signature, Type};
 use super::{FieldRef, Member, MethodRef};
+use std::collections::BTreeSet;
 
 pub type VarId = usize;
 
@@ -23,6 +24,29 @@ pub struct Var {
     /// The code takes its address, so other code can change it.
     pub shared: bool,
     pub pinned: bool,
+    /// Several methods use it: the one that has it, and those inside.
+    pub captured: bool,
+    /// The name that something says it had.
+    pub name: Option<String>,
+}
+
+/// A method written inside another one. Its variables are in the list of the
+/// method around it.
+#[derive(Debug, Clone)]
+pub struct Lambda {
+    pub method: usize,
+    /// Address of its first instruction. The places in the body start there.
+    pub addr: u64,
+    pub params: Vec<VarId>,
+    /// The variables that belong to it.
+    pub own: BTreeSet<VarId>,
+    pub body: Vec<Stmt>,
+}
+
+impl PartialEq for Lambda {
+    fn eq(&self, other: &Lambda) -> bool {
+        self.method == other.method && self.params == other.params
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +169,9 @@ pub enum Kind {
     Default,
     /// A method as a value, with its object when it can be replaced.
     Function(Option<Box<Expr>>, Box<MethodRef>),
+    Lambda(Box<Lambda>),
+    /// These variables start to exist here, each time the code comes by.
+    Opens(Vec<VarId>),
     Length(Box<Expr>),
     Assign(Box<Expr>, Box<Expr>),
     Compound { op: Op, checked: bool, target: Box<Expr>, value: Box<Expr> },
@@ -202,6 +229,8 @@ pub enum Stmt {
     Goto(u32),
     /// The place of a block, for the jumps to it.
     Label(u32),
+    /// A function that only this method can call.
+    Local(Box<Lambda>),
 }
 
 impl Expr {
@@ -222,7 +251,7 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use Kind::*;
         match &self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
             Field(Some(e), _) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter().chain(&a.args).collect(),
@@ -244,7 +273,7 @@ impl Expr {
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use Kind::*;
         match &mut self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
             Field(Some(e), _) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter_mut().chain(&mut a.args).collect(),
@@ -287,6 +316,40 @@ pub fn not(e: Expr) -> Expr {
         kind => Kind::Not(Expr { kind, ..e }.boxed()),
     };
     Expr::new(kind, Type::Bool, at)
+}
+
+/// Calls `f` for the methods written directly inside some statements.
+pub fn lambdas<'a>(code: &'a [Stmt], f: &mut dyn FnMut(&'a Lambda)) {
+    for s in code {
+        s.walk(&mut |s| {
+            if let Stmt::Local(l) = s {
+                f(l);
+            }
+            for e in s.exprs() {
+                e.walk(&mut |e| {
+                    if let Kind::Lambda(l) = &e.kind {
+                        f(l);
+                    }
+                });
+            }
+        });
+    }
+}
+
+pub fn lambdas_mut(code: &mut [Stmt], f: &mut dyn FnMut(&mut Lambda)) {
+    fn inside(e: &mut Expr, f: &mut dyn FnMut(&mut Lambda)) {
+        if let Kind::Lambda(l) = &mut e.kind {
+            f(l);
+        }
+        e.parts_mut().into_iter().for_each(|p| inside(p, f));
+    }
+    for s in code {
+        if let Stmt::Local(l) = s {
+            f(l);
+        }
+        s.exprs_mut().into_iter().for_each(|e| inside(e, f));
+        s.blocks_mut().into_iter().for_each(|b| lambdas_mut(b, f));
+    }
 }
 
 impl Stmt {

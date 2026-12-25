@@ -51,3 +51,23 @@ Each part is one pull request, with its own plan below, written before the work 
 - **Constants by name.** The application knows 8,350 enumerations and names of .NET, Windows Forms and WPF, such as `StringComparison.OrdinalIgnoreCase`. They come from the public description of these libraries, with [`examples/dotnet_library.rs`](../../examples/dotnet_library.rs).
 - **Damaged files.** 43,000 damaged programs gave a result or an error, never a crash.
 - **Commands.** `calls` and `search` work too, which was not planned for this part.
+
+## Part 2 in detail: C# as it was written
+
+The compiler replaces the comfortable forms of the language by longer code, with classes of its own. This part finds them again. Every form follows the same rule: either all of it is recognised, or the long form of part 1 stays, which is always correct.
+
+### Steps
+
+1. **Closures and lambdas.** Variables that a lambda shares with its method are fields of a hidden class. They become variables again, and the lambda goes back where it is used. The same for functions declared inside a method.
+2. **`yield` and `async`.** The compiler cuts such a method at each `yield` or `await`, and jumps back with a number. Its blocks are linked again before the search for loops and conditions, so that these come out as in any other method. A `finally` that was moved to a method of its own goes back too.
+3. **Statements.** `foreach` over enumerators, arrays and spans, `using`, `lock`.
+4. **Values.** Object and collection initialisers, `with`, texts such as `$"{a} to {b}"`, tuples, `out int n`, conversions that the language does by itself for delegates.
+5. **Calls.** Extension methods are written after their object, without the types that the compiler can guess.
+6. **Names.** Local variables take their name from the symbols (portable PDB, next to the program or inside it), and from the fields of the hidden classes, which keep them even without symbols.
+7. **Tests.** `Modern.cs` and new programs for each form must compile again and print the same, with and without optimisation. The libraries of .NET are compiled again to compare the number of errors with part 1.
+
+### Limits accepted in this part
+
+- Programs built with Mono hide the same things under other names. Lambdas are recognised, `yield` and `async` may stay in the long form.
+- `await` inside `catch` and `finally`, and methods that are both `async` and `yield`, stay in a longer form.
+- Expression trees and queries written with `from` and `select` appear as calls.

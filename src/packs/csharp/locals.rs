@@ -1,5 +1,6 @@
 //! Where local variables are declared, and their names.
 
+use super::hidden::local_name;
 use super::names::{bare, valid};
 use crate::dotnet::signature::Type;
 use crate::dotnet::tree::*;
@@ -30,11 +31,28 @@ fn either(all: impl IntoIterator<Item = First>) -> First {
     }
 }
 
-fn in_expr(e: &Expr, v: VarId) -> First {
-    let is = |e: &Expr| e.kind == Kind::Var(v);
+/// A variable, and whether functions inside the method use it.
+#[derive(Clone, Copy)]
+struct Wanted {
+    var: VarId,
+    captured: bool,
+}
+
+fn in_expr(e: &Expr, v: Wanted) -> First {
+    let is = |e: &Expr| e.kind == Kind::Var(v.var);
     match &e.kind {
-        Kind::Var(w) if *w == v => First::Read,
+        Kind::Var(w) if *w == v.var => First::Read,
         Kind::Given(p) if is(p) => First::Written,
+        // It can use all that it shares with the code around it.
+        Kind::Call(c) if v.captured && local_name(&c.method.name).is_some() => First::Read,
+        // The lambda can run at once.
+        Kind::Lambda(l) => {
+            if in_code(&l.body, v) == First::Read {
+                First::Read
+            } else {
+                First::Nothing
+            }
+        }
         Kind::Both(a, b) if when_true(a, v) == First::Written => in_expr(a, v),
         Kind::Both(a, b) | Kind::Either(a, b) | Kind::OrElse(a, b) => then(in_expr(a, v), || if in_expr(b, v) == First::Read { First::Read } else { First::Nothing }),
         Kind::Choose(three) => then(in_expr(&three[0], v), || either([in_expr(&three[1], v), in_expr(&three[2], v)])),
@@ -53,14 +71,14 @@ fn in_expr(e: &Expr, v: VarId) -> First {
 }
 
 /// The same, once a condition is known to be true.
-fn when_true(e: &Expr, v: VarId) -> First {
+fn when_true(e: &Expr, v: Wanted) -> First {
     match &e.kind {
         Kind::Both(a, b) => then(when_true(a, v), || when_true(b, v)),
         _ => in_expr(e, v),
     }
 }
 
-fn in_code(code: &[Stmt], v: VarId) -> First {
+fn in_code(code: &[Stmt], v: Wanted) -> First {
     let mut first = First::Nothing;
     for s in code {
         first = then(first, || in_stmt(s, v));
@@ -75,7 +93,7 @@ fn in_code(code: &[Stmt], v: VarId) -> First {
     first
 }
 
-fn in_stmt(s: &Stmt, v: VarId) -> First {
+fn in_stmt(s: &Stmt, v: Wanted) -> First {
     // What runs only sometimes gives nothing for sure.
     let maybe = |f: First| if f == First::Read { First::Read } else { First::Nothing };
     match s {
@@ -105,15 +123,18 @@ fn in_stmt(s: &Stmt, v: VarId) -> First {
     }
 }
 
+/// Whether a list gives its first value to a variable, whatever happened
+/// before it.
+pub fn starts_with(code: &[Stmt], v: VarId, vars: &[Var]) -> bool {
+    in_code(code, Wanted { var: v, captured: vars[v].captured }) == First::Written
+}
+
 /// The variables of a statement, those inside included.
 pub fn mentioned(s: &Stmt, out: &mut BTreeSet<VarId>) {
     s.walk(&mut |s| {
-        for e in s.exprs() {
-            e.walk(&mut |e| {
-                if let Kind::Var(v) = e.kind {
-                    out.insert(v);
-                }
-            });
+        s.exprs().into_iter().for_each(|e| mentioned_by(e, out));
+        if let Stmt::Local(l) = s {
+            mentioned_in(&l.body, out);
         }
         if let Stmt::Try { catches, .. } = s {
             out.extend(catches.iter().filter_map(|c| c.var));
@@ -121,6 +142,18 @@ pub fn mentioned(s: &Stmt, out: &mut BTreeSet<VarId>) {
         if let Stmt::Fixed(v, ..) | Stmt::Declare(v, _) = s {
             out.insert(*v);
         }
+    });
+}
+
+pub fn mentioned_in(code: &[Stmt], out: &mut BTreeSet<VarId>) {
+    code.iter().for_each(|s| mentioned(s, out));
+}
+
+fn mentioned_by(e: &Expr, out: &mut BTreeSet<VarId>) {
+    e.walk(&mut |e| match &e.kind {
+        Kind::Var(v) => drop(out.insert(*v)),
+        Kind::Lambda(l) => mentioned_in(&l.body, out),
+        _ => {}
     });
 }
 
@@ -147,8 +180,15 @@ pub struct Places<'a> {
 }
 
 impl Places<'_> {
+    fn wanted(&self, v: VarId) -> Wanted {
+        Wanted { var: v, captured: self.vars[v].captured }
+    }
+
     /// Declares a variable as close as possible to its first use.
     pub fn declare(&mut self, code: &mut Vec<Stmt>, v: VarId) {
+        if self.vars[v].captured && self.declare_opened(code, v) {
+            return;
+        }
         let used: Vec<usize> = (0..code.len()).filter(|i| mentions(&code[*i], v)).collect();
         let Some(&first) = used.first() else { return };
         if !self.jumps && used.iter().all(|i| self.is_apart(&code[*i], v)) {
@@ -165,14 +205,37 @@ impl Places<'_> {
             }
             return;
         }
-        let direct = given(&code[first]).is_some_and(|(w, value)| w == v && in_expr(value, v) == First::Nothing);
+        self.declare_at(code, first, v);
+    }
+
+    /// Declares a variable that several methods share in the block where it
+    /// starts to exist, since each turn of a loop has its own. Whether that
+    /// block was found.
+    fn declare_opened(&mut self, code: &mut Vec<Stmt>, v: VarId) -> bool {
+        for s in code.iter_mut() {
+            if let Stmt::Do(Expr { kind: Kind::Opens(all), .. }) = s {
+                if let Some(i) = all.iter().position(|w| *w == v) {
+                    all.remove(i);
+                    if let Some(first) = code.iter().position(|s| mentions(s, v)) {
+                        self.declare_at(code, first, v);
+                    }
+                    return true;
+                }
+            }
+        }
+        code.iter_mut().flat_map(Stmt::blocks_mut).any(|b| self.declare_opened(b, v))
+    }
+
+    /// Declares a variable in a list, where a statement uses it first.
+    fn declare_at(&mut self, code: &mut Vec<Stmt>, first: usize, v: VarId) {
+        let direct = given(&code[first]).is_some_and(|(w, value)| w == v && in_expr(value, self.wanted(v)) == First::Nothing);
         if direct && !self.jumps {
             let Stmt::Do(Expr { kind: Kind::Assign(_, value), .. }) = std::mem::replace(&mut code[first], Stmt::Break) else { unreachable!() };
             code[first] = Stmt::Declare(v, Some(*value));
             return;
         }
         let is_ref = matches!(self.vars[v].ty, Type::Ref(_));
-        let known = !self.jumps && !is_ref && in_code(&code[first..], v) == First::Written;
+        let known = !self.jumps && !is_ref && in_code(&code[first..], self.wanted(v)) == First::Written;
         let value = (!known).then(|| {
             let ty = self.vars[v].ty.clone();
             let kind = if is_ref { Kind::Helper("NullRef", Vec::new()) } else { Kind::Default };
@@ -185,20 +248,20 @@ impl Places<'_> {
     /// comes before, and can have a variable of its own.
     fn is_apart(&self, s: &Stmt, v: VarId) -> bool {
         if let Stmt::For(start, c, step, body) = s {
-            if start.iter().any(|e| matches!(&e.kind, Kind::Assign(p, value) if p.kind == Kind::Var(v) && in_expr(value, v) == First::Nothing)) {
+            if start.iter().any(|e| matches!(&e.kind, Kind::Assign(p, value) if p.kind == Kind::Var(v) && in_expr(value, self.wanted(v)) == First::Nothing)) {
                 return !matches!(self.vars[v].ty, Type::Ref(_));
             }
             let _ = (c, step, body);
         }
-        let own = s.exprs().iter().any(|e| in_expr(e, v) != First::Nothing || mentions_expr(e, v));
-        !own && !s.blocks().is_empty() && s.blocks().iter().all(|b| in_code(b, v) == First::Written || !b.iter().any(|s| mentions(s, v)))
+        let own = s.exprs().iter().any(|e| in_expr(e, self.wanted(v)) != First::Nothing || mentions_expr(e, v));
+        !own && !s.blocks().is_empty() && s.blocks().iter().all(|b| in_code(b, self.wanted(v)) == First::Written || !b.iter().any(|s| mentions(s, v)))
     }
 }
 
 fn mentions_expr(e: &Expr, v: VarId) -> bool {
-    let mut found = false;
-    e.walk(&mut |e| found |= e.kind == Kind::Var(v));
-    found
+    let mut all = BTreeSet::new();
+    mentioned_by(e, &mut all);
+    all.contains(&v)
 }
 
 /// A name that tells what a variable contains.

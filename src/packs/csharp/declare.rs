@@ -1,6 +1,7 @@
 //! Declarations: namespaces, types, and their members.
 
-use super::body::{initial, name_variables, parameters, prepare, readonly_result, Code, Writer};
+use super::body::{initial, name_variables, parameters, prepare, printer, readonly_result, Code, Writer};
+use super::hidden::is_gone;
 use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
 use super::print::{character, declared_operator, float, quoted, Printer};
@@ -10,7 +11,7 @@ use crate::dotnet::signature::Type;
 use crate::dotnet::tables;
 use crate::dotnet::tree::{Expr, Kind, Stmt};
 use crate::dotnet::{Assembly, Generic, MethodRef, Param, TypeDef};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Attributes that the compiler adds by itself, and refuses in the source.
@@ -47,6 +48,10 @@ pub struct Declarer<'a> {
     pub names: &'a Names<'a>,
     /// Fields that only a property uses.
     auto: HashSet<usize>,
+    /// Methods that were written inside others.
+    absorbed: BTreeSet<usize>,
+    /// Types with a method in its long form.
+    long: BTreeSet<usize>,
     pub out: Written,
 }
 
@@ -89,7 +94,7 @@ fn rank(flags: u32) -> u32 {
 
 impl<'a> Declarer<'a> {
     pub fn new(a: &'a Assembly<'a>, names: &'a Names<'a>, auto: HashSet<usize>) -> Declarer<'a> {
-        Declarer { a, names, auto, out: Written::default() }
+        Declarer { a, names, auto, absorbed: BTreeSet::new(), long: BTreeSet::new(), out: Written::default() }
     }
 
     fn scope(&self, ty: Option<usize>, method: Option<usize>) -> Scope {
@@ -97,7 +102,7 @@ impl<'a> Declarer<'a> {
     }
 
     fn printer(&self, ty: Option<usize>, method: Option<usize>) -> Printer<'a> {
-        Printer { a: self.a, names: self.names, scope: self.scope(ty, method), vars: &[], var_names: Vec::new(), taken: HashSet::new(), is_unsafe: Cell::new(false) }
+        Printer { a: self.a, names: self.names, scope: self.scope(ty, method), vars: &[], var_names: Vec::new(), taken: HashSet::new(), is_unsafe: Cell::new(false), in_for: None, local_names: None, calls: RefCell::default() }
     }
 
     /// Types that the compiler adds to every program.
@@ -341,6 +346,13 @@ impl<'a> Declarer<'a> {
         let t = &a.types[index];
         let wanted = |m: usize| only.is_none_or(|o| o.contains(&m));
         let mut codes: HashMap<usize, Code> = t.methods.clone().filter(|m| wanted(*m)).filter_map(|m| prepare(a, m).map(|c| (m, c))).collect();
+        for (_, c) in &codes {
+            self.absorbed.extend(&c.absorbed);
+        }
+        codes.retain(|m, _| !self.absorbed.contains(m));
+        if codes.values().any(|c| c.is_long) {
+            self.long.insert(index);
+        }
         let first = if only.is_none() { self.initials(index, &mut codes) } else { HashMap::new() };
         let mut done: BTreeSet<usize> = BTreeSet::new();
         if only.is_none() {
@@ -365,6 +377,9 @@ impl<'a> Declarer<'a> {
             }
         }
         for m in t.methods.clone().filter(|m| !done.contains(m) && wanted(*m)) {
+            if self.absorbed.contains(&m) {
+                continue;
+            }
             if !self.is_implied(index, m, codes.get(&m)) {
                 out.space();
                 self.place([Some(m)], out, |d, out| d.method(m, codes.remove(&m), out));
@@ -373,7 +388,7 @@ impl<'a> Declarer<'a> {
             }
         }
         for n in &t.nested {
-            if self.is_hidden(*n) || only.is_some_and(|o| !self.contains(*n, o)) {
+            if self.is_hidden(*n) || !self.long.contains(&index) && is_gone(a, *n, &self.absorbed) || only.is_some_and(|o| !self.contains(*n, o)) {
                 continue;
             }
             // The place that the compiler reserves for tables of the file.
@@ -623,21 +638,22 @@ impl<'a> Declarer<'a> {
 
     /// Writes the code of a method under its first line.
     /// Whether it uses pointers.
-    fn code(&mut self, mut code: Code, head: impl Fn(&Writer, bool) -> String, out: &mut Lines) -> bool {
+    fn code(&mut self, mut code: Code, head: impl Fn(bool) -> String, out: &mut Lines) -> bool {
         self.sum_up(&code);
         let names = name_variables(self.a, self.names, &mut code);
         let mut inside = Lines::default();
         let notes = code.notes.clone();
         let first = code.first.take();
-        let mut w = Writer::new(self.a, self.names, &code, names);
+        let p = printer(self.a, self.names, &code, names);
+        let mut w = Writer::new(&p, code.addr);
         w.code(&code.stmts, &mut inside);
-        let mut line = head(&w, false);
+        let mut line = head(false);
         if let Some(c) = &first {
             let own = self.a.itself(self.a.methods[code.method].owner);
             let call = w.first(c, c.method.owner == own);
             line.push_str(&call);
         }
-        let line = if w.p.is_unsafe.get() { head(&w, true) + &line[head(&w, false).len()..] } else { line };
+        let line = if p.is_unsafe.get() { head(true) + &line[head(false).len()..] } else { line };
         for n in &notes {
             out.line(&format!("// Not certain: {n}"));
         }
@@ -646,16 +662,16 @@ impl<'a> Declarer<'a> {
         out.append(inside);
         out.close("");
         let from = code.addr;
-        for (at, m) in std::mem::take(&mut w.calls) {
+        for (at, m) in p.calls.take() {
             let to = m.own.and_then(|i| self.a.address(i));
             let name = match (m.own, &m.owner) {
                 (Some(i), _) => self.a.title(i),
                 (None, Type::Unknown) => m.name.clone(),
                 (None, t) => format!("{}.{}", self.a.show_type(t), m.name),
             };
-            self.out.calls.push(Called { from, site: from + u64::from(at), name, to, arguments: Default::default() });
+            self.out.calls.push(Called { from, site: at, name, to, arguments: Default::default() });
         }
-        w.p.is_unsafe.get()
+        p.is_unsafe.get()
     }
 
     /// Keeps the place of what is written about some methods.
@@ -715,7 +731,7 @@ impl<'a> Declarer<'a> {
                 if name.starts_with('~') {
                     finalizer(&mut c);
                 }
-                _ = self.code(c, |_, word| head(word), out);
+                _ = self.code(c, head, out);
             }
             None => out.line(&format!("{};", head(false))),
         }
@@ -814,7 +830,7 @@ impl<'a> Declarer<'a> {
         let mut is_unsafe = p.is_unsafe.get();
         for (m, word) in shown {
             match codes.remove(&m) {
-                Some(c) => is_unsafe |= self.code(c, |_, _| word.clone(), &mut inside),
+                Some(c) => is_unsafe |= self.code(c, |_| word.clone(), &mut inside),
                 None => inside.line(&format!("{word};")),
             }
         }
@@ -853,7 +869,7 @@ impl<'a> Declarer<'a> {
         let mut is_unsafe = false;
         for (m, word) in parts {
             if let Some(c) = m.and_then(|m| codes.remove(&m)) {
-                is_unsafe |= self.code(c, |_, _| word.to_string(), &mut inside);
+                is_unsafe |= self.code(c, |_| word.to_string(), &mut inside);
             }
         }
         out.line(&head(is_unsafe));
@@ -878,7 +894,7 @@ fn finalizer(code: &mut Code) {
     }
 }
 
-impl Writer<'_> {
+impl Writer<'_, '_> {
     /// ` : base(...)` or ` : this(...)`
     fn first(&self, c: &crate::dotnet::tree::Call, same: bool) -> String {
         let text = self.p.text(&Expr::new(Kind::New(Box::new(c.method.clone()), c.args.clone()), c.method.owner.clone(), 0));

@@ -1,21 +1,23 @@
 //! The code of a method, from its instructions to its statements.
 
 use super::coerce::Typer;
+use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::locals::{mentioned, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Printer};
 use crate::dotnet::flow::structure;
-use crate::dotnet::lift::{lift, AGAIN};
+use crate::dotnet::lift::AGAIN;
 use crate::dotnet::signature::Type;
 use crate::dotnet::shape::INNER;
 use crate::dotnet::simplify::{simplify, uses_var};
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, Member, MethodRef};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A method ready to be written.
+#[derive(Default)]
 pub struct Code {
     pub method: usize,
     /// Address of the first instruction.
@@ -26,6 +28,14 @@ pub struct Code {
     pub first: Option<Call>,
     in_for: BTreeSet<VarId>,
     pub notes: Vec<String>,
+    /// The variables that do not belong to a method inside.
+    own: BTreeSet<VarId>,
+    /// Methods that are now inside this one.
+    pub absorbed: BTreeSet<usize>,
+    /// The names of the functions inside the method.
+    local_names: HashMap<usize, String>,
+    /// It still uses what the compiler took out of it.
+    pub is_long: bool,
 }
 
 /// Whether a method returns `ref readonly`.
@@ -46,38 +56,77 @@ pub fn parameters(a: &Assembly, method: usize) -> Vec<String> {
         .collect()
 }
 
+/// Reads a method with all that the compiler took out of it, or without when
+/// something there was not understood.
 pub fn prepare(a: &Assembly, method: usize) -> Option<Code> {
-    let body = a.body(method)?;
-    let mut lifted = lift(a, method, &body);
-    simplify(a, &body, &a.methods[method].signature.returns, &mut lifted);
-    let mut stmts = structure(&body, &mut lifted);
-    for v in &mut lifted.vars {
-        if v.ty == Type::Null {
-            v.ty = Type::Object;
+    a.body(method)?;
+    let mut h = Hidden::new(a, method);
+    match whole(&mut h, false) {
+        Ok(code) => Some(code),
+        Err(_) => {
+            let mut h = Hidden::new(a, method);
+            let mut code = whole(&mut h, true).ok()?;
+            code.is_long = true;
+            Some(code)
         }
     }
-    let mut code = Code { method, addr: body.addr, vars: lifted.vars, stmts: Vec::new(), first: None, in_for: BTreeSet::new(), notes: lifted.notes.into_iter().collect() };
-    let mut total = Vec::new();
-    stmts.iter().for_each(|s| all_uses(s, &mut total));
-    let mut times = vec![0; code.vars.len()];
-    total.iter().for_each(|v| times[*v] += 1);
-    catches(&mut stmts, &code.vars, &times);
-    pins(&mut stmts, &mut code.vars);
-    let returns = a.methods[method].signature.returns.clone();
-    let typer = Typer { a, vars: &code.vars };
-    fix(&typer, &mut stmts, &returns);
-    if a.methods[method].name == ".ctor" {
-        take_first(a, &mut code, &mut stmts);
+}
+
+fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
+    let method = h.root;
+    let returns = h.a.methods[method].signature.returns.clone();
+    let opened = h.open(method, plain)?;
+    let addr = opened.body.addr;
+    let (mut stmts, own) = statements(h, opened, &returns);
+    if !plain {
+        h.check(&stmts)?;
+    }
+    h.place_locals(&mut stmts);
+    let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), ..Code::default() };
+    if h.a.methods[method].name == ".ctor" {
+        take_first(h.a, &mut code, &mut stmts);
     }
     code.stmts = stmts;
-    Some(code)
+    Ok(code)
+}
+
+/// From the blocks of a method to its statements, and the variables that
+/// belong to it.
+pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<Stmt>, BTreeSet<VarId>) {
+    let a = h.a;
+    let lifted = &mut opened.lifted;
+    let known = h.vars.len();
+    lifted.vars = std::mem::take(&mut h.vars);
+    simplify(a, &opened.body, returns, lifted);
+    let mut stmts = structure(&opened.body, lifted);
+    let mut vars = std::mem::take(&mut lifted.vars);
+    let mut own = opened.own;
+    own.extend(known..vars.len());
+    for v in &own {
+        if vars[*v].ty == Type::Null {
+            vars[*v].ty = Type::Object;
+        }
+    }
+    let mut total = Vec::new();
+    stmts.iter().for_each(|s| all_uses(s, &mut total));
+    let mut times = vec![0; vars.len()];
+    total.iter().for_each(|v| times[*v] += 1);
+    catches(&mut stmts, &vars, &times);
+    pins(&mut stmts, &mut vars);
+    fix(&Typer { a, vars: &vars }, &mut stmts, returns);
+    h.vars = vars;
+    h.notes.append(&mut lifted.notes);
+    (stmts, own)
 }
 
 /// Every place where some code names a variable.
-fn all_uses(s: &Stmt, out: &mut Vec<VarId>) {
+pub fn all_uses(s: &Stmt, out: &mut Vec<VarId>) {
     s.walk(&mut |s| {
         for e in s.exprs() {
             in_expression(e, out);
+        }
+        if let Stmt::Local(l) = s {
+            l.body.iter().for_each(|s| all_uses(s, out));
         }
         if let Stmt::Try { catches, .. } = s {
             catches.iter().filter_map(|c| c.when.as_ref()).for_each(|w| in_expression(w, out));
@@ -87,8 +136,10 @@ fn all_uses(s: &Stmt, out: &mut Vec<VarId>) {
 
 fn in_expression(e: &Expr, out: &mut Vec<VarId>) {
     e.walk(&mut |e| {
-        if let Kind::Var(v) = e.kind {
-            out.push(v);
+        match &e.kind {
+            Kind::Var(v) => out.push(*v),
+            Kind::Lambda(l) => l.body.iter().for_each(|s| all_uses(s, out)),
+            _ => {}
         }
     });
 }
@@ -487,12 +538,89 @@ pub fn initial(e: &Stmt, vars: &[Var]) -> Option<(usize, Expr)> {
 }
 
 /// Writes the statements of methods.
-pub struct Writer<'a> {
-    pub p: Printer<'a>,
-    in_for: &'a BTreeSet<VarId>,
+pub struct Writer<'p, 'a> {
+    pub p: &'p Printer<'a>,
     addr: u64,
-    /// Methods that the code calls, with the place of the call.
-    pub calls: Vec<(u32, MethodRef)>,
+}
+
+/// What is needed to write the expressions of a method.
+pub fn printer<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &'a Code, (var_names, taken): (Vec<String>, HashSet<String>)) -> Printer<'a> {
+    let scope = Scope { ty: Some(a.methods[code.method].owner), head: false, method: Some(code.method) };
+    Printer { a, names, scope, vars: &code.vars, var_names, taken, is_unsafe: Cell::new(false), in_for: Some(&code.in_for), local_names: Some(&code.local_names), calls: RefCell::default() }
+}
+
+/// Names and places of the variables of a method, and of those inside it.
+struct Naming<'a, 'b> {
+    a: &'a Assembly<'b>,
+    vars: &'a [Var],
+    given: HashMap<VarId, String>,
+    in_for: BTreeSet<VarId>,
+    locals: HashMap<usize, String>,
+}
+
+impl Naming<'_, '_> {
+    /// Declares and names the variables of one method, then does the same for
+    /// the methods inside. `taken` has the names that mean something there.
+    fn scope(&mut self, code: &mut Vec<Stmt>, own: &BTreeSet<VarId>, taken: &mut HashSet<String>) {
+        let mut jumps = false;
+        code.iter().for_each(|s| s.walk(&mut |s| jumps |= matches!(s, Stmt::Label(_))));
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        for s in code.iter() {
+            let mut found = BTreeSet::new();
+            mentioned(s, &mut found);
+            order.extend(found.into_iter().filter(|v| own.contains(v) && matches!(self.vars[*v].origin, Origin::Local(_) | Origin::Slot) && !self.given.contains_key(v) && seen.insert(*v)));
+        }
+        let mut elsewhere = BTreeSet::new();
+        for s in code.iter() {
+            s.walk(&mut |s| match s {
+                Stmt::Try { catches, .. } => elsewhere.extend(catches.iter().filter_map(|c| c.var)),
+                Stmt::Fixed(v, ..) => drop(elsewhere.insert(*v)),
+                _ => {}
+            });
+        }
+        let mut places = Places { jumps, in_for: BTreeSet::new(), vars: self.vars };
+        for v in order.iter().filter(|v| !elsewhere.contains(v)) {
+            places.declare(code, *v);
+        }
+        let in_for = places.in_for;
+        for v in order {
+            let var = &self.vars[v];
+            let counter = in_for.contains(&v) && var.ty.is_integer();
+            let free = |n: &str| !taken.contains(n);
+            let wanted = match (&var.name, ["i", "j", "k", "l", "m"].iter().find(|n| counter && free(n))) {
+                (Some(n), _) => n.clone(),
+                (_, Some(n)) => n.to_string(),
+                _ => natural(self.a, &var.ty),
+            };
+            self.given.insert(v, unique(&wanted, taken));
+        }
+        self.in_for.extend(in_for);
+        for s in code.iter() {
+            s.walk(&mut |s| {
+                if let Stmt::Local(l) = s {
+                    let name = local_name(&self.a.methods[l.method].name).unwrap_or("Local");
+                    self.locals.insert(l.method, unique(name, taken));
+                }
+            });
+        }
+        drop_openings(code);
+        lambdas_mut(code, &mut |l| {
+            // Two methods next to each other can use the same names.
+            let mut taken = taken.clone();
+            for p in &l.params {
+                let wanted = self.vars[*p].name.clone().unwrap_or_else(|| natural(self.a, &self.vars[*p].ty));
+                self.given.insert(*p, unique(&wanted, &mut taken));
+            }
+            self.scope(&mut l.body, &l.own, &mut taken);
+        });
+    }
+}
+
+/// Removes the marks that are only there to place variables.
+fn drop_openings(code: &mut Vec<Stmt>) {
+    code.retain(|s| !matches!(s, Stmt::Do(Expr { kind: Kind::Opens(_), .. })));
+    code.iter_mut().flat_map(Stmt::blocks_mut).for_each(drop_openings);
 }
 
 /// Declares and names the variables of a method.
@@ -501,76 +629,41 @@ pub fn name_variables(a: &Assembly, names: &Names, code: &mut Code) -> (Vec<Stri
     let mut taken: HashSet<String> = params.iter().cloned().collect();
     let owner = a.methods[code.method].owner;
     let def = &a.types[owner];
-    let mut members: HashSet<String> = def.fields.clone().map(|f| names.fields[f].clone()).collect();
-    members.extend(def.methods.clone().map(|m| names.methods[m].clone()));
-    members.extend(names.properties[owner].iter().chain(&names.events[owner]).cloned());
-    members.extend(def.nested.iter().map(|n| names.type_name(*n).to_string()));
-    let mut jumps = false;
-    code.stmts.iter().for_each(|s| s.walk(&mut |s| jumps |= matches!(s, Stmt::Label(_))));
-    let mut order = Vec::new();
-    let mut seen = BTreeSet::new();
-    for s in &code.stmts {
-        let mut found = BTreeSet::new();
-        mentioned(s, &mut found);
-        order.extend(found.into_iter().filter(|v| seen.insert(*v)));
-    }
-    let mut elsewhere = BTreeSet::new();
-    for s in &code.stmts {
-        s.walk(&mut |s| match s {
-            Stmt::Try { catches, .. } => elsewhere.extend(catches.iter().filter_map(|c| c.var)),
-            Stmt::Fixed(v, ..) => drop(elsewhere.insert(*v)),
-            _ => {}
-        });
-    }
-    let mut places = Places { jumps, in_for: BTreeSet::new(), vars: &code.vars };
-    let mut stmts = std::mem::take(&mut code.stmts);
-    let own = |v: &VarId| matches!(code.vars[*v].origin, Origin::Local(_) | Origin::Slot);
-    for v in order.iter().filter(|v| own(v) && !elsewhere.contains(v)) {
-        places.declare(&mut stmts, *v);
-    }
-    code.in_for = places.in_for;
-    code.stmts = stmts;
-    let mut out = Vec::new();
     // Names that belong to members would hide them.
-    taken.extend(members.iter().cloned());
-    let mut given: HashMap<VarId, String> = HashMap::new();
-    for v in order.into_iter().filter(own) {
-        let counter = code.in_for.contains(&v) && code.vars[v].ty.is_integer();
-        let free = |n: &str| !taken.contains(n);
-        let wanted = match ["i", "j", "k", "l", "m"].iter().find(|n| counter && free(n)) {
-            Some(n) => n.to_string(),
-            None => natural(a, &code.vars[v].ty),
-        };
-        given.insert(v, unique(&wanted, &mut taken));
-    }
-    for (v, var) in code.vars.iter().enumerate() {
-        out.push(match var.origin {
-            Origin::This => "this".to_string(),
-            Origin::Param(n) => params[n].clone(),
-            _ => given.remove(&v).unwrap_or_else(|| "_".into()),
-        });
-    }
-    let hiding: HashSet<String> = params.into_iter().collect();
-    (out, hiding)
+    taken.extend(def.fields.clone().map(|f| names.fields[f].clone()));
+    taken.extend(def.methods.clone().map(|m| names.methods[m].clone()));
+    taken.extend(names.properties[owner].iter().chain(&names.events[owner]).cloned());
+    taken.extend(def.nested.iter().map(|n| names.type_name(*n).to_string()));
+    let mut n = Naming { a, vars: &code.vars, given: HashMap::new(), in_for: BTreeSet::new(), locals: HashMap::new() };
+    n.scope(&mut code.stmts, &code.own, &mut taken);
+    let Naming { mut given, in_for, locals, .. } = n;
+    (code.in_for, code.local_names) = (in_for, locals);
+    let out = code.vars.iter().enumerate().map(|(v, var)| match var.origin {
+        Origin::This => "this".to_string(),
+        Origin::Param(n) => params[n].clone(),
+        _ => given.remove(&v).unwrap_or_else(|| "_".into()),
+    });
+    let out = out.collect();
+    (out, params.into_iter().collect())
 }
 
-impl<'a> Writer<'a> {
-    pub fn new(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &'a Code, (var_names, taken): (Vec<String>, HashSet<String>)) -> Writer<'a> {
-        let scope = Scope { ty: Some(a.methods[code.method].owner), head: false, method: Some(code.method) };
-        let p = Printer { a, names, scope, vars: &code.vars, var_names, taken, is_unsafe: Cell::new(false) };
-        Writer { p, in_for: &code.in_for, addr: code.addr, calls: Vec::new() }
+impl<'p, 'a> Writer<'p, 'a> {
+    pub fn new(p: &'p Printer<'a>, addr: u64) -> Writer<'p, 'a> {
+        Writer { p, addr }
     }
 
     /// Addresses of the instructions behind some expressions.
-    fn places<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
+    pub fn places<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
         let mut out = Vec::new();
         for e in exprs {
             e.walk(&mut |e| {
-                out.push(self.addr + u64::from(e.at));
+                let at = self.addr + u64::from(e.at);
+                out.push(at);
+                let mut calls = self.p.calls.borrow_mut();
                 match &e.kind {
-                    Kind::Call(c) => self.calls.push((e.at, c.method.clone())),
-                    Kind::New(m, _) | Kind::Function(_, m) => self.calls.push((e.at, (**m).clone())),
-                    Kind::Property(p) => self.calls.push((e.at, p.method.clone())),
+                    Kind::Call(c) => calls.push((at, c.method.clone())),
+                    Kind::New(m, _) | Kind::Function(_, m) => calls.push((at, (**m).clone())),
+                    Kind::Property(p) => calls.push((at, p.method.clone())),
                     _ => {}
                 }
             });
@@ -677,7 +770,7 @@ impl<'a> Writer<'a> {
                 let first: Vec<String> = start
                     .iter()
                     .map(|e| match &e.kind {
-                        Kind::Assign(p, value) if matches!(p.kind, Kind::Var(v) if self.in_for.contains(&v)) => {
+                        Kind::Assign(p, value) if matches!(p.kind, Kind::Var(v) if self.p.in_for.is_some_and(|f| f.contains(&v))) => {
                             let Kind::Var(v) = p.kind else { unreachable!() };
                             self.declaration(v, Some(value))
                         }
@@ -713,6 +806,7 @@ impl<'a> Writer<'a> {
                 places.push(self.addr + u64::from(*at));
                 out.push(&text, places);
             }
+            Stmt::Local(l) => self.local(l, out),
             Stmt::Break => out.line("break;"),
             Stmt::Continue => out.line("continue;"),
             Stmt::Goto(t) => out.line(&format!("goto {};", label(*t))),
@@ -722,6 +816,30 @@ impl<'a> Writer<'a> {
                 out.indent = indent;
             }
         }
+    }
+
+    /// A function inside the method.
+    fn local(&mut self, l: &Lambda, out: &mut Lines) {
+        let a = self.p.a;
+        let m = &a.methods[l.method];
+        let root = self.p.scope.method.unwrap_or(l.method);
+        let signature = Hidden::signature(a, root, l.method);
+        let own = MethodRef { owner: Type::Unknown, name: m.name.clone(), signature: signature.clone(), args: Vec::new(), own: Some(l.method) };
+        let params: Vec<String> = l
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, v)| match &self.p.vars[*v].ty {
+                Type::Ref(t) => format!("{}{} {}", self.p.mode(&own, i), self.p.ty(t), self.p.var_names[*v]),
+                t => format!("{} {}", self.p.ty(t), self.p.var_names[*v]),
+            })
+            .collect();
+        let name = self.p.local_names.and_then(|n| n.get(&l.method)).cloned().unwrap_or_default();
+        out.space();
+        out.push(&format!("{} {name}({})", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
+        out.open();
+        Writer::new(self.p, l.addr).code(&l.body, out);
+        out.close("");
     }
 
     fn conditional(&mut self, s: &Stmt, before: &str, out: &mut Lines) {
