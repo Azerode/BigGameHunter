@@ -33,6 +33,12 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
             let shown: Vec<(u64, &str)> = shown.iter().map(|m| (m.addr, m.name.as_str())).collect();
             list_calls(&output, &shown, &|at| names.get(&at).map_or(String::new(), |n| n.to_string()), options)
         }
+        "triggers" => {
+            let whole = Whole::new(&a, None);
+            let found = bgh::dotnet::triggers::triggers(&a, &whole);
+            let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
+            crate::links::triggers(&found, &|at| names.get(&at).copied().unwrap_or(""), options)
+        }
         "features" | "behaviours" => {
             let (whole, project) = (Whole::new(&a, None), Project::default());
             let subject = whole.subject(&a, &project);
@@ -45,7 +51,7 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
         }
         "search" => search(&a, chosen.as_ref(), options)?,
         "view" => Answer { data: View { program, ..view(&a, options) }.encode(), ..Answer::default() },
-        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features` and `behaviours` do")),
+        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features`, `triggers` and `behaviours` do")),
     })
 }
 

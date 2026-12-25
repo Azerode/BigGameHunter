@@ -25,28 +25,10 @@ pub fn listed(a: &Assembly) -> Vec<Listed> {
     out
 }
 
-/// Compilers cut some methods into several. The source shows the pieces inside
-/// one of them: its address, for each of the others.
-fn homes(all: &[Listed], output: &Output) -> BTreeMap<u64, u64> {
-    let shown: BTreeMap<usize, (usize, u64)> = output.places.iter().map(|(at, (first, count))| (*first, (first + count, *at))).collect();
-    let mut out = BTreeMap::new();
-    for l in output.files.iter().flat_map(|f| &f.links) {
-        let Some((_, &(end, home))) = shown.range(..l.line).next_back() else { continue };
-        for address in l.addresses.iter().filter(|_| l.line <= end) {
-            let method = all.partition_point(|m| m.addr <= *address).checked_sub(1).map(|i| all[i].addr);
-            if let Some(m) = method.filter(|m| !output.places.contains_key(m)) {
-                out.entry(m).or_insert(home);
-            }
-        }
-    }
-    out
-}
-
 /// The source, with its methods.
 pub struct Whole {
     pub methods: Vec<Listed>,
     pub output: Output,
-    homes: BTreeMap<u64, u64>,
 }
 
 impl Whole {
@@ -54,19 +36,19 @@ impl Whole {
     pub fn new(a: &Assembly, chosen: Option<&BTreeSet<usize>>) -> Whole {
         let methods = listed(a);
         let mut output = packs::managed(a).0.write(a, chosen);
-        let homes = homes(&methods, &output);
         for c in &mut output.calls {
-            c.from = homes.get(&c.from).copied().unwrap_or(c.from);
+            c.from = output.pieces.get(&c.from).copied().unwrap_or(c.from);
         }
         // The source can say twice what the code does once.
         let mut seen = BTreeSet::new();
         output.calls.retain(|c| seen.insert(c.clone()));
-        Whole { methods, output, homes }
+        Whole { methods, output }
     }
 
-    /// The method whose source has the code of this one.
+    /// The method whose source has the code of this one. Compilers cut some
+    /// methods into several.
     pub fn home(&self, addr: u64) -> u64 {
-        self.homes.get(&addr).copied().unwrap_or(addr)
+        self.output.pieces.get(&addr).copied().unwrap_or(addr)
     }
 
     /// What the search for features needs to know.

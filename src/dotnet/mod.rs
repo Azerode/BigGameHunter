@@ -9,11 +9,13 @@ pub mod flow;
 pub mod lift;
 pub mod made;
 pub mod names;
+pub mod setup;
 pub mod shape;
 pub mod signature;
 pub mod simplify;
 pub mod tables;
 pub mod tree;
+pub mod triggers;
 mod unless;
 pub mod whole;
 

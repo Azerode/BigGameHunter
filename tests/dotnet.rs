@@ -107,13 +107,9 @@ fn commands_answer_for_dotnet_programs() {
     let (ok, text, _) = bgh(&["search", file, "tweety"]);
     let used = text.lines().any(|l| l.starts_with("string") && l.ends_with("(used by Zoo.Program.Main)"));
     assert!(ok && used && text.lines().any(|l| l.starts_with("line") && l.ends_with("in Zoo.Program.Main)")), "{text}");
-    for command in [&["identify", file][..], &["functions", file], &["disasm", file], &["decompile", file], &["calls", file], &["search", file, "a"]] {
+    for command in [&["identify", file][..], &["functions", file], &["disasm", file], &["decompile", file], &["calls", file], &["search", file, "a"], &["features", file], &["triggers", file], &["behaviours", file]] {
         let (ok, text, _) = bgh(&[command, &["--json"]].concat());
         assert!(ok && text.starts_with(['{', '[']) && text.trim_end().ends_with(['}', ']']), "{command:?}: {text}");
-    }
-    for command in ["features", "triggers", "behaviours"] {
-        let (ok, _, error) = bgh(&[command, file]);
-        assert!(!ok && error.contains("does not work on .NET programs yet"), "{command}: {error}");
     }
 }
 
@@ -158,6 +154,82 @@ fn sources_read_as_they_were_written() {
                 assert!(!text.contains(hidden), "{name}, optimised: {release}: `{hidden}` in\n{text}");
             }
         }
+    }
+}
+
+/// The methods under a title, until the next empty line.
+fn under<'a>(text: &'a str, title: &str) -> Vec<&'a str> {
+    text.split("\n\n").find(|p| p.starts_with(title)).map_or(Vec::new(), |p| p.lines().skip(1).collect())
+}
+
+#[test]
+fn features_and_behaviours_are_found() {
+    let dir = common::scratch("dotnet-features");
+    for c in DotNet::all() {
+        let file = dir.join(format!("{}.exe", c.name));
+        c.compile(&common::dotnet_source("Features"), &file, true).unwrap();
+        let (_, text, _) = bgh(&["features", file.to_str().unwrap()]);
+        for (feature, methods) in [
+            ("Files and folders", &["Notes.Load", "Notes.Save", "Program.Lock"][..]),
+            ("Network", &["Program.Update", "Program.Talk"]),
+            ("Cryptography", &["Hasher.Mix", "Program.Lock"]),
+            ("Settings and registry", &["Program.Install"]),
+            ("Processes", &["Program.Update", "Program.Talk"]),
+            ("Threads", &["Program.Keys", "Program.Alone"]),
+            ("Search by pattern", &["Notes.Load"]),
+        ] {
+            let found = under(&text, feature);
+            for m in methods {
+                assert!(found.iter().any(|l| l.ends_with(&format!(" {m}"))), "{}: no {m} in {feature}\n{text}", c.name);
+            }
+        }
+        let (_, text, _) = bgh(&["behaviours", file.to_str().unwrap()]);
+        for (behaviour, methods) in [
+            ("Starts with the system", &["Program.Install"][..]),
+            ("Downloads and runs", &["Program.Update"]),
+            ("Makes code in memory", &["Program.Hidden", "Program.Room"]),
+            ("Watches the keyboard", &["Program.Keys"]),
+            ("Encrypts many files", &["Program.Lock"]),
+            ("Gives commands to somebody else", &["Program.Talk"]),
+            ("Hides its files", &["Program.Talk"]),
+        ] {
+            let found: Vec<&str> = under(&text, behaviour).into_iter().filter(|l| l.starts_with("  0x")).filter_map(|l| l.split_whitespace().nth(1)).collect();
+            assert_eq!(found, methods, "{}: {behaviour}\n{text}", c.name);
+        }
+        for trace in ["http://updates.example.com/new.exe   (Program.Update)", "control.example.net   (Program.Talk)", "port 4444   (Program.Talk)", "Global\\only-me   (Program.Alone)", "/etc/notes.conf   (Notes..ctor, Notes.Load, Notes.Save)"] {
+            assert!(text.contains(trace), "{}: no {trace} in\n{text}", c.name);
+        }
+    }
+}
+
+#[test]
+fn triggers_are_found() {
+    let dir = common::scratch("dotnet-triggers");
+    for c in DotNet::all() {
+        let (library, file) = (dir.join(format!("{}-forms.dll", c.name)), dir.join(format!("{}.exe", c.name)));
+        c.library(&common::dotnet_source("libraries/Forms"), &library).unwrap();
+        c.compile_against(&common::dotnet_source("Window"), &file, &library).unwrap();
+        let (_, text, _) = bgh(&["triggers", file.to_str().unwrap()]);
+        let lines: Vec<&str> = text.lines().collect();
+        for (id, title, method) in [
+            ("menu-MainForm.open", "File > Open... (Ctrl+O)", "Notes.MainForm.OnOpen"),
+            ("menu-MainForm.save", "File > Save (Ctrl+S)", "Notes.MainForm.OnSave"),
+            ("menu-MainForm.Exit", "File > Exit", "Notes.MainForm.InitializeComponent"),
+            ("event-MainForm.Load", "Load", "Notes.MainForm.OnLoaded"),
+            ("event-MainForm.More-more.Click", "Button \"More & more\", Click", "Notes.MainForm..ctor, calls Notes.MainForm.Read"),
+            ("event-MainForm.clock.Tick", "Timer clock, Tick", "Notes.MainForm.OnTick"),
+            ("event-MainForm.text.TextChanged", "TextBox text, TextChanged", "Notes.MainForm.OnText"),
+            ("web-post-version", "POST /version", "Notes.Program.Main, calls Notes.Program.Version"),
+            ("web-Notes.All", "GET /api/Notes", "Notes.NotesController.All"),
+            ("web-Notes.One", "GET /api/Notes/{id}", "Notes.NotesController.One"),
+        ] {
+            let at = lines.iter().position(|l| l.split_whitespace().next() == Some(id) && l.ends_with(&format!(" {title}")));
+            assert!(at.is_some_and(|i| lines[i + 1].ends_with(&format!(" in {method}"))), "{}: {id}\n{text}", c.name);
+        }
+        assert!(text.contains("window Notes.MainForm \"My notes\"") && !text.contains("Help"), "{text}");
+        // Two answers for one button.
+        let go = lines.iter().position(|l| l.contains("Button \"Go\", Click")).unwrap();
+        assert!(lines[go + 1].contains("0x") && lines[go + 2].contains("0x"), "{text}");
     }
 }
 

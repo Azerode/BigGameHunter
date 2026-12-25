@@ -84,7 +84,7 @@ impl ManagedPack for CSharpPack {
                 out.links.extend(part.links.into_iter().map(|l| Link { line: l.line + start, ..l }));
             }
         }
-        Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, calls: written.calls, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
+        Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, calls: written.calls, pieces: written.pieces, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
     }
 }
 

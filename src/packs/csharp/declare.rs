@@ -1,11 +1,11 @@
 //! Declarations: namespaces, types, and their members.
 
-use super::body::{initial, initial_text, name_variables, parameters, prepare, printer, readonly_result, Code, Writer, FAILED};
+use super::body::{initial, initial_value, Initial, name_variables, parameters, prepare, printer, readonly_result, Code, Writer, FAILED};
 use super::hidden::{is_gone, is_made, used_by};
 use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
 use super::record::{is_record, Head};
-use super::print::{character, declared_operator, float, quoted, Printer};
+use super::print::{character, declared_operator, float, quoted, Made, Printer};
 use crate::decompile::{guarded, Called, Summary};
 use crate::dotnet::attributes::{Attribute, Value};
 use crate::dotnet::signature::Type;
@@ -42,6 +42,8 @@ mod flag {
 pub struct Written {
     pub summaries: Vec<Summary>,
     pub calls: Vec<Called>,
+    /// Address of each method that is written inside another, and of that one.
+    pub pieces: BTreeMap<u64, u64>,
 }
 
 pub struct Declarer<'a> {
@@ -376,6 +378,10 @@ impl<'a> Declarer<'a> {
         }
         self.keep_used(&codes);
         codes.retain(|m, _| !self.absorbed.contains(m));
+        for (m, c) in &codes {
+            let home = a.address(*m).unwrap_or(c.addr);
+            self.out.pieces.extend(c.absorbed.iter().filter(|p| self.absorbed.contains(p)).filter_map(|p| a.address(*p)).map(|p| (p, home)));
+        }
         codes
     }
 
@@ -386,6 +392,9 @@ impl<'a> Declarer<'a> {
         let mut done: BTreeSet<usize> = head.hidden.clone();
         done.iter().filter_map(|m| codes.remove(m)).for_each(|c| self.sum_up(&c));
         let first = if only.is_none() { self.initials(index, &mut codes) } else { HashMap::new() };
+        for i in first.values() {
+            self.calls(a.address(i.method).unwrap_or(0), &i.calls);
+        }
         // The first line already says what this constructor does.
         done.extend(head.made_by);
         head.made_by.and_then(|m| codes.remove(&m)).iter().for_each(|c| self.sum_up(c));
@@ -424,6 +433,12 @@ impl<'a> Declarer<'a> {
                 self.place([Some(m)], out, |d, out| d.method(m, codes.remove(&m), out));
             } else if let Some(c) = codes.remove(&m) {
                 self.sum_up(&c);
+                // Its lines are those of the values that it gives.
+                let given: BTreeSet<u64> = first.values().filter(|i| i.method == m).flat_map(|i| i.places.iter().copied()).collect();
+                let lines: Vec<usize> = out.links.iter().filter(|l| l.addresses.iter().any(|a| given.contains(a))).map(|l| l.line).collect();
+                if let (Some(start), Some(end), Some(at)) = (lines.iter().min(), lines.iter().max(), a.address(m)) {
+                    out.methods.push((at, start - 1, end + 1 - start));
+                }
             }
         }
         for n in &t.nested {
@@ -455,11 +470,11 @@ impl<'a> Declarer<'a> {
 
     /// Values that every constructor gives to fields before anything else. They
     /// are written with the fields.
-    fn initials(&self, index: usize, codes: &mut HashMap<usize, Code>) -> HashMap<usize, String> {
+    fn initials(&self, index: usize, codes: &mut HashMap<usize, Code>) -> HashMap<usize, Initial> {
         let a = self.a;
         let t = &a.types[index];
         let mut out = HashMap::new();
-        let text = |code: &Code, e: &Expr| initial_text(a, self.names, code, e);
+        let text = |code: &Code, e: &Expr| initial_value(a, self.names, code, e);
         let own = |f: usize| t.fields.contains(&f);
         // Static fields.
         let start = t.methods.clone().find(|m| a.methods[*m].name == ".cctor");
@@ -489,13 +504,13 @@ impl<'a> Declarer<'a> {
         let mut count = 0;
         for i in 0..shortest {
             let (f, e) = &lists[0][i];
-            let shown = text(&codes[&starting[0]], e);
-            let same = lists.iter().zip(&starting).all(|(l, m)| l[i].0 == *f && text(&codes[m], &l[i].1) == shown);
+            let first = text(&codes[&starting[0]], e);
+            let same = lists.iter().zip(&starting).all(|(l, m)| l[i].0 == *f && text(&codes[m], &l[i].1).text == first.text);
             if !same || last.is_some_and(|l| l >= *f) {
                 break;
             }
             last = Some(*f);
-            out.insert(*f, shown);
+            out.insert(*f, first);
             count += 1;
         }
         for m in starting {
@@ -504,7 +519,7 @@ impl<'a> Declarer<'a> {
         out
     }
 
-    fn fields(&self, index: usize, first: &HashMap<usize, String>, out: &mut Lines) {
+    fn fields(&self, index: usize, first: &HashMap<usize, Initial>, out: &mut Lines) {
         let a = self.a;
         let t = &a.types[index];
         let events: HashSet<&str> = t.events.iter().map(|e| e.name.as_str()).collect();
@@ -529,7 +544,7 @@ impl<'a> Declarer<'a> {
             if p.is_unsafe.get() {
                 words.push_str("unsafe ");
             }
-            let mut value = first.get(&f).cloned();
+            let mut value = first.get(&f).map(|i| i.text.clone());
             if field.flags & flag::LITERAL != 0 {
                 words.push_str("const ");
                 value = a.constant_value(tables::FIELD, f as u32 + 1).map(|v| match v {
@@ -548,7 +563,8 @@ impl<'a> Declarer<'a> {
                 }
             }
             let value = value.map(|v| format!(" = {v}")).unwrap_or_default();
-            out.line(&format!("{words}{ty} {}{value};", self.names.fields[f]));
+            let places = first.get(&f).map(|i| i.places.clone()).unwrap_or_default();
+            out.push(&format!("{words}{ty} {}{value};", self.names.fields[f]), places);
         }
     }
 
@@ -699,16 +715,21 @@ impl<'a> Declarer<'a> {
         out.append(inside);
         out.close("");
         let from = self.a.address(code.method).unwrap_or(code.addr);
-        for (at, m, arguments) in p.calls.take() {
+        self.calls(from, &p.calls.take());
+        p.is_unsafe.get()
+    }
+
+    /// Keeps the calls that a method makes.
+    fn calls(&mut self, from: u64, all: &[Made]) {
+        for (at, m, arguments) in all {
             let to = m.own.and_then(|i| self.a.address(i));
             let name = match (m.own, &m.owner) {
                 (Some(i), _) => self.a.title(i),
                 (None, Type::Unknown) => m.name.clone(),
                 (None, t) => format!("{}.{}", self.a.show_type(t), m.name),
             };
-            self.out.calls.push(Called { from, site: at, name, to, arguments, takes: self.a.show_params(&m.signature) });
+            self.out.calls.push(Called { from, site: *at, name, to, arguments: arguments.clone(), takes: self.a.show_params(&m.signature) });
         }
-        p.is_unsafe.get()
     }
 
     /// Keeps the place of what is written about some methods.
@@ -814,7 +835,7 @@ impl<'a> Declarer<'a> {
         out.line(&format!("[DllImport({text})]"));
     }
 
-    fn property(&mut self, index: usize, n: usize, first: &HashMap<usize, String>, codes: &mut HashMap<usize, Code>, out: &mut Lines) {
+    fn property(&mut self, index: usize, n: usize, first: &HashMap<usize, Initial>, codes: &mut HashMap<usize, Code>, out: &mut Lines) {
         let a = self.a;
         let property = &a.types[index].properties[n];
         let Some(main) = [property.getter, property.setter].into_iter().flatten().max_by_key(|m| rank(a.methods[*m].flags)) else { return };
@@ -856,8 +877,9 @@ impl<'a> Declarer<'a> {
         let empty = shown.iter().all(|(m, _)| !codes.contains_key(m));
         if field.is_some() || empty {
             let accessors: Vec<String> = shown.iter().map(|(_, w)| format!("{w};")).collect();
-            let value = field.and_then(|f| first.get(&f)).map(|v| format!(" = {v};")).unwrap_or_default();
-            let places = shown.iter().filter_map(|(m, _)| codes.get(m)).map(|c| c.addr).collect();
+            let value = field.and_then(|f| first.get(&f));
+            let places = shown.iter().filter_map(|(m, _)| codes.get(m)).map(|c| c.addr).chain(value.into_iter().flat_map(|v| v.places.clone())).collect();
+            let value = value.map(|v| format!(" = {};", v.text)).unwrap_or_default();
             out.push(&format!("{} {{ {} }}{value}", head(p.is_unsafe.get()), accessors.join(" ")), places);
             for (m, _) in &shown {
                 if let Some(c) = codes.remove(m) {

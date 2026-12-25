@@ -7,7 +7,7 @@ use super::machine::Form;
 use super::sugar::Sugar;
 use super::locals::{declare_inside, mentioned, mentioned_in, natural, unique, Places};
 use super::names::{valid, Names, Scope};
-use super::print::{mark_given, Printer};
+use super::print::{mark_given, Made, Printer};
 use crate::decompile::guarded;
 use crate::dotnet::flow::structure;
 use crate::dotnet::lift::AGAIN;
@@ -584,12 +584,26 @@ fn is_alone(l: &Lambda, around: &BTreeSet<VarId>) -> bool {
     used.is_subset(&known)
 }
 
-/// The text of a value that a field receives, from the code that gives it.
-pub fn initial_text<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &Code, value: &Expr) -> String {
+/// A value that a field receives as soon as it exists.
+pub struct Initial {
+    pub text: String,
+    /// The constructor that gives it, and its instructions.
+    pub method: usize,
+    pub places: Vec<u64>,
+    pub calls: Vec<Made>,
+}
+
+/// Reads the value that a field receives from the code that gives it.
+pub fn initial_value<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &Code, value: &Expr) -> Initial {
     let mut only = Code { method: code.method, addr: code.addr, vars: code.vars.clone(), stmts: vec![Stmt::Do(value.clone())], ..Code::default() };
     let shown = name_variables(a, names, &mut only);
-    let [Stmt::Do(value)] = &only.stmts[..] else { return String::new() };
-    printer(a, names, &only, shown).text(value)
+    let p = printer(a, names, &only, shown);
+    let (mut text, mut places) = (String::new(), Vec::new());
+    if let [Stmt::Do(value)] = &only.stmts[..] {
+        text = p.text(value);
+        places = Writer::new(&p, code.addr).places([value]);
+    }
+    Initial { text, method: code.method, places, calls: p.calls.take() }
 }
 
 /// The value that a field receives before the constructor of the base class.
@@ -722,6 +736,22 @@ pub fn name_variables(a: &Assembly, names: &Names, code: &mut Code) -> (Vec<Stri
     (out, params.into_iter().collect())
 }
 
+/// The instructions of the methods inside an expression that are written on the
+/// same line.
+fn inside(e: &Expr, out: &mut Vec<u64>) {
+    e.walk(&mut |e| {
+        let Kind::Lambda(l) = &e.kind else { return };
+        match &l.body[..] {
+            [] => out.push(l.addr),
+            [Stmt::Return(Some(e), _) | Stmt::Do(e)] => {
+                e.walk(&mut |e| out.push(l.addr + u64::from(e.at)));
+                inside(e, out);
+            }
+            _ => {}
+        }
+    });
+}
+
 impl<'p, 'a> Writer<'p, 'a> {
     pub fn new(p: &'p Printer<'a>, addr: u64) -> Writer<'p, 'a> {
         Writer { p, addr }
@@ -759,6 +789,7 @@ impl<'p, 'a> Writer<'p, 'a> {
                     _ => {}
                 }
             });
+            inside(e, &mut out);
         }
         out
     }

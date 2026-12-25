@@ -163,6 +163,20 @@ impl DotNet {
     /// `symbols` is `none`, or what the .NET kit calls `portable` (a file next
     /// to the program) and `embedded`.
     pub fn compile_with(&self, source: &Path, out: &Path, release: bool, symbols: &str) -> Result<(), String> {
+        self.build(source, out, &[if release { "-optimize+" } else { "-optimize-" }.into()], symbols)
+    }
+
+    /// Compiles a library.
+    pub fn library(&self, source: &Path, out: &Path) -> Result<(), String> {
+        self.build(source, out, &["-target:library".into()], "none")
+    }
+
+    /// Compiles a program that uses a library of the tests.
+    pub fn compile_against(&self, source: &Path, out: &Path, library: &Path) -> Result<(), String> {
+        self.build(source, out, &["-optimize+".into(), format!("-r:{}", library.display())], "none")
+    }
+
+    fn build(&self, source: &Path, out: &Path, options: &[String], symbols: &str) -> Result<(), String> {
         let mut command = match &self.modern {
             None => Command::new("mcs"),
             Some((compiler, libraries)) => {
@@ -173,8 +187,7 @@ impl DotNet {
                 command
             }
         };
-        command.args(["-unsafe", if release { "-optimize+" } else { "-optimize-" }]);
-        let done = command.arg(format!("-out:{}", out.display())).arg(source).output().map_err(|e| e.to_string())?;
+        let done = command.arg("-unsafe").args(options).arg(format!("-out:{}", out.display())).arg(source).output().map_err(|e| e.to_string())?;
         if !done.status.success() {
             return Err(String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned());
         }
