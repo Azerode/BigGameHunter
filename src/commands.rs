@@ -2,7 +2,8 @@
 
 use crate::json::Json;
 use crate::sandbox;
-use bgh::decompile::decompile;
+use bgh::decompile::{decompile, Alone, Decompiler, Output};
+use bgh::features::{features, triggers::triggers, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
 use bgh::packs;
@@ -17,7 +18,7 @@ use std::process::ExitCode;
 pub const REPORT: &str = "report.json";
 
 /// Every file `decompile` can write.
-pub const FILES: &[&str] = &["program.h", "program.c", REPORT];
+pub const FILES: &[&str] = &["program.h", "program.c", "feature.c", "needed.c", REPORT];
 
 /// Announce the length of another file that follows the program in the input.
 /// These two are symbols, which the user chose or not.
@@ -120,6 +121,10 @@ pub struct Request<'a> {
     /// Machine code under each line of C.
     asm: bool,
     function: Option<&'a str>,
+    /// What to export.
+    feature: Option<&'a str>,
+    trigger: Option<&'a str>,
+    depth: Option<&'a str>,
     pub text: &'a str,
 }
 
@@ -127,7 +132,7 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     let has = |flag: &str| request.iter().any(|a| a == flag);
     let value = |flag: &str| request.iter().position(|a| a == flag).and_then(|i| request.get(i + 1)).map(String::as_str);
     let options =
-        Request { json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), text: value(TEXT).unwrap_or_default() };
+        Request { json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), feature: value("--feature"), trigger: value("--trigger"), depth: value("--depth"), text: value(TEXT).unwrap_or_default() };
     let command = request.first().map_or("", String::as_str);
     if command == "packs" {
         return Ok(list_packs(&options));
@@ -207,7 +212,12 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
     let answer = match command {
         "functions" => functions(&program, chosen, options),
         "disasm" => disassemble(&program, chosen, options),
-        "decompile" => source(&program, chosen, options),
+        "decompile" => {
+            let only = chosen.map(|f| BTreeSet::from([f.addr]));
+            source(&program, decompile(&program, only.as_ref()), options)
+        }
+        "export" => export(&program, chosen, options)?,
+        "triggers" => crate::links::triggers(&program, options),
         "view" => {
             let (view, refused) = crate::links::view(&program, summary);
             Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
@@ -443,9 +453,40 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
     text(out)
 }
 
-fn source(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
-    let only = chosen.map(|f| BTreeSet::from([f.addr]));
-    let output = decompile(program, only.as_ref());
+/// `bgh export`: a feature, a trigger or a function, with all that it needs.
+fn export(program: &Program, chosen: Option<&Function>, options: &Request) -> Result<Answer, String> {
+    let decompiler = Decompiler::new(program, None);
+    let own = |f: &Function| program.own_functions().any(|o| o.addr == f.addr);
+    let mut alone = match (chosen, options.feature, options.trigger) {
+        (Some(f), None, None) if own(f) => Alone { functions: BTreeSet::from([f.addr]), ..Alone::default() },
+        (Some(f), None, None) => return Err(format!("{} belongs to a library or to the compiler", f.name)),
+        (None, Some(name), None) => {
+            let same = |g: &&Feature| g.id.eq_ignore_ascii_case(name) || g.title.to_lowercase() == name.to_lowercase();
+            let all = features(program, &decompiler.write());
+            let found = all.iter().find(same).ok_or(format!("no feature `{name}`. `bgh features` lists them"))?;
+            Alone { functions: found.members.iter().map(|m| m.addr).collect(), ..Alone::default() }
+        }
+        (None, None, Some(id)) => {
+            let all = triggers(program, &decompiler, &decompiler.write());
+            let found = all.iter().find(|t| t.id == id).ok_or(format!("no trigger `{id}`. `bgh triggers` lists them"))?;
+            if found.answers.is_empty() {
+                return Err(format!("the code that `{id}` runs was not found"));
+            }
+            found.alone()
+        }
+        _ => return Err("`export` needs one of --feature, --trigger and --function".into()),
+    };
+    alone.depth = options.depth.map(|d| d.parse().map_err(|_| format!("`{d}` is not a valid number"))).transpose()?;
+    let output = decompiler.write_alone(&alone);
+    let needed = output.functions.iter().filter(|f| !alone.functions.contains(&f.addr)).count();
+    let mut answer = source(program, output, options);
+    if !options.json {
+        answer.text = format!("{}{needed} of them are there because the others need them.\n", answer.text);
+    }
+    Ok(answer)
+}
+
+fn source(program: &Program, output: Output, options: &Request) -> Answer {
     let warning = unusable(&output.refused);
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();

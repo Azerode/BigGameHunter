@@ -3,8 +3,8 @@
 
 use crate::commands::{json, text, Answer, Request};
 use crate::json::Json;
-use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, View};
-use bgh::decompile::{decompile, Called, Link, Output, SourceFile, Summary};
+use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, ShownTrigger, View};
+use bgh::decompile::{decompile, Called, Decompiler, Link, Output, SourceFile, Summary};
 use bgh::features::{texts, users};
 use bgh::model::{Function, Program};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,8 +13,16 @@ use std::fmt::Write as _;
 /// Everything the window shows.
 /// With it, what the project says and nothing can use.
 pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
-    let mut output = decompile(program, None);
+    let decompiler = Decompiler::new(program, None);
+    let mut output = decompiler.write();
     let features = bgh::features::features(program, &output);
+    let triggers = bgh::features::triggers::triggers(program, &decompiler, &output).into_iter().map(|t| ShownTrigger {
+        id: t.id,
+        group: t.group,
+        title: t.title,
+        places: t.answers.iter().map(|a| (a.function, a.at)).collect(),
+    });
+    let triggers = triggers.collect();
     let mut found = Vec::new();
     strings(program, &output, "", &mut found);
     let shown = |found: Vec<Found>| found.into_iter().map(|f| ShownData { addr: f.address.unwrap_or(0), text: f.text, users: f.users }).collect();
@@ -47,6 +55,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         variables,
         calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
         features,
+        triggers,
     };
     (view, output.refused)
 }
@@ -284,6 +293,43 @@ pub fn features(program: &Program, chosen: Option<&Function>, options: &Request)
     }
     if groups.is_empty() {
         out.push_str("no known feature was found\n");
+    }
+    text(out)
+}
+
+/// `bgh triggers`: menus, buttons and others, and the code that they run.
+pub fn triggers(program: &Program, options: &Request) -> Answer {
+    let decompiler = Decompiler::new(program, None);
+    let found = bgh::features::triggers::triggers(program, &decompiler, &decompiler.write());
+    let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+    if options.json {
+        return json(Json::list(&found, |t| {
+            let answers = Json::list(&t.answers, |a| {
+                let calls = Json::list(&a.calls, |c| Json::Object(vec![("name", Json::text(name(*c))), ("address", Json::address(*c))]));
+                Json::Object(vec![("function", Json::text(name(a.function))), ("address", Json::address(a.at)), ("calls", calls)])
+            });
+            Json::Object(vec![("id", Json::text(&t.id)), ("group", Json::text(&t.group)), ("title", Json::text(&t.title)), ("answers", answers)])
+        }));
+    }
+    let mut out = String::new();
+    let mut group = "";
+    for t in &found {
+        if t.group != group {
+            let _ = writeln!(out, "{}{}", if out.is_empty() { "" } else { "\n" }, t.group);
+            group = &t.group;
+        }
+        let _ = writeln!(out, "  {:24} {}", t.id, t.title);
+        for a in &t.answers {
+            let calls: Vec<&str> = a.calls.iter().filter(|c| **c != a.function).map(|c| name(*c)).collect();
+            let calls = if calls.is_empty() { String::new() } else { format!(", calls {}", calls.join(", ")) };
+            let _ = writeln!(out, "  {:24}   0x{:x} in {}{calls}", "", a.at, name(a.function));
+        }
+        if t.answers.is_empty() {
+            let _ = writeln!(out, "  {:24}   no code was found for it", "");
+        }
+    }
+    if found.is_empty() {
+        out.push_str("no menu, button or exported function was found\n");
     }
     text(out)
 }

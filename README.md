@@ -20,7 +20,7 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, has started: functions are grouped by what they do. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, has started: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
@@ -54,6 +54,9 @@ bgh packs list                           supported languages
 bgh signatures lua.lib --out lua.sig     learn to recognise a static library
 bgh calls app.exe                        who calls what
 bgh features app.exe                     group functions by what they do
+bgh triggers app.exe                     menus, buttons and exported functions, and their code
+bgh export app.exe --trigger menu-101-40002 --out ./save
+                                         write what one menu runs, with all that it needs
 bgh search app.exe password              look in names, strings and C
 bgh project new app.exe --out app.bgh    keep names, types and comments in a file
 ```
@@ -82,6 +85,8 @@ bgh decompile app.exe --project app.bgh --out ./app-src
 ```
 
 Declarations are written in C, and the whole program follows them. A comment can have the address of any instruction, and appears above its line. The file can also be changed with any editor, and works the same on Windows and Linux.
+
+`export` also takes `--feature network`, from the list of `bgh features`, or `--function NAME`. It writes `feature.c`, what was asked for, and `needed.c`, what that needs. `--depth 2` stops after two calls. In the window, a right click on a menu item, a feature or a function does the same.
 
 `decompile` writes `program.c`, `program.h` and `report.json`, which says what could not be recovered in each function and how many `goto` it has. Every command accepts `--json`. `bgh --help` lists all options.
 

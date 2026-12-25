@@ -189,22 +189,30 @@ fn constant(e: &Expr) -> Option<u64> {
 }
 
 /// Splits `table + index * scale`, whatever the order of the terms.
-fn scaled(e: &Expr, scale: u64) -> Option<(u64, &Expr)> {
+fn scaled(e: &Expr, scale: u64) -> Option<(u64, Expr)> {
+    // (table + index * scale) - n * scale
+    if let Expr::Bin(op @ (Bin::Add | Bin::Sub), size, inside, c) = e {
+        if let Some(n) = c.as_const().filter(|c| c % scale == 0) {
+            if let Some((table, index)) = scaled(inside, scale) {
+                return Some((table, Expr::bin(*op, *size, index, Expr::int(n / scale, *size))));
+            }
+        }
+    }
     let Expr::Bin(Bin::Add, _, a, b) = e else { return None };
     if scale == 1 {
-        return constant(a).map(|t| (t, &**b)).or_else(|| Some((constant(b)?, &**a)));
+        return constant(a).map(|t| (t, (**b).clone())).or_else(|| Some((constant(b)?, (**a).clone())));
     }
     for (t, i) in [(a, b), (b, a)] {
         if let (Some(table), Expr::Bin(Bin::Mul, _, index, s)) = (constant(t), &**i) {
             if s.is_const(scale) {
-                return Some((table, index));
+                return Some((table, (**index).clone()));
             }
         }
         // (index*4 + rva) + image base
         if let (Some(base), Expr::Bin(Bin::Add, _, x, y)) = (constant(t), &**i) {
             if let (Expr::Bin(Bin::Mul, _, index, s), Some(rva)) = (&**x, constant(y)) {
                 if s.is_const(scale) {
-                    return Some((base.wrapping_add(rva), index));
+                    return Some((base.wrapping_add(rva), (**index).clone()));
                 }
             }
         }
@@ -217,7 +225,7 @@ fn near(base: u64) -> Entry {
     Entry::Offset { base, size: 4, signed: true, scale: 1 }
 }
 
-fn parts(target: &Expr) -> Option<(u64, Entry, &Expr)> {
+fn parts(target: &Expr) -> Option<(u64, Entry, Expr)> {
     match target {
         Expr::Load { addr, size: size @ (4 | 8), .. } => {
             let (table, index) = scaled(addr, u64::from(*size))?;
@@ -264,5 +272,5 @@ fn table_address(target: &Expr) -> Option<(u64, Entry)> {
 
 /// The index expression inside a computed jump target.
 pub fn index(target: &Expr) -> Option<Expr> {
-    parts(target).map(|(_, _, index)| index.clone())
+    parts(target).map(|(_, _, index)| index)
 }

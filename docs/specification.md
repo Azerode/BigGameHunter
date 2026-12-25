@@ -212,6 +212,8 @@ These two packs are the proof that the design is extensible, because both differ
 bgh identify app.exe
 bgh decompile app.exe --out ./app-src
 bgh features app.exe
+bgh triggers app.exe
+bgh export app.exe --feature network --out ./network
 bgh export app.exe --for-ai --feature network
 bgh packs list
 ```

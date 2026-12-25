@@ -18,6 +18,7 @@ mod lift;
 mod links;
 mod optimize;
 mod pairs;
+mod reactions;
 mod records;
 mod signature;
 mod simplify;
@@ -31,7 +32,8 @@ mod vector;
 mod x87;
 
 pub use emit::{Output, SourceFile, Summary};
-pub use links::{Called, Link};
+pub use links::{Called, Callback, Link};
+pub use reactions::Reaction;
 
 use crate::arm64::{Op, LAST};
 use crate::ctype::{CType, Prototype};
@@ -153,8 +155,11 @@ impl Context<'_> {
 }
 
 /// A function ready to be structured and printed.
+#[derive(Clone)]
 pub struct Body {
     pub addr: u64,
+    /// Why only a part of the function is here.
+    part: Option<String>,
     func: Func,
     params: Vec<Param>,
     /// Accepts more arguments than `params`.
@@ -202,86 +207,156 @@ struct Leaves {
 }
 
 pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
-    let order = callees_first(program, only);
-    let changes = build::changed_registers(program, &order);
-    let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), imports: BTreeMap::new() };
-    cx.imports = order.iter().flat_map(|a| imports::through_pointers(&cx, &program.functions[a])).collect();
-    if program.image.abi == Abi::X86 {
-        for addr in &order {
-            let returns = x87::depths(&program.functions[addr], &cx).returns;
-            cx.x87_results.insert(*addr, returns);
-        }
-    }
-    let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
-    let mut failed: BTreeSet<u64> = BTreeSet::new();
-    for &addr in &order {
-        let Some((_, f)) = guarded(|| analyse(&program.functions[&addr], &cx, None, None)) else {
-            failed.insert(addr);
-            continue;
-        };
-        let signature = cx.described(addr, &f).unwrap_or_else(|| {
-            Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None }
-        });
-        cx.signatures.insert(addr, signature);
-        facts.insert(addr, f);
-    }
-    for round in 0..2 {
-        let mut returns = decide_returns(program, &facts);
-        for (addr, s) in cx.signatures.iter().filter(|s| s.1.prototype.is_some()) {
-            returns.insert(*addr, s.returns.unwrap_or(Returns::Nothing));
-        }
-        for (addr, r) in &returns {
-            if let Some(s) = cx.signatures.get_mut(addr) {
-                s.returns = Some(*r);
-            }
-        }
-        if round == 0 {
-            let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied()).1);
-            for (addr, f) in order.iter().zip(again) {
-                let Some(f) = f else {
-                    failed.insert(*addr);
-                    continue;
-                };
-                if let Some(s) = cx.signatures.get_mut(addr).filter(|s| s.prototype.is_none()) {
-                    s.params = f.params.clone();
-                }
-                facts.insert(*addr, f);
-            }
-        }
-    }
-    let bodies = in_parallel(&order, |addr| {
-        let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
-        let (mut body, _) = analyse(&program.functions[&addr], &cx, Some(&signature), signature.returns);
-        ssa::split_critical_edges(&mut body.func);
+    Decompiler::new(program, only).write()
+}
+
+/// Everything known about the functions of a program, ready to be written.
+pub struct Decompiler<'a> {
+    cx: Context<'a>,
+    facts: BTreeMap<u64, Facts>,
+    failed: BTreeSet<u64>,
+    bodies: Vec<Body>,
+}
+
+impl<'a> Decompiler<'a> {
+    pub fn new(program: &'a Program, only: Option<&BTreeSet<u64>>) -> Decompiler<'a> {
+        let order = callees_first(program, only);
+        let changes = build::changed_registers(program, &order);
+        let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), imports: BTreeMap::new() };
+        cx.imports = order.iter().flat_map(|a| imports::through_pointers(&cx, &program.functions[a])).collect();
         if program.image.abi == Abi::X86 {
-            optimize::restore_table_starts(&mut body.func, &|from, to| {
-                let section = |a| program.image.section_at(a).map(|s| s.addr);
-                section(from) != section(to) || !program.objects.contains_key(&from)
-            });
+            for addr in &order {
+                let returns = x87::depths(&program.functions[addr], &cx).returns;
+                cx.x87_results.insert(*addr, returns);
+            }
         }
-        optimize::sink_updates(&mut body.func);
-        ssa::destruct(&mut body.func);
-        optimize::merge_blocks(&mut body.func);
-        optimize::thread_conditions(&mut body.func);
-        optimize::merge_blocks(&mut body.func);
-        optimize::advance_before_test(&mut body.func);
-        optimize::merge_blocks(&mut body.func);
-        optimize::duplicate_returns(&mut body.func);
-        optimize::merge_blocks(&mut body.func);
-        split::avoid_gotos(&mut body.func);
-        name_ends(&mut body);
-        name_global_ends(&mut body.func, program);
-        count_from_starts(&mut body.func, program);
-        body
-    });
-    for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
-        failed.insert(*addr);
+        let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
+        let mut failed: BTreeSet<u64> = BTreeSet::new();
+        for &addr in &order {
+            let Some((_, f)) = guarded(|| analyse(&program.functions[&addr], &cx, None, None, &[])) else {
+                failed.insert(addr);
+                continue;
+            };
+            let signature = cx.described(addr, &f).unwrap_or_else(|| {
+                Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None }
+            });
+            cx.signatures.insert(addr, signature);
+            facts.insert(addr, f);
+        }
+        for round in 0..2 {
+            let mut returns = decide_returns(program, &facts);
+            for (addr, s) in cx.signatures.iter().filter(|s| s.1.prototype.is_some()) {
+                returns.insert(*addr, s.returns.unwrap_or(Returns::Nothing));
+            }
+            for (addr, r) in &returns {
+                if let Some(s) = cx.signatures.get_mut(addr) {
+                    s.returns = Some(*r);
+                }
+            }
+            if round == 0 {
+                let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied(), &[]).1);
+                for (addr, f) in order.iter().zip(again) {
+                    let Some(f) = f else {
+                        failed.insert(*addr);
+                        continue;
+                    };
+                    if let Some(s) = cx.signatures.get_mut(addr).filter(|s| s.prototype.is_none()) {
+                        s.params = f.params.clone();
+                    }
+                    facts.insert(*addr, f);
+                }
+            }
+        }
+        let bodies = in_parallel(&order, |addr| body(&cx, addr, &[]));
+        for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
+            failed.insert(*addr);
+        }
+        cx.signatures.retain(|addr, _| !failed.contains(addr));
+        let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
+        Decompiler { cx, facts, failed, bodies }
     }
-    cx.signatures.retain(|addr, _| !failed.contains(addr));
-    let bodies = bodies.into_iter().flatten().filter(|b| !failed.contains(&b.addr)).collect();
-    let mut output = emit::write(&cx, bodies, failed);
-    output.refused.extend(facts.iter().filter_map(|(addr, f)| cx.disagreement(*addr, f)));
-    output
+
+    /// Writes all the functions.
+    pub fn write(&self) -> Output {
+        let mut output = emit::write(&self.cx, &self.bodies, &self.failed, None);
+        output.refused.extend(self.facts.iter().filter_map(|(addr, f)| self.cx.disagreement(*addr, f)));
+        output
+    }
+
+    /// Writes some functions with all that they need, and nothing else.
+    pub fn write_alone(&self, wanted: &Alone) -> Output {
+        let mut partial = wanted.partial.clone();
+        loop {
+            let addresses: Vec<u64> = partial.iter().map(|p| p.function).collect();
+            let cut = in_parallel(&addresses, |addr| {
+                let known = partial.iter().find(|p| p.function == addr)?;
+                let mut b = body(&self.cx, addr, &known.values);
+                b.part = Some(known.reason.clone());
+                Some(b)
+            });
+            let cut: BTreeMap<u64, Body> = addresses.iter().copied().zip(cut).filter_map(|(a, b)| Some((a, b??))).collect();
+            let bodies: Vec<Body> = self.bodies.iter().map(|b| cut.get(&b.addr).unwrap_or(b).clone()).collect();
+            let output = emit::write(&self.cx, &bodies, &self.failed, Some(wanted));
+            // What a function does for one command is not enough when others
+            // call it for something else.
+            let used = |f: u64| output.calls.iter().any(|c| c.to == Some(f) && !cut.contains_key(&c.from));
+            let before = partial.len();
+            partial.retain(|p| !used(p.function));
+            if partial.len() == before {
+                return output;
+            }
+        }
+    }
+}
+
+/// What to write alone.
+#[derive(Debug, Clone, Default)]
+pub struct Alone {
+    /// The functions of interest. Those that they need come with them.
+    pub functions: BTreeSet<u64>,
+    /// Functions of which only a part matters.
+    pub partial: Vec<Partial>,
+    /// Calls to follow at most. What is further away is only declared.
+    pub depth: Option<usize>,
+}
+
+/// What a function does when some of its parameters have a known value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Partial {
+    pub function: u64,
+    /// Positions of parameters, from 0, and their values.
+    pub values: Vec<(usize, u64)>,
+    /// Told to the reader.
+    pub reason: String,
+}
+
+/// The final form of a function. `values` are those that some of its
+/// parameters are known to have.
+fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
+    let program = cx.program;
+    let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
+    let (mut body, _) = analyse(&program.functions[&addr], cx, Some(&signature), signature.returns, values);
+    ssa::split_critical_edges(&mut body.func);
+    if program.image.abi == Abi::X86 {
+        optimize::restore_table_starts(&mut body.func, &|from, to| {
+            let section = |a| program.image.section_at(a).map(|s| s.addr);
+            section(from) != section(to) || !program.objects.contains_key(&from)
+        });
+    }
+    optimize::sink_updates(&mut body.func);
+    ssa::destruct(&mut body.func);
+    optimize::merge_blocks(&mut body.func);
+    optimize::thread_conditions(&mut body.func);
+    optimize::merge_blocks(&mut body.func);
+    optimize::advance_before_test(&mut body.func);
+    optimize::merge_blocks(&mut body.func);
+    optimize::duplicate_returns(&mut body.func);
+    optimize::merge_blocks(&mut body.func);
+    split::avoid_gotos(&mut body.func);
+    name_ends(&mut body);
+    name_global_ends(&mut body.func, program);
+    count_from_starts(&mut body.func, program);
+    body
 }
 
 /// A loop stops at the end of the array it started in, even when another object
@@ -454,7 +529,8 @@ fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
 }
 
 /// Runs the analysis. With a signature, the result is the final body.
-fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: Option<Returns>) -> (Body, Facts) {
+/// `values` are those that some parameters of a known signature have.
+fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: Option<Returns>, values: &[(usize, u64)]) -> (Body, Facts) {
     let abi = cx.program.image.abi;
     let built = build::build(source, cx);
     let mut func = built.func;
@@ -523,6 +599,23 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         });
         func.vars[v].float = true;
     }
+    if !values.is_empty() {
+        // Copies of the parameters become the parameters themselves.
+        optimize::optimize(&mut func, &cx.program.image);
+    }
+    for (i, value) in values {
+        let v = match known.and_then(|s| s.params.get(*i)).map(|p| p.place) {
+            Some(Place::Register(r)) => received.get(&r),
+            Some(Place::Stack(n)) => on_stack.get(&n),
+            None => None,
+        };
+        if let Some(&v) = v {
+            if *value == reactions::COMMAND {
+                reactions::ignore_registered(&mut func, v);
+            }
+            func.set(v, *value);
+        }
+    }
     optimize::optimize(&mut func, &cx.program.image);
     let passed_on: Vec<Option<VarId>> = int_registers(abi).iter().map(|r| received.get(r).copied()).collect();
     drop_guessed_arguments(&mut func, &passed_on);
@@ -588,6 +681,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     };
     let body = Body {
         addr: source.addr,
+        part: None,
         func,
         variadic: known.filter(|s| s.prototype.is_some()).map_or(named.is_some() && !params.is_empty(), |s| s.variadic),
         params,

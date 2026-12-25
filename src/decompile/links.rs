@@ -6,7 +6,7 @@
 
 use super::ir::*;
 use crate::model::Program;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const START: char = '\u{1}';
 const END: char = '\u{2}';
@@ -27,6 +27,15 @@ pub struct Called {
     pub name: String,
     /// Address of a function of the program.
     pub to: Option<u64>,
+}
+
+/// A function of the program given to a function of a library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Callback {
+    pub library: String,
+    pub function: u64,
+    /// Numbers and addresses given in the same call, `None` when unknown.
+    pub arguments: Vec<Option<u64>>,
 }
 
 /// The mark of a line, empty when nothing is known.
@@ -108,6 +117,72 @@ pub fn references(program: &Program, func: &Func, calls: &mut BTreeSet<Called>, 
             _ => {}
         })
     });
+}
+
+/// Numbers and addresses given to a function.
+pub fn arguments(call: &Call) -> Vec<Option<u64>> {
+    call.args.iter().map(known).collect()
+}
+
+fn known(e: &Expr) -> Option<u64> {
+    match e {
+        Expr::Const(v, _) | Expr::Addr(v) => Some(*v),
+        _ => None,
+    }
+}
+
+/// The same for calls that several paths share, each with its own values: one
+/// list for each block that sets some of the arguments.
+fn variants(func: &Func, call: &Call) -> Vec<Vec<Option<u64>>> {
+    let vars: BTreeSet<VarId> = call.args.iter().filter_map(|a| if let Expr::Var(v) = a { Some(*v) } else { None }).collect();
+    let mut out = vec![arguments(call)];
+    if vars.is_empty() {
+        return out;
+    }
+    for b in &func.blocks {
+        let mut set: BTreeMap<VarId, Option<u64>> = BTreeMap::new();
+        for s in &b.stmts {
+            if let Stmt::Assign(v, e, _) = s {
+                if vars.contains(v) {
+                    set.insert(*v, known(e));
+                }
+            }
+        }
+        if set.values().any(Option::is_some) {
+            let value = |a: &Expr| if let Expr::Var(v) = a { set.get(v).copied().flatten() } else { known(a) };
+            out.push(call.args.iter().map(value).collect());
+        }
+    }
+    out
+}
+
+/// Functions of the program that one function gives to libraries.
+pub fn callbacks(program: &Program, func: &Func) -> Vec<Callback> {
+    let mut out: Vec<Callback> = Vec::new();
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| {
+            let Expr::Call(c) = e else { return };
+            let library = match &c.callee {
+                Callee::Import(name) => name.clone(),
+                Callee::Address(a) => match program.functions.get(a).and_then(|f| f.forwards.clone()) {
+                    Some(name) => name,
+                    None => return,
+                },
+                Callee::Pointer(_) => return,
+            };
+            for arguments in variants(func, c) {
+                for a in arguments.iter().flatten() {
+                    let function = program.behind(*a).unwrap_or(*a);
+                    let found = Callback { library: library.clone(), function, arguments: arguments.clone() };
+                    let own = program.functions.get(&function).is_some_and(|f| f.forwards.is_none());
+                    if own && !out.contains(&found) {
+                        out.push(found);
+                    }
+                }
+            }
+        })
+    });
+    out
 }
 
 #[cfg(test)]

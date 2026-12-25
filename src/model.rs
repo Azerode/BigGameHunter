@@ -386,7 +386,8 @@ impl Program {
             if let Some(section) = self.image.section_at(start).filter(|_| !lone.contains(&start)) {
                 let limit = section.addr + section.size;
                 let next = starts_of_objects.get(i + 1).copied().unwrap_or(limit);
-                self.extents.insert(start, next.min(limit) - start);
+                let size = next.min(limit) - start;
+                self.extents.insert(start, table_size(&self.image, start, size).unwrap_or(size));
             }
         }
         if let Some(entry) = self.image.entry {
@@ -901,6 +902,11 @@ impl Program {
         (addr == start || addr - start < size).then_some(start)
     }
 
+    /// Where a named variable without a known size ends at the latest.
+    pub fn end_of_object(&self, addr: u64) -> Option<u64> {
+        self.extents.get(&addr).map(|size| addr + size)
+    }
+
     pub fn find(&self, name: &str) -> Option<&Function> {
         let address = name.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok());
         match address {
@@ -908,6 +914,21 @@ impl Program {
             None => self.functions.values().find(|f| f.name == name),
         }
     }
+}
+
+/// Size of a table of addresses followed by something else that has no name,
+/// such as strings. `limit` is where the next named variable starts.
+fn table_size(image: &Image, start: u64, limit: u64) -> Option<u64> {
+    const FOLLOWING: u64 = 4;
+    let word = u64::from(image.abi.word());
+    let value = |i: u64| image.read_uint(start + i * word, word).filter(|_| (i + 1) * word <= limit);
+    let points = |i: u64| value(i).is_some_and(|v| image.is_address(start + i * word, v));
+    if !points(0) || !points(1) {
+        return None;
+    }
+    let count = (2..).find(|i| value(*i) != Some(0) && !points(*i))?;
+    let other = (count..count + FOLLOWING).all(|i| value(i).is_some() && !points(i));
+    other.then_some(count * word)
 }
 
 const KEYWORDS: &[&str] = &[

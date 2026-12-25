@@ -216,6 +216,13 @@ fn simplify_all(func: &mut Func) -> bool {
             changed = true;
         }
     }
+    for id in 0..func.blocks.len() {
+        let Some(target) = known_case(func, id) else { continue };
+        let unused = func.blocks[id].term.targets().into_iter().filter(|t| *t != target);
+        cut.extend(unused.map(|t| (id, t)));
+        func.blocks[id].term = Term::Jump(target);
+        changed = true;
+    }
     // A test with a known result leaves one edge unused.
     for (from, to) in &cut {
         for p in &mut func.blocks[*to].phis {
@@ -226,6 +233,18 @@ fn simplify_all(func: &mut Func) -> bool {
         super::graph::remove_unreachable(func);
     }
     changed
+}
+
+/// Where a `switch` on a known value leads.
+fn known_case(func: &Func, id: BlockId) -> Option<BlockId> {
+    let Term::Switch(e, cases, default) = &func.blocks[id].term else { return None };
+    let (Expr::Const(value, _) | Expr::Addr(value)) = e else { return None };
+    // Until the index is recovered, it is the address read from the table.
+    if let Some(c) = cases.iter().find(|c| func.blocks[c.1].addr == *value) {
+        return Some(c.1);
+    }
+    let value = sign_extend(e.as_const()?, func.size_of(e));
+    Some(cases.iter().find(|c| c.0 == value).map_or(*default, |c| c.1))
 }
 
 /// Expressions that are as readable as a variable, so they replace it everywhere.

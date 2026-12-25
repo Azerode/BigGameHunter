@@ -5,6 +5,7 @@
 
 mod elf;
 mod pe;
+pub mod resources;
 
 pub(crate) use pe::undecorated;
 
@@ -159,6 +160,8 @@ pub struct Image {
     pub build: Vec<u8>,
     /// The file contains .NET metadata.
     pub dotnet: bool,
+    /// Menus, dialogs and shortcuts.
+    pub resources: resources::Resources,
 }
 
 impl Image {

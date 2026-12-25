@@ -1,10 +1,10 @@
 //! Writes C source files.
 
 use super::ir::*;
-use super::links::{self, mark, Called, Link};
+use super::links::{self, mark, Callback, Called, Link};
 use super::structure::{structure, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
-use super::{Body, Context};
+use super::{Alone, Body, Context};
 use crate::ctype::CType;
 use crate::image::{Format, Image};
 use crate::symbols::{Part, Step};
@@ -38,6 +38,8 @@ pub struct Output {
     pub calls: Vec<Called>,
     /// Addresses of data, and the functions that use them.
     pub uses: Vec<(u64, u64)>,
+    /// Functions given to a library, which calls them later.
+    pub callbacks: Vec<Callback>,
 }
 
 /// The text stored at an address, when it looks like a string.
@@ -101,6 +103,8 @@ struct Files<'a> {
     missing: RefCell<BTreeSet<u64>>,
     /// Type and element count of each global.
     globals: BTreeMap<u64, Global>,
+    /// Those that the C written so far uses.
+    used: RefCell<BTreeSet<u64>>,
     refused: RefCell<Vec<String>>,
 }
 
@@ -164,7 +168,11 @@ impl Files<'_> {
 
     fn global_at(&self, addr: u64) -> Option<(u64, &Global)> {
         let (&start, g) = self.globals.range(..=addr).next_back()?;
-        (addr < start + (g.count * self.size(&g.element)).max(1)).then_some((start, g))
+        let inside = addr < start + (g.count * self.size(&g.element)).max(1);
+        inside.then(|| {
+            self.used.borrow_mut().insert(start);
+            (start, g)
+        })
     }
 
     /// A value stored in the program, written as C.
@@ -1558,8 +1566,9 @@ fn is_logical(e: &Expr) -> bool {
     super::simplify::is_boolean(e)
 }
 
-pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Output {
-    let (typed, shared) = infer_all(&bodies, cx);
+/// Writes all the functions, or those of `alone` with all that they need.
+pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, alone: Option<&Alone>) -> Output {
+    let (typed, shared) = infer_all(bodies, cx);
     let globals = plan_globals(cx, &shared);
     let files = Files {
         cx,
@@ -1568,31 +1577,54 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
         helpers: RefCell::default(),
         unknown: RefCell::default(),
         missing: RefCell::default(),
+        used: RefCell::default(),
         globals,
         refused: RefCell::default(),
     };
     let mut functions: Vec<(u64, String, Summary)> = Vec::new();
     let mut prototypes: BTreeMap<u64, String> = BTreeMap::new();
-    for (body, t) in bodies.iter().zip(&typed) {
-        let Some((prototype, text, summary)) = super::guarded(|| write_function(&files, body, t)) else {
-            failed.insert(body.addr);
-            continue;
-        };
-        prototypes.insert(body.addr, prototype);
-        functions.push((body.addr, text, summary));
+    let known: BTreeMap<u64, usize> = bodies.iter().enumerate().map(|(i, b)| (b.addr, i)).collect();
+    let mut data: BTreeMap<u64, (String, String)> = BTreeMap::new();
+    // What is written can need more functions and more data.
+    let mut done: BTreeSet<u64> = BTreeSet::new();
+    let mut next: Vec<u64> = match alone {
+        Some(chosen) => chosen.functions.iter().copied().collect(),
+        None => known.keys().chain(failed).copied().collect(),
+    };
+    let mut left = alone.and_then(|a| a.depth);
+    while !next.is_empty() {
+        for addr in std::mem::take(&mut next) {
+            if !done.insert(addr) {
+                continue;
+            }
+            let written = known.get(&addr).and_then(|&i| super::guarded(|| write_function(&files, &bodies[i], &typed[i])));
+            if let Some((prototype, text, summary)) = written {
+                prototypes.insert(addr, prototype);
+                functions.push((addr, text, summary));
+            } else if known.contains_key(&addr) || failed.contains(&addr) {
+                functions.push(not_decompiled(&files, addr));
+            }
+        }
+        loop {
+            let used = || files.used.borrow().iter().copied().filter(|a| !data.contains_key(a)).collect::<Vec<u64>>();
+            let wanted: Vec<u64> = if alone.is_some() { used() } else { files.globals.keys().copied().filter(|a| !data.contains_key(a)).collect() };
+            if wanted.is_empty() {
+                break;
+            }
+            for addr in wanted {
+                data.insert(addr, write_global(&files, addr).unwrap_or_default());
+            }
+        }
+        if alone.is_some() && left != Some(0) {
+            left = left.map(|n| n - 1);
+            next.extend(files.missing.borrow().difference(&done));
+        }
     }
-    for addr in failed {
-        let name = cx.program.functions[&addr].name.clone();
-        let note = "This version could not decompile it; `bgh disasm` shows its machine code".to_string();
-        let text = format!("// {name}, at 0x{addr:x}\n// Incomplete: {note}\n");
-        files.missing.borrow_mut().insert(addr);
-        functions.push((addr, text, Summary { addr, name, level: "L0", notes: vec![note], gotos: 0 }));
-    }
+    let data: Vec<(String, String)> = data.into_values().filter(|d| !d.0.is_empty()).collect();
     functions.sort_by_key(|f| f.0);
 
     let base = "program";
     let mut header = String::from("// Generated by BigGameHunter. Names without symbols are suggestions.\n#pragma once\n\n");
-    let data = write_globals(&files);
     let mut structures = String::new();
     if cx.symbols() {
         let text = functions.iter().map(|f| &f.1).chain(data.iter().map(|d| &d.0)).chain(prototypes.values());
@@ -1649,37 +1681,58 @@ pub fn write(cx: &Context, bodies: Vec<Body>, mut failed: BTreeSet<u64>) -> Outp
     }
 
     let mut refused = files.refused.take();
-    if cx.program.own_functions().all(|f| functions.iter().any(|o| o.0 == f.addr)) {
+    if alone.is_none() && cx.program.own_functions().all(|f| functions.iter().any(|o| o.0 == f.addr)) {
         let shown = |a: &u64| files.globals.contains_key(a) || cx.program.functions.values().any(|f| f.code.contains_key(a));
         let lost = cx.program.project.comments.keys().filter(|a| !shown(a));
         refused.extend(lost.map(|a| format!("0x{a:x}: this comment belongs to no function, instruction or variable of the C")));
     }
     refused.sort();
-    let mut source = format!("// Generated by BigGameHunter.\n#include \"{base}.h\"\n");
+    let start = format!("// Generated by BigGameHunter.\n#include \"{base}.h\"\n");
+    let mut rest = start.clone();
     if !data.is_empty() {
-        source.push('\n');
+        rest.push('\n');
         for (_, definition) in &data {
-            let _ = writeln!(source, "{definition}");
+            let _ = writeln!(rest, "{definition}");
         }
     }
-    for (_, text, _) in &functions {
-        let _ = write!(source, "\n{text}");
+    // What was asked for comes apart from what it needs.
+    let mut chosen = start;
+    for (addr, text, _) in &functions {
+        let file = if alone.is_some_and(|a| a.functions.contains(addr)) { &mut chosen } else { &mut rest };
+        let _ = write!(file, "\n{text}");
     }
-    let (source, links) = links::take(&source);
+    let source = |name: &str, text: &str| {
+        let (text, links) = links::take(text);
+        SourceFile { name: name.to_string(), text, links }
+    };
+    let mut written = vec![SourceFile { name: format!("{base}.h"), text: header, links: Vec::new() }];
+    if alone.is_some() {
+        written.push(source("feature.c", &chosen));
+        written.push(source("needed.c", &rest));
+    } else {
+        written.push(source(&format!("{base}.c"), &rest));
+    }
     let (mut calls, mut uses) = (BTreeSet::new(), BTreeSet::new());
-    for body in &bodies {
+    for body in bodies.iter().filter(|b| done.contains(&b.addr)) {
         links::references(cx.program, &body.func, &mut calls, &mut uses);
     }
     Output {
-        files: vec![
-            SourceFile { name: format!("{base}.h"), text: header, links: Vec::new() },
-            SourceFile { name: format!("{base}.c"), text: source, links },
-        ],
+        files: written,
         functions: functions.into_iter().map(|f| f.2).collect(),
         refused,
         calls: calls.into_iter().collect(),
         uses: uses.into_iter().collect(),
+        callbacks: bodies.iter().filter(|b| done.contains(&b.addr)).flat_map(|b| links::callbacks(cx.program, &b.func)).collect(),
     }
+}
+
+/// Says that a function is there, although its C is not.
+fn not_decompiled(files: &Files, addr: u64) -> (u64, String, Summary) {
+    let name = files.cx.program.functions[&addr].name.clone();
+    let note = "This version could not decompile it; `bgh disasm` shows its machine code".to_string();
+    let text = format!("// {name}, at 0x{addr:x}\n// Incomplete: {note}\n");
+    files.missing.borrow_mut().insert(addr);
+    (addr, text, Summary { addr, name, level: "L0", notes: vec![note], gotos: 0 })
 }
 
 fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String, Summary) {
@@ -1787,6 +1840,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let mut text = format!("// 0x{:x}, found by {}\n", body.addr, source.found.describe());
     if !notes.is_empty() {
         let _ = writeln!(text, "// Incomplete: {}.", notes.join("; "));
+    }
+    if let Some(part) = &body.part {
+        let _ = writeln!(text, "// Only a part of it: {}.", one_line(part));
     }
     if gotos > 0 {
         let _ = writeln!(text, "// Uses goto: no loop or test expresses {gotos} of its jumps.");
@@ -2083,6 +2139,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
                 out.range(addr + 1..).next().map(|x| *x.0),
                 program.objects.range(addr + 1..).next().map(|x| *x.0),
                 Some(section_end),
+                program.end_of_object(addr),
             ];
             let end = next.into_iter().flatten().filter(|&n| n > addr).min().unwrap_or(addr + step);
             let single = u64::from(usage.sizes.iter().map(|s| s.0).max().unwrap_or(word));
@@ -2142,55 +2199,53 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
     out
 }
 
-/// Declaration and definition of each global.
-fn write_globals(files: &Files) -> Vec<(String, String)> {
+/// Declaration and definition of a global, unless a library has them.
+fn write_global(files: &Files, addr: u64) -> Option<(String, String)> {
     let program = files.cx.program;
     let image = &program.image;
-    let mut out = Vec::new();
-    let comment = |addr: u64| program.project.comments.get(&addr).map(|c| format!("// {}\n", one_line(c))).unwrap_or_default();
-    for (&addr, g) in &files.globals {
-        if g.library {
-            if let Some((h, _)) = program.pack.library_object(&g.name) {
-                files.header(h);
-            }
-            continue;
+    let comment = program.project.comments.get(&addr).map(|c| format!("// {}\n", one_line(c))).unwrap_or_default();
+    let g = files.globals.get(&addr)?;
+    if g.library {
+        if let Some((h, _)) = program.pack.library_object(&g.name) {
+            files.header(h);
         }
-        let declaration =
-            if g.scalar { g.element.declare(&g.name) } else { g.element.declare(&format!("{}[{}]", g.name, g.count)) };
-        if program.symbols.variables.contains_key(&addr) {
-            let t = if g.scalar { g.element.clone() } else { CType::Array(Box::new(g.element.clone()), g.count) };
-            let scalar = |_, v, t: &CType| files.constant(v, t);
-            let value = super::records::value(files.cx, addr, &t, &scalar).map(|v| format!(" = {v}")).unwrap_or_default();
-            let note = if files.size(&t) > super::records::VALUE_LIMIT { ", too large to show" } else { "" };
-            out.push((declaration.clone(), format!("{}{declaration}{value}; // 0x{addr:x}{note}", comment(addr))));
-            continue;
-        }
-        let size = u64::from(g.element.size(image.abi.word()));
-        let values: Vec<u64> = match relative_table(addr) {
-            Some(table) => (0..g.count).map_while(|i| relative_entry(image, table, i)).collect(),
-            None => (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect(),
-        };
-        let last = values.iter().rposition(|v| *v != 0);
-        let one = |v: u64| files.constant(v, &g.element);
-        let value = match last {
-            None => String::new(),
-            Some(_) if g.scalar => format!(" = {}", one(values[0])),
-            Some(last) if g.element == CType::Char => {
-                let text: Vec<u8> = values[..=last].iter().map(|v| *v as u8).collect();
-                let fits = (last as u64) + 1 < g.count;
-                match String::from_utf8(text) {
-                    Ok(t) if fits && t.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r')) => {
-                        format!(" = {}", quote(&t))
-                    }
-                    _ => format!(" = {{{}}}", list(&values[..=last], &one)),
-                }
-            }
-            Some(last) => format!(" = {{{}}}", list(&values[..=last], &one)),
-        };
-        let place = relative_table(addr).unwrap_or(addr);
-        out.push((declaration.clone(), format!("{}{declaration}{value}; // 0x{place:x}", comment(addr))));
+        return None;
     }
-    out
+    let declaration =
+        if g.scalar { g.element.declare(&g.name) } else { g.element.declare(&format!("{}[{}]", g.name, g.count)) };
+    if program.symbols.variables.contains_key(&addr) {
+        let t = if g.scalar { g.element.clone() } else { CType::Array(Box::new(g.element.clone()), g.count) };
+        let scalar = |_, v, t: &CType| files.constant(v, t);
+        let value = super::records::value(files.cx, addr, &t, &scalar).map(|v| format!(" = {v}")).unwrap_or_default();
+        let note = if files.size(&t) > super::records::VALUE_LIMIT { ", too large to show" } else { "" };
+        let definition = format!("{comment}{declaration}{value}; // 0x{addr:x}{note}");
+        return Some((declaration, definition));
+    }
+    let size = u64::from(g.element.size(image.abi.word()));
+    let values: Vec<u64> = match relative_table(addr) {
+        Some(table) => (0..g.count).map_while(|i| relative_entry(image, table, i)).collect(),
+        None => (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect(),
+    };
+    let last = values.iter().rposition(|v| *v != 0);
+    let one = |v: u64| files.constant(v, &g.element);
+    let value = match last {
+        None => String::new(),
+        Some(_) if g.scalar => format!(" = {}", one(values[0])),
+        Some(last) if g.element == CType::Char => {
+            let text: Vec<u8> = values[..=last].iter().map(|v| *v as u8).collect();
+            let fits = (last as u64) + 1 < g.count;
+            match String::from_utf8(text) {
+                Ok(t) if fits && t.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r')) => {
+                    format!(" = {}", quote(&t))
+                }
+                _ => format!(" = {{{}}}", list(&values[..=last], &one)),
+            }
+        }
+        Some(last) => format!(" = {{{}}}", list(&values[..=last], &one)),
+    };
+    let place = relative_table(addr).unwrap_or(addr);
+    let definition = format!("{comment}{declaration}{value}; // 0x{place:x}");
+    Some((declaration, definition))
 }
 
 fn list(values: &[u64], one: &dyn Fn(u64) -> String) -> String {

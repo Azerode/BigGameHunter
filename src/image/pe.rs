@@ -107,6 +107,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         debug: BTreeMap::new(),
         build: Vec::new(),
         dotnet: directory(14).0 != 0,
+        resources: Default::default(),
     };
 
     // The program itself never uses these.
@@ -117,6 +118,9 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         coff_symbols(&pe, &mut image, symbol_table, symbol_count, string_table);
     }
     image.build = build(&pe, directory(6)).unwrap_or_default();
+    if let Ok(table) = pe.offset(directory(2).0) {
+        image.resources = resources::load(r, table, &|a| pe.offset(a));
+    }
     // A damaged table is skipped: the rest of the file is still useful.
     let _ = load_imports(&pe, &mut image, directory(1).0);
     let _ = load_exports(&pe, &mut image, directory(0));
