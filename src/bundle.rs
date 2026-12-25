@@ -4,6 +4,7 @@
 use crate::commands::Answer;
 use crate::view::Finding;
 use bgh::decompile::{Alone, Decompiler, Output, Pieces, Summary};
+use bgh::features::subject::Subject;
 use bgh::features::{features, texts, users, Feature};
 use bgh::model::Program;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,8 +50,9 @@ pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alon
         None => PART,
     };
     let everything = decompiler.write();
-    let features = features(program, &everything);
-    let findings = crate::links::findings(program, decompiler, &everything);
+    let subject = Subject::native(program, decompiler, &everything);
+    let features = features(&subject);
+    let findings = crate::links::findings(&subject);
     let pieces = decompiler.pieces(wanted);
     let output = pieces.selected();
     let functions: BTreeMap<u64, &Summary> = output.functions.iter().map(|f| (f.addr, f)).collect();
@@ -326,7 +328,7 @@ impl Bundle<'_> {
     fn strings(&self, output: &Output) -> String {
         let mut out = String::from("address\tfunctions\ttext\n");
         for (start, end, text) in texts(&self.program.image) {
-            let users: Vec<&str> = users(output, start, end).into_iter().filter(|u| self.functions.contains_key(u)).map(|u| self.name(u)).collect();
+            let users: Vec<&str> = users(&output.uses, start, end).into_iter().filter(|u| self.functions.contains_key(u)).map(|u| self.name(u)).collect();
             if !users.is_empty() {
                 let _ = writeln!(out, "0x{start:x}\t{}\t{}", users.join(","), text.escape_debug());
             }

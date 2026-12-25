@@ -4,6 +4,7 @@ use crate::bundle::bundle;
 use crate::json::Json;
 use crate::sandbox;
 use bgh::decompile::{decompile, Alone, Decompiler, Output};
+use bgh::features::subject::Subject;
 use bgh::features::{features, triggers::triggers, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
@@ -231,13 +232,22 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             source(&program, decompile(&program, only.as_ref()), options)
         }
         "export" => export(&program, chosen, &summary, options)?,
-        "triggers" => crate::links::triggers(&program, options),
+        "triggers" => {
+            let decompiler = Decompiler::new(&program, None);
+            let found = triggers(&program, &decompiler, &decompiler.write());
+            let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+            crate::links::triggers(&found, &name, options)
+        }
         "view" => {
             let (view, refused) = crate::links::view(&program, summary);
             Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
         }
-        "features" => crate::links::features(&program, chosen, options),
-        "behaviours" => crate::links::behaviours(&program, options),
+        "features" | "behaviours" => {
+            let decompiler = Decompiler::new(&program, None);
+            let output = decompiler.write();
+            let subject = Subject::native(&program, &decompiler, &output);
+            if command == "features" { crate::links::features(&subject, chosen.map(|f| f.addr), options) } else { crate::links::behaviours(&subject, options) }
+        }
         "calls" => crate::links::calls(&program, chosen, options),
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
@@ -476,7 +486,7 @@ fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: 
         (Some(f), None, None) => return Err(format!("{} belongs to a library or to the compiler", f.name)),
         (None, Some(name), None) => {
             let same = |g: &&Feature| g.id.eq_ignore_ascii_case(name) || g.title.to_lowercase() == name.to_lowercase();
-            let all = features(program, &decompiler.write());
+            let all = features(&Subject::native(program, &decompiler, &decompiler.write()));
             let found = all.iter().find(same).ok_or(format!("no feature `{name}`. `bgh features` lists them"))?;
             Alone { functions: found.members.iter().map(|m| m.addr).collect(), ..Alone::default() }
         }
