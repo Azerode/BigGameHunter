@@ -161,8 +161,12 @@ fn a_name_only_changes_its_lines() {
 
 #[test]
 fn what_cannot_be_applied_is_reported() {
-    let Some(cc) = common::compiler() else { return };
-    let program = Stripped::build("project-messages", cc, &["-O1", "-fno-inline"]);
+    for (i, (cc, target, _)) in compilers().into_iter().enumerate() {
+        check_messages(&Stripped::build(&format!("project-messages{i}"), cc, &["-O1", "-fno-inline", target]));
+    }
+}
+
+fn check_messages(program: &Stripped) {
     let project = program.project(&[
         "function 0x1 nothing",
         "function <positive> same",
@@ -171,7 +175,8 @@ fn what_cannot_be_applied_is_reported() {
         "local <positive> zz other",
         "comment 0x2 lost",
         "function <main> int main(int argc, char **argv)",
-        "local <main> argc printf",
+        "variable <calls> loops",
+        "local <main> argc loops",
         "local <main> argv argc",
     ]);
     let (_, code, messages) = program.decompile(&project);
@@ -181,7 +186,7 @@ fn what_cannot_be_applied_is_reported() {
         "missing",
         "same has no variable `zz`",
         "0x2: this comment belongs to no function",
-        "`argc` cannot be called `printf`",
+        "`argc` cannot be called `loops`",
         "`argv` cannot be called `argc`",
     ];
     for text in expected {
