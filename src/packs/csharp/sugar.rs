@@ -28,7 +28,8 @@ fn into_value(s: Stmt) -> Expr {
     }
 }
 
-/// Whether some code gives the address of a variable to a method.
+/// Whether some code gives the address of a variable to a method, or gives it
+/// another value.
 fn lends(code: &[Stmt], v: VarId) -> bool {
     let mut found = false;
     let mut look = |e: &Expr| {
@@ -36,6 +37,10 @@ fn lends(code: &[Stmt], v: VarId) -> bool {
             let args = match &e.kind {
                 Kind::Call(c) => &c.args,
                 Kind::New(_, args) => args,
+                Kind::Assign(place, _) => {
+                    found |= is_var(place, v);
+                    return;
+                }
                 _ => return,
             };
             found |= args.iter().any(|a| matches!(&a.kind, Kind::Address(p) | Kind::Given(p) if is_var(p, v)));

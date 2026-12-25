@@ -1,12 +1,12 @@
 //! Declarations: namespaces, types, and their members.
 
-use super::body::{initial, initial_text, name_variables, parameters, prepare, printer, readonly_result, Code, Writer};
+use super::body::{initial, initial_text, name_variables, parameters, prepare, printer, readonly_result, Code, Writer, FAILED};
 use super::hidden::{is_gone, is_made, used_by};
 use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
 use super::record::{is_record, Head};
 use super::print::{character, declared_operator, float, quoted, Printer};
-use crate::decompile::{Called, Summary};
+use crate::decompile::{guarded, Called, Summary};
 use crate::dotnet::attributes::{Attribute, Value};
 use crate::dotnet::signature::Type;
 use crate::dotnet::tables;
@@ -679,7 +679,10 @@ impl<'a> Declarer<'a> {
         let first = code.first.take();
         let p = printer(self.a, self.names, &code, names);
         let mut w = Writer::new(&p, code.addr);
-        w.code(&code.stmts, &mut inside);
+        if guarded(|| w.code(&code.stmts, &mut inside)).is_none() {
+            inside = Lines::default();
+            inside.line(&format!("// {FAILED}"));
+        }
         let mut line = head(false);
         if let Some(c) = &first {
             let own = self.a.itself(self.a.methods[code.method].owner);

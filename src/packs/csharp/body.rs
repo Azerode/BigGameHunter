@@ -8,6 +8,7 @@ use super::sugar::Sugar;
 use super::locals::{declare_inside, mentioned, mentioned_in, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Printer};
+use crate::decompile::guarded;
 use crate::dotnet::flow::structure;
 use crate::dotnet::lift::AGAIN;
 use crate::dotnet::signature::Type;
@@ -63,7 +64,15 @@ pub fn parameters(a: &Assembly, method: usize) -> Vec<String> {
 /// Reads a method with all that the compiler took out of it, or without when
 /// something there was not understood.
 pub fn prepare(a: &Assembly, method: usize) -> Option<Code> {
-    a.body(method)?;
+    let addr = a.body(method)?.addr;
+    // An error here must not lose the other methods.
+    guarded(|| understand(a, method)).unwrap_or_else(|| Some(Code { method, addr, notes: vec![FAILED.into()], ..Code::default() }))
+}
+
+/// What the text says about a method on which this program failed.
+pub const FAILED: &str = "this program made an error on this method, and cannot show its code";
+
+fn understand(a: &Assembly, method: usize) -> Option<Code> {
     let mut h = Hidden::new(a, method);
     match whole(&mut h, false) {
         Ok(code) => Some(code),
@@ -577,14 +586,7 @@ fn is_alone(l: &Lambda, around: &BTreeSet<VarId>) -> bool {
 
 /// The text of a value that a field receives, from the code that gives it.
 pub fn initial_text<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &Code, value: &Expr) -> String {
-    let mut own = BTreeSet::new();
     let mut only = Code { method: code.method, addr: code.addr, vars: code.vars.clone(), stmts: vec![Stmt::Do(value.clone())], ..Code::default() };
-    value.walk(&mut |e| {
-        if let Kind::Lambda(l) = &e.kind {
-            own.extend(&l.own);
-        }
-    });
-    only.own = own;
     let shown = name_variables(a, names, &mut only);
     let [Stmt::Do(value)] = &only.stmts[..] else { return String::new() };
     printer(a, names, &only, shown).text(value)
