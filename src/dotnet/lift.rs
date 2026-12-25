@@ -3,10 +3,12 @@
 //! where it is used.
 
 use super::code::{Body, Insn, Op as O, Operand, Protection};
-use super::signature::Type;
+use super::dynamic::{Action, Site};
+use super::signature::{Signature, Type, DYNAMIC};
 use super::tree::*;
 use super::{Assembly, Member, MethodRef};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// How a block ends.
 #[derive(Debug, Clone)]
@@ -101,6 +103,10 @@ struct Lifter<'a, 'b> {
     constrained: Option<Type>,
     returns: bool,
     notes: BTreeSet<String>,
+    sites: &'a BTreeMap<u32, Rc<Site>>,
+    /// Variables that say whether something is an event: never, since `+=`
+    /// means both.
+    events: BTreeSet<VarId>,
 }
 
 pub fn lift(a: &Assembly, method: usize, body: &Body) -> Lifted {
@@ -116,8 +122,41 @@ pub fn lift(a: &Assembly, method: usize, body: &Body) -> Lifted {
     let locals = vars.len();
     vars.extend(a.locals(body).into_iter().enumerate().map(|(i, (ty, pinned))| Var { pinned, names: a.names_of_local(method, i), ..var(Origin::Local(i), ty) }));
     let returns = m.signature.returns != Type::Void;
-    let l = Lifter { a, vars, params: 0, locals, stack: Vec::new(), out: Vec::new(), at: 0, constrained: None, returns, notes: BTreeSet::new() };
+    let l = Lifter { a, vars, params: 0, locals, stack: Vec::new(), out: Vec::new(), at: 0, constrained: None, returns, notes: BTreeSet::new(), sites: &body.sites, events: BTreeSet::new() };
     l.run(body)
+}
+
+/// Stands for the answer of .NET that a member is no event.
+const NO_EVENT: Kind = Kind::Int(-1);
+
+/// The operator behind a number of `ExpressionType`, and whether it can be
+/// checked.
+fn operator(number: i64) -> Option<(Op, bool)> {
+    Some(match number {
+        0 | 1 | 63 | 74 => (Op::Add, true),
+        2 | 3 | 64 => (Op::And, false),
+        12 | 65 => (Op::Div, false),
+        14 | 66 => (Op::Xor, false),
+        19 | 67 => (Op::Shl, false),
+        25 | 68 => (Op::Rem, false),
+        26 | 27 | 69 | 75 => (Op::Mul, true),
+        36 | 37 | 70 => (Op::Or, false),
+        41 | 72 => (Op::Shr, false),
+        42 | 43 | 73 | 76 => (Op::Sub, true),
+        _ => return None,
+    })
+}
+
+fn comparison(number: i64) -> Option<Test> {
+    Some(match number {
+        13 => Test::Eq,
+        15 => Test::Gt,
+        16 => Test::Ge,
+        20 => Test::Lt,
+        21 => Test::Le,
+        35 => Test::Ne,
+        _ => return None,
+    })
 }
 
 /// Places where a block starts.
@@ -372,6 +411,9 @@ impl Lifter<'_, '_> {
     }
 
     fn load(&mut self, var: usize) {
+        if self.events.contains(&var) {
+            return self.push(NO_EVENT, Type::Bool);
+        }
         match self.var(var) {
             Some(Expr { kind, ty, .. }) => self.push(kind, ty),
             None => {
@@ -394,6 +436,10 @@ impl Lifter<'_, '_> {
 
     fn store_var(&mut self, var: usize) {
         let value = self.pop();
+        if self.answer(&value) == Some(false) {
+            self.events.insert(var);
+            return;
+        }
         match self.var(var) {
             Some(place) => self.store(place, value),
             None => drop(self.lost("a variable does not exist")),
@@ -515,6 +561,134 @@ impl Lifter<'_, '_> {
         Expr::new(Kind::Call(Box::new(Call { method, object, args, direct })), returns, at)
     }
 
+    /// What a condition about an event gives, or `None` for another one.
+    fn answer(&self, e: &Expr) -> Option<bool> {
+        match &e.kind {
+            Kind::Not(e) => self.answer(e).map(|v| !v),
+            Kind::Truth(e) => self.answer(e),
+            kind => (*kind == NO_EVENT && e.ty == Type::Bool).then_some(false),
+        }
+    }
+
+    /// The type that a value stands for, for its static members.
+    fn type_of_value(&mut self, e: &Expr) -> Option<Type> {
+        let Kind::Var(v) = e.kind else { return None };
+        let place = self.out.iter().rposition(|s| matches!(&s.kind, Kind::Assign(p, _) if p.kind == Kind::Var(v)))?;
+        let Kind::Assign(_, value) = &self.out[place].kind else { return None };
+        let Kind::Call(c) = &value.kind else { return None };
+        let Some(Kind::Token(Member::Type(t))) = c.args.first().map(|a| &a.kind) else { return None };
+        let ty = t.clone();
+        self.out.remove(place);
+        Some(ty)
+    }
+
+    /// An operation that only chooses what to do when the program runs.
+    fn dynamic(&mut self, token: u32) {
+        let site = self.sites[&self.at].clone();
+        let Some(Member::Method(method)) = self.a.member(token) else { return };
+        let used = method.used();
+        let mut args = self.popped(used.params.len().saturating_sub(1));
+        let owner = if site.args.first().is_some_and(|a| a.is_type()) { args.first().cloned().and_then(|e| self.type_of_value(&e)) } else { None };
+        if owner.is_some() {
+            args.remove(0);
+        }
+        // The description comes first, then the type that has the members.
+        let skipped = 1 + usize::from(owner.is_some());
+        let mut params: Vec<Type> = used.params[skipped.min(used.params.len())..].to_vec();
+        let about = site.args.iter().skip(skipped - 1);
+        for ((e, ty), about) in args.iter_mut().zip(&mut params).zip(about) {
+            if !about.is_typed() {
+                *e = self.as_dynamic(e.clone());
+                *ty = Type::Dynamic;
+            }
+            if about.is_out() {
+                if let Kind::Address(place) = &e.kind {
+                    e.kind = Kind::Given(place.clone());
+                }
+            }
+            if let Some(name) = &about.name {
+                *e = Expr::new(Kind::Named(name.clone(), e.clone().boxed()), e.ty.clone(), e.at);
+            }
+        }
+        let returns = if used.returns == Type::Object { Type::Dynamic } else { used.returns };
+        let e = self.operation(&site, owner, args, params, returns);
+        if e.ty == Type::Void { self.effect(e) } else { self.push(e.kind, e.ty) }
+    }
+
+    fn as_dynamic(&self, e: Expr) -> Expr {
+        let at = e.at;
+        if e.ty.is_dynamic() || matches!(e.ty, Type::Ref(_)) { e } else { Expr::new(Kind::Cast(e.boxed()), Type::Dynamic, at) }
+    }
+
+    fn operation(&mut self, site: &Site, owner: Option<Type>, mut args: Vec<Expr>, mut params: Vec<Type>, returns: Type) -> Expr {
+        let at = self.at;
+        if args.is_empty() && owner.is_none() {
+            return self.lost("an operation on a dynamic value has no value");
+        }
+        let checked = site.is_checked();
+        let assigned = matches!(site.action, Action::SetMember | Action::SetIndex).then(|| args.pop()).flatten();
+        let has_object = owner.is_none() && !matches!(site.action, Action::New | Action::Convert | Action::Binary(_) | Action::Unary(_));
+        let object = if has_object && !args.is_empty() { params.remove(0); Some(args.remove(0)) } else { None };
+        let instance = object.is_some();
+        let owner = owner.or(object.as_ref().map(|o| o.ty.clone())).unwrap_or(Type::Dynamic);
+        params.truncate(args.len());
+        let fixed = params.len();
+        let method = |name: &str| MethodRef {
+            owner: owner.clone(),
+            name: name.to_string(),
+            signature: Signature { instance, convention: DYNAMIC, generics: site.types.len() as u32, returns: returns.clone(), params: params.clone(), fixed, marks: Vec::new() },
+            args: site.types.clone(),
+            own: None,
+        };
+        let kind = match site.action {
+            Action::GetMember | Action::SetMember | Action::GetIndex | Action::SetIndex => {
+                let name = if site.name.is_empty() { "Item" } else { &site.name };
+                let place = Kind::Property(Box::new(Access { name: name.to_string(), method: method(name), object, args, direct: false }));
+                match assigned {
+                    Some(value) => Kind::Assign(Expr::new(place, Type::Dynamic, at).boxed(), value.boxed()),
+                    None => place,
+                }
+            }
+            Action::InvokeMember => Kind::Call(Box::new(Call { method: method(&site.name), object, args, direct: false })),
+            Action::Invoke => Kind::Call(Box::new(Call { method: method(""), object, args, direct: false })),
+            Action::New => return Expr::new(Kind::New(Box::new(method(".ctor")), args), owner.clone(), at),
+            Action::Convert => Kind::Convert { unsigned: false, checked, from: args.remove(0).boxed() },
+            Action::Unary(n) => return self.unary_operation(n, checked, args.remove(0)),
+            Action::Binary(n) if args.len() == 2 => {
+                let right = args.remove(1).boxed();
+                let left = args.remove(0).boxed();
+                match (operator(n), comparison(n)) {
+                    (Some((op, overflow)), _) => Kind::Binary { op, unsigned: false, checked: checked && overflow, left, right },
+                    (_, Some(test)) => Kind::Compare { test, unsigned: false, left, right },
+                    _ => return self.lost("an operator on dynamic values is not known"),
+                }
+            }
+            Action::Binary(_) => return self.lost("an operator on dynamic values is not known"),
+            Action::IsEvent => return Expr::new(NO_EVENT, Type::Bool, at),
+        };
+        Expr::new(kind, returns, at)
+    }
+
+    fn unary_operation(&mut self, number: i64, checked: bool, e: Expr) -> Expr {
+        let at = self.at;
+        let one = || Expr::int(1, at).boxed();
+        let kind = match number {
+            28 | 30 => Kind::Neg(e.boxed()),
+            34 => Kind::Not(e.boxed()),
+            49 => Kind::Binary { op: Op::Sub, unsigned: false, checked, left: e.boxed(), right: one() },
+            54 => Kind::Binary { op: Op::Add, unsigned: false, checked, left: e.boxed(), right: one() },
+            82 => Kind::BitNot(e.boxed()),
+            83 | 84 => {
+                let e = Expr::new(Kind::Truth(Expr::new(Kind::Cast(e.boxed()), Type::Dynamic, at).boxed()), Type::Bool, at);
+                return if number == 83 { e } else { Expr::new(Kind::Not(e.boxed()), Type::Bool, at) };
+            }
+            // `+x`
+            29 => return Expr::new(Kind::Cast(e.boxed()), Type::Dynamic, at),
+            _ => return self.lost("an operator on dynamic values is not known"),
+        };
+        Expr::new(kind, Type::Dynamic, at)
+    }
+
     fn new_object(&mut self, token: u32) {
         let Some(Member::Method(method)) = self.a.member(token) else {
             let e = self.lost("a constructor is not valid");
@@ -530,6 +704,9 @@ impl Lifter<'_, '_> {
 
     fn jump(&mut self, i: &Insn, next: u32, condition: Expr) -> Option<End> {
         let Operand::Jump(t) = i.operand else { return None };
+        if let Some(yes) = self.answer(&condition) {
+            return Some(End::Goto(if yes { t } else { next }));
+        }
         Some(if t == next { End::Goto(t) } else { End::Test(condition, t, next) })
     }
 
@@ -582,6 +759,7 @@ impl Lifter<'_, '_> {
                 }
             }
             O::Jmp => drop(self.lost("a method replaces itself by another one")),
+            O::Callvirt if self.sites.contains_key(&i.at) => self.dynamic(token),
             O::Call | O::Callvirt => self.call(token, i.op == O::Call),
             O::Calli => {
                 let Some(s) = self.a.standalone(token) else {

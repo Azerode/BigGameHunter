@@ -1394,7 +1394,7 @@ fn clean_top(e: &mut Expr) {
                 e.kind = Kind::Is(Box::new(taken(from)), inner.ty.clone());
             }
         }
-        Kind::Not(inner) if matches!(inner.kind, Kind::Not(_) | Kind::Compare { test: Test::Eq | Test::Ne, .. }) => *e = not(taken(inner)),
+        Kind::Not(inner) if !e.ty.is_dynamic() && matches!(inner.kind, Kind::Not(_) | Kind::Compare { test: Test::Eq | Test::Ne, .. }) => *e = not(taken(inner)),
         // Without a sign, all that is not zero is above.
         Kind::Compare { test: test @ Test::Gt, unsigned: true, left, right } if !left.ty.is_float() && matches!(right.kind, Kind::Int(0) | Kind::Null) => {
             *test = Test::Ne;

@@ -81,3 +81,34 @@ The compiler replaces the comfortable forms of the language by longer code, with
 - **Names.** Checked on programs built for the test, and on three real libraries of 2012 to 2015 with their old PDB files, one of which lists its methods in another order.
 - **Window.** The page of a method has the intermediate code of all its pieces, and the list only has the methods that people wrote. Programs where several methods share the same code were refused by the window since part 1. They open now.
 - **Damaged files.** More than 80,000 damaged programs were tried. Three errors were found and fixed.
+
+## Part 3 in detail: everything else for C#
+
+Phases 3 and 4 only work on machine code. This part gives them to .NET programs, with the same commands and the same window.
+
+### Steps
+
+1. **One description for both engines.** The search for features only needs a few facts: the functions, the library calls with their constant arguments, the texts and tables with those that use them, and the numbers. Both engines give them in the same form, so the same rules serve twice. The code that the compiler took out of a method counts for this method.
+2. **Rules for .NET.** The files `rules.txt` and `behaviours.txt` also name the classes of .NET, such as `System.IO.File`. Functions of Windows that a program calls through `DllImport` follow the rules that exist.
+3. **Triggers.** Menus, buttons and other controls of Windows Forms, with their text, their place in the menu and their shortcut; events of WPF; addresses answered by a web program; public methods of a library.
+4. **Export of one feature.** The chosen methods, with the methods, fields and types that they need, as C# that compiles. `--depth` stops earlier, and what is left out keeps its first line.
+5. **Bundle for an AI.** The same folder as for C, cut between classes rather than between functions.
+6. **Projects.** Names of types, methods, fields, properties, parameters and local variables, comments, and features. A method that replaces another one follows its name. In the window as well.
+7. **Single files.** A program published as one file contains its libraries. The application opens the main one, lists the others, and can open them too. For a small native starter, it opens the `.dll` next to it.
+8. **Words that were forgotten.** `dynamic` and `required`.
+9. **Tests.** Programs for the test with forms, a web address and a published file; exported features compiled again; projects that change every kind of name; damaged files.
+
+### Limits accepted in this part
+
+- Texts that the code decrypts are only found in machine code.
+- Texts of WPF windows are in a format of their own, which is not read: the control shows its event and its method.
+- Types are not changed by a project: the program says them already.
+
+### Results of part 3
+
+- **Features.** The commands `features`, `behaviours` and `triggers` were tried on more than 150 libraries of .NET and on a real Windows Forms program, without a failure.
+- **Export.** Eleven test programs, exported from their start with only what it needs, compile again and do the same. Of 48 methods taken from real libraries, 34 compile at once.
+- **Projects.** Every name of the eleven programs was changed, with a comment on each. They compile again and do the same. A name that the language, a library or `dynamic` looks for is refused, with the reason.
+- **Single files.** Tried on two published programs, one of them compressed, with 169 libraries inside. The C# is the same as from the `.dll`.
+- **`dynamic` and `required`.** The code that the compiler adds around each operation disappears, also with `await`. In eight real libraries that use `dynamic`, none is left.
+- **Damaged files.** All of this was added to the test on damaged programs. It found one error, now fixed.

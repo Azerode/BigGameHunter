@@ -3,9 +3,11 @@
 
 mod body;
 mod coerce;
+mod comments;
 mod declare;
 mod hidden;
 mod infer;
+mod late;
 mod library;
 mod lines;
 mod locals;
@@ -17,6 +19,7 @@ mod sugar;
 
 use super::{Detection, ManagedPack, Manifest};
 use crate::decompile::{Link, Output, SourceFile};
+use crate::dotnet::needs::Selection;
 use crate::dotnet::Assembly;
 use declare::{automatic, Declarer};
 use lines::Lines;
@@ -55,7 +58,7 @@ impl ManagedPack for CSharpPack {
         Detection { score, evidence }
     }
 
-    fn write(&self, a: &Assembly, only: Option<&BTreeSet<usize>>) -> Output {
+    fn write(&self, a: &Assembly, only: Option<&Selection>) -> Output {
         let mut names = Names::new(a);
         let auto = automatic(a, &mut names);
         // Some types only show that they need a name once the text is written.
@@ -70,21 +73,34 @@ impl ManagedPack for CSharpPack {
                 break (d.out, code, about);
             }
         };
+        let mut types = written.types;
         let mut out = Lines::default();
         for space in names.spaces.borrow().iter() {
             out.line(&format!("using {};", space_name(space)));
         }
-        for part in [about, code] {
+        for (part, has_types) in [(about, false), (code, true)] {
             if part.count > 0 {
                 out.space();
                 let start = out.count;
+                types.iter_mut().filter(|_| has_types).for_each(|t| t.first += start);
                 out.text.push_str(&part.text);
                 out.count += part.count;
                 out.methods.extend(part.methods.into_iter().map(|m| (m.0, m.1 + start, m.2)));
+                out.items.extend(part.items.into_iter().map(|i| (i.0, i.1 + start)));
                 out.links.extend(part.links.into_iter().map(|l| Link { line: l.line + start, ..l }));
             }
         }
-        Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, calls: written.calls, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
+        let mut refused = Vec::new();
+        let lost = comments::add(a, &mut out, &mut types);
+        if only.is_none() {
+            refused.extend(lost.into_iter().map(|at| format!("0x{at:x}: this comment belongs to nothing that the source shows")));
+            let renamed = names.renamed.borrow();
+            let asked = a.given.locals.iter().flat_map(|(m, l)| l.keys().map(|old| (*m, old.clone())));
+            refused.extend(asked.filter(|l| !renamed.contains(l)).map(|(m, old)| format!("{}: its variable `{old}` cannot have this name, or is not there", a.title(m))));
+        }
+        let mut items: Vec<(u64, usize)> = out.items;
+        items.sort_unstable();
+        Output { refused, items: items.into_iter().collect(), locals: written.locals, files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, types, calls: written.calls, pieces: written.pieces, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
     }
 }
 

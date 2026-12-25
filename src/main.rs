@@ -62,6 +62,8 @@ Options:
                       made; can be repeated
   --project FILE      apply the names, types and comments of a project
   --name NAME         name of the library, for `bgh signatures`
+  --inside NAME       which library to open in a .NET program published as one file;
+                      without it, the one where the program starts
   --asm               write the machine code of each line under it, in comments
   --all               also show functions of libraries and those added by the compiler
   --out DIR           where `decompile` and `export` write; without it, the
@@ -91,6 +93,8 @@ struct Options {
     decisions: Vec<String>,
     out: Option<PathBuf>,
     force: bool,
+    /// The library to study in a .NET program that is only one file.
+    inside: Option<String>,
     limits: Limits,
 }
 
@@ -142,6 +146,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         decisions: Vec::new(),
         out: None,
         force: false,
+        inside: None,
         limits: Limits { seconds: 300, megabytes: 4096, isolated: true, stop: Default::default() },
     };
     let mut args = args.into_iter();
@@ -159,6 +164,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "--signatures" => options.signatures.push(value()?.into()),
             "--project" => options.project = Some(value()?.into()),
+            "--inside" => options.inside = Some(value()?),
             "--symbols" => options.symbols = Some(value()?.into()),
             "--out" => options.out = Some(value()?.into()),
             "--force" => options.force = true,
@@ -254,6 +260,13 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
         Some(file) => read(file)?,
         None => Vec::new(),
     };
+    let mut warning = None;
+    if let Some(library) = options.file.as_ref().map(|f| f.with_extension("dll")).filter(|_| options.inside.is_none() && bgh::dotnet::packed::only_starts(&input)) {
+        if let Ok(bytes) = std::fs::read(&library) {
+            input = bytes;
+            warning = Some(format!("this program only starts {}, which is opened instead", library.file_name().unwrap_or_default().to_string_lossy()));
+        }
+    }
     if let Some(file) = &options.file {
         let beside = if options.symbols.is_none() { symbols_beside(file, &options.limits) } else { None };
         let symbols = match (&options.symbols, &beside) {
@@ -269,6 +282,9 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
     }
     if let Some(name) = options.file.as_ref().and_then(|f| f.file_name()).filter(|_| options.request.iter().any(|r| r == "--for-ai")) {
         options.request.extend([commands::PROGRAM.to_string(), name.to_string_lossy().into_owned()]);
+    }
+    if let Some(name) = &options.inside {
+        options.request.extend([commands::INSIDE.to_string(), name.clone()]);
     }
     let others = [(commands::SIGNATURES, &options.signatures), (commands::LIBRARY, &options.libraries)];
     for (how, file) in others.iter().flat_map(|(how, files)| files.iter().map(move |f| (how, f))) {
@@ -292,7 +308,10 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
     let mut answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
     match answer.error.take() {
         Some(e) => Err(e),
-        None => Ok(answer),
+        None => {
+            answer.warning = warning.into_iter().chain(answer.warning).reduce(|a, b| format!("{a}\n{b}"));
+            Ok(answer)
+        }
     }
 }
 
@@ -304,8 +323,9 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
         let start = first.clone().map(|program| (program, options.project.clone()));
         let request = move |asked: &window::Asked, request: Vec<String>, stop| {
             let mut options = options.clone();
-            // The symbols only belong to the first program.
+            // These only belong to the first program.
             options.symbols = options.symbols.filter(|_| first.as_ref() == Some(&asked.program));
+            options.inside = options.inside.filter(|_| first.as_ref() == Some(&asked.program));
             options.project = None;
             options.project_text = asked.project.as_ref().map(|p| p.write());
             options.request = request;

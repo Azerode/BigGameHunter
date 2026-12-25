@@ -4,10 +4,13 @@ use crate::bundle::bundle;
 use crate::json::Json;
 use crate::sandbox;
 use bgh::decompile::{decompile, Alone, Decompiler, Output};
-use bgh::features::{features, triggers::triggers, Feature};
+use bgh::features::subject::Subject;
+use bgh::features::triggers::{triggers, Trigger};
+use bgh::features::{features, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
 use bgh::packs;
+use bgh::dotnet::packed;
 use bgh::project::{fingerprint, Project};
 use bgh::signatures::Set;
 use std::collections::BTreeSet;
@@ -33,6 +36,8 @@ pub const PROJECT: &str = "--project-file";
 pub const DECISION: &str = "--decision";
 /// How to call the program in a bundle.
 pub const PROGRAM: &str = "--program-name";
+/// Which library of a .NET program that is only one file.
+pub const INSIDE: &str = "--inside";
 /// What to search.
 pub const TEXT: &str = "--text";
 
@@ -125,22 +130,47 @@ pub struct Request<'a> {
     pub asm: bool,
     pub function: Option<&'a str>,
     /// What to export.
-    feature: Option<&'a str>,
-    trigger: Option<&'a str>,
-    depth: Option<&'a str>,
+    pub feature: Option<&'a str>,
+    pub trigger: Option<&'a str>,
+    pub depth: Option<&'a str>,
     /// A bundle for an AI, with parts of this size.
-    for_ai: bool,
-    part_size: Option<&'a str>,
+    pub for_ai: bool,
+    pub part_size: Option<&'a str>,
     pub text: &'a str,
     /// Name of the file under study.
-    program: &'a str,
+    pub program: &'a str,
+    /// The libraries of a .NET program that is only one file.
+    pub packed: &'a [String],
+}
+
+/// The library to study in a .NET program that is only one file.
+struct Unpacked {
+    bytes: Vec<u8>,
+    /// Names of all the libraries.
+    names: Vec<String>,
+    symbols: Option<Vec<u8>>,
+}
+
+fn unpack(input: &[u8], wanted: Option<&str>) -> Result<Option<Unpacked>, String> {
+    let Some(files) = packed::files(input) else {
+        return if wanted.is_some() { Err("--inside is for .NET programs that contain their libraries, and this is not one".into()) } else { Ok(None) };
+    };
+    let names: Vec<String> = files.iter().filter(|f| f.is_library()).map(|f| f.name.clone()).collect();
+    let chosen = match wanted {
+        Some(name) => Some(packed::find(&files, name).ok_or_else(|| format!("no library `{name}` is inside. There are: {}", names.join(", ")))?),
+        None => packed::main(&files),
+    };
+    let Some(chosen) = chosen else { return Ok(None) };
+    let bytes = chosen.read(input).ok_or_else(|| format!("{}, inside this program, is damaged", chosen.name))?;
+    let symbols = chosen.name.rsplit_once('.').and_then(|n| packed::find(&files, &format!("{}.pdb", n.0))).and_then(|f| f.read(input));
+    Ok(Some(Unpacked { bytes, names, symbols }))
 }
 
 pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     let has = |flag: &str| request.iter().any(|a| a == flag);
     let value = |flag: &str| request.iter().position(|a| a == flag).and_then(|i| request.get(i + 1)).map(String::as_str);
-    let options =
-        Request { json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), feature: value("--feature"), trigger: value("--trigger"), depth: value("--depth"), for_ai: has("--for-ai"), part_size: value("--part-size"), program: value(PROGRAM).unwrap_or("program"), text: value(TEXT).unwrap_or_default() };
+    let mut options =
+        Request { packed: &[], json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), feature: value("--feature"), trigger: value("--trigger"), depth: value("--depth"), for_ai: has("--for-ai"), part_size: value("--part-size"), program: value(PROGRAM).unwrap_or("program"), text: value(TEXT).unwrap_or_default() };
     let command = request.first().map_or("", String::as_str);
     if command == "packs" {
         return Ok(list_packs(&options));
@@ -180,6 +210,12 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
         }
         return Ok(Answer { data: project.write().into_bytes(), ..Answer::default() });
     }
+    let unpacked = unpack(input, value(INSIDE))?;
+    if let Some(u) = &unpacked {
+        options.packed = &u.names;
+        symbols = symbols.or(u.symbols.as_deref().map(|s| (BESIDE, s)));
+    }
+    let input = unpacked.as_ref().map_or(input, |u| &u.bytes);
     let mut image = Image::load(input).map_err(|e| e.to_string())?;
     if command == "project-new" {
         return Ok(Answer { data: Project::new(input).write().into_bytes(), ..Answer::default() });
@@ -187,7 +223,7 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     if project.as_ref().is_some_and(|p| p.program != fingerprint(input)) {
         return Err("this project was made for another program, or another version of it".into());
     }
-    let mut warning = None;
+    let mut warning = packed::only_starts(input).then(|| "this program only starts a .NET library, a .dll file of the same name that has all the code: open that one".to_string());
     if let Some((how, symbols)) = symbols {
         match image.attach_symbols(symbols) {
             Ok(()) => {}
@@ -196,10 +232,7 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
         }
     }
     if image.dotnet.is_some() {
-        if project.is_some_and(|p| p != Project::new(input)) {
-            return Err("projects do not work on .NET programs yet".into());
-        }
-        return crate::managed::analyse(&image, fingerprint(input), command, &options);
+        return crate::managed::analyse(&image, &project.unwrap_or_else(|| Project::new(input)), command, &options);
     }
     let answer = analyse(image, sets, project.unwrap_or_else(|| Project::new(input)), command, &options)?;
     let warnings: Vec<String> = warning.into_iter().chain(answer.warning).collect();
@@ -231,13 +264,22 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             source(&program, decompile(&program, only.as_ref()), options)
         }
         "export" => export(&program, chosen, &summary, options)?,
-        "triggers" => crate::links::triggers(&program, options),
+        "triggers" => {
+            let decompiler = Decompiler::new(&program, None);
+            let found = triggers(&program, &decompiler, &decompiler.write());
+            let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+            crate::links::triggers(&found, &name, options)
+        }
         "view" => {
             let (view, refused) = crate::links::view(&program, summary);
             Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
         }
-        "features" => crate::links::features(&program, chosen, options),
-        "behaviours" => crate::links::behaviours(&program, options),
+        "features" | "behaviours" => {
+            let decompiler = Decompiler::new(&program, None);
+            let output = decompiler.write();
+            let subject = Subject::native(&program, &decompiler, &output);
+            if command == "features" { crate::links::features(&subject, chosen.map(|f| f.addr), options) } else { crate::links::behaviours(&subject, options) }
+        }
         "calls" => crate::links::calls(&program, chosen, options),
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
@@ -247,7 +289,7 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
 }
 
 /// A warning about decisions of the project that nothing can use.
-fn unusable(refused: &[String]) -> Option<String> {
+pub fn unusable(refused: &[String]) -> Option<String> {
     let lines: Vec<String> = refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -464,6 +506,20 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
     text(out)
 }
 
+pub const NOTHING_CHOSEN: &str = "`export` needs one of --feature, --trigger and --function";
+
+/// The feature that has this short name or this title.
+pub fn feature<'a>(all: &'a [Feature], name: &str) -> Result<&'a Feature, String> {
+    let same = |g: &&Feature| g.id.eq_ignore_ascii_case(name) || g.title.to_lowercase() == name.to_lowercase();
+    all.iter().find(same).ok_or(format!("no feature `{name}`. `bgh features` lists them"))
+}
+
+/// The trigger that has this short name, when its code is known.
+pub fn trigger<'a>(all: &'a [Trigger], id: &str) -> Result<&'a Trigger, String> {
+    let found = all.iter().find(|t| t.id == id).ok_or(format!("no trigger `{id}`. `bgh triggers` lists them"))?;
+    if found.answers.is_empty() { Err(format!("the code that `{id}` runs was not found")) } else { Ok(found) }
+}
+
 /// `bgh export`: a feature, a trigger or a function, with all that it needs.
 fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: &Request) -> Result<Answer, String> {
     let decompiler = Decompiler::new(program, None);
@@ -475,20 +531,14 @@ fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: 
         (Some(f), None, None) if own(f) => Alone { functions: BTreeSet::from([f.addr]), ..Alone::default() },
         (Some(f), None, None) => return Err(format!("{} belongs to a library or to the compiler", f.name)),
         (None, Some(name), None) => {
-            let same = |g: &&Feature| g.id.eq_ignore_ascii_case(name) || g.title.to_lowercase() == name.to_lowercase();
-            let all = features(program, &decompiler.write());
-            let found = all.iter().find(same).ok_or(format!("no feature `{name}`. `bgh features` lists them"))?;
-            Alone { functions: found.members.iter().map(|m| m.addr).collect(), ..Alone::default() }
+            let all = features(&Subject::native(program, &decompiler, &decompiler.write()));
+            Alone { functions: feature(&all, name)?.members.iter().map(|m| m.addr).collect(), ..Alone::default() }
         }
         (None, None, Some(id)) => {
             let all = triggers(program, &decompiler, &decompiler.write());
-            let found = all.iter().find(|t| t.id == id).ok_or(format!("no trigger `{id}`. `bgh triggers` lists them"))?;
-            if found.answers.is_empty() {
-                return Err(format!("the code that `{id}` runs was not found"));
-            }
-            found.alone()
+            trigger(&all, id)?.alone()
         }
-        _ => return Err("`export` needs one of --feature, --trigger and --function".into()),
+        _ => return Err(NOTHING_CHOSEN.into()),
     };
     alone.depth = options.depth.map(|d| d.parse().map_err(|_| format!("`{d}` is not a valid number"))).transpose()?;
     if options.for_ai {

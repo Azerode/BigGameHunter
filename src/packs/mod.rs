@@ -6,11 +6,11 @@ mod csharp;
 
 use crate::ctype::{CType, Prototype};
 use crate::decompile::Output;
+use crate::dotnet::needs::Selection;
 use crate::dotnet::Assembly;
 use crate::image::Image;
 use crate::model::Program;
 use crate::symbols::LibraryType;
-use std::collections::BTreeSet;
 
 /// Version of the `LanguagePack` contract.
 pub const CONTRACT: &str = "1.0";
@@ -85,8 +85,8 @@ pub trait ManagedPack: Sync {
     /// Estimates whether the source of the program was in this language.
     fn detect(&self, assembly: &Assembly) -> Detection;
 
-    /// Writes the program, or only the methods at these places in its list.
-    fn write(&self, assembly: &Assembly, only: Option<&BTreeSet<usize>>) -> Output;
+    /// Writes the program, or only a part of it.
+    fn write(&self, assembly: &Assembly, only: Option<&Selection>) -> Output;
 }
 
 static MANAGED: &[&dyn ManagedPack] = &[&csharp::CSharpPack];

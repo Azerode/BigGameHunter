@@ -7,6 +7,8 @@
 use super::body::all_uses;
 use super::machine::{follow, is_machine, started, Form};
 use super::locals::{mentioned_in, starts_with};
+use crate::dotnet::dynamic::prepare;
+pub use crate::dotnet::given::local_function as local_name;
 use crate::dotnet::code::Body;
 use crate::dotnet::lift::{lift, End, Lifted};
 use crate::dotnet::signature::{Signature, Type, TypeId};
@@ -32,12 +34,6 @@ pub fn closure_of(a: &Assembly, ty: &Type) -> Option<usize> {
         Type::Ref(t) | Type::Pointer(t) => closure_of(a, t),
         _ => None,
     }
-}
-
-/// The name of a function written inside a method: `<Method>g__Name|1_0`.
-pub fn local_name(name: &str) -> Option<&str> {
-    let rest = &name[name.find(">g__")? + 4..];
-    Some(rest.split('|').next().unwrap_or(rest))
 }
 
 /// Whether a method is a function that was inside another one. Those of other
@@ -186,7 +182,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
     /// that its object is that of the method around it.
     pub fn raw(&mut self, method: usize, same: bool) -> Result<(Body, Lifted, BTreeSet<VarId>), Refused> {
         let a = self.a;
-        let body = a.body(method).ok_or("a method without code")?;
+        let body = prepare(a, a.body(method).ok_or("a method without code")?);
         let mut lifted = lift(a, method, &body);
         let start = self.vars.len();
         let mut found = std::mem::take(&mut lifted.vars);
@@ -719,7 +715,7 @@ pub fn is_made(a: &Assembly, index: usize) -> bool {
 
 /// Whether the source has no trace of a type: all its methods went back to
 /// where they were.
-pub fn is_gone(a: &Assembly, index: usize, absorbed: &BTreeSet<usize>) -> bool {
+pub fn is_gone(a: &Assembly, index: usize, absorbed: &dyn Fn(usize) -> bool) -> bool {
     let trivial = |m: usize| matches!(a.methods[m].name.as_str(), ".ctor" | ".cctor");
-    is_made(a, index) && a.types[index].methods.clone().all(|m| trivial(m) || absorbed.contains(&m))
+    is_made(a, index) && a.types[index].methods.clone().all(|m| trivial(m) || absorbed(m))
 }

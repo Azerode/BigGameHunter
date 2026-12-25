@@ -515,8 +515,7 @@ impl App {
     fn proceed(&mut self, ctx: &egui::Context, action: Action) {
         let managed = self.document.as_ref().is_some_and(|d| d.view.managed);
         let action = match action {
-            Action::Ask(_) | Action::Structures if managed => Action::Refuse(NO_CHANGES),
-            Action::Alone(_) if managed => Action::Refuse("only the whole source of a .NET program can be exported for now"),
+            Action::Structures if managed => Action::Refuse(KNOWN_TYPES),
             a => a,
         };
         match action {
@@ -644,9 +643,6 @@ impl App {
             if let Some(d) = &self.document {
                 let line = self.lines.first().copied().unwrap_or(0);
                 let [rename, declare, comment] = asked;
-                if d.view.managed && (rename || declare || comment) {
-                    actions.push(Action::Refuse(NO_CHANGES));
-                }
                 let wanted = wishes(d, self.page, line, self.word.as_ref(), &self.edit.project);
                 actions.extend(wanted.rename.filter(|_| rename).map(Action::Ask));
                 actions.extend(wanted.declare.filter(|_| declare));
@@ -793,12 +789,12 @@ impl App {
         };
         entry(self.edit.can_undo(), "Undo", "Ctrl+Z", Action::Undo);
         entry(self.edit.can_redo(), "Redo", "Ctrl+Y", Action::Redo);
-        entry(self.document.is_some(), "Structures…", "", Action::Structures);
+        entry(self.document.as_ref().is_some_and(|d| !d.view.managed), "Structures…", "", Action::Structures);
         ui.weak("Right click on a name, an instruction\nor a function to change it.");
     }
 
     fn progress(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        if self.stale && self.loading.is_none() && ui.button("Update the C").on_hover_text("The last changes are not in it yet").clicked() {
+        if self.stale && self.loading.is_none() && ui.button(format!("Update the {}", self.document.as_ref().map_or("C", language))).on_hover_text("The last changes are not in it yet").clicked() {
             actions.push(Action::Update);
         }
         if let Some(e) = &self.exporting {
@@ -885,8 +881,8 @@ impl App {
                 let button = egui::Button::selectable(self.page == Page::Function(f), name).truncate();
                 let answer = left(ui, height, button);
                 answer.context_menu(|ui| {
-                    let word = Word { text: function.name.clone(), member: false };
-                    menu(ui, wishes(d, Page::Function(f), 0, Some(&word), &self.edit.project), &function.name, actions);
+                    let word = Some(Word { text: function.name.clone(), member: false }).filter(|_| !d.view.managed);
+                    menu(ui, wishes(d, Page::Function(f), 0, word.as_ref(), &self.edit.project), d.view.managed, &function.name, actions);
                 });
                 if answer.on_hover_text(format!("0x{:x}, found by: {}", function.addr, function.found)).clicked() {
                     actions.push(Action::Go(Page::Function(f), None));
@@ -935,7 +931,7 @@ impl App {
             answer.context_menu(|ui| {
                 if let Some((line, word)) = opened.as_ref() {
                     let title = word.as_ref().map_or("", |w| &w.text);
-                    menu(ui, wishes(d, page, *line, word.as_ref(), project), title, actions);
+                    menu(ui, wishes(d, page, *line, word.as_ref(), project), d.view.managed, title, actions);
                 }
             });
             if answer.clicked() {
@@ -993,9 +989,6 @@ impl App {
         });
         ui.separator();
         match self.tab {
-            Tab::Features | Tab::Triggers | Tab::Behaviours if d.view.managed => {
-                ui.label("Features, menus and behaviours are not searched in .NET programs yet.");
-            }
             Tab::Calls => calls(ui, d, self.page, actions),
             Tab::Features => features(ui, d, &mut self.feature, actions),
             Tab::Triggers if d.view.triggers.is_empty() => {
@@ -1061,7 +1054,7 @@ struct Wishes {
     alone: Option<u64>,
 }
 
-const NO_CHANGES: &str = "names and comments of .NET programs cannot be changed yet";
+const KNOWN_TYPES: &str = "the types of a .NET program are known, and cannot be changed";
 
 /// The language of the source that the window shows.
 fn language(d: &Document) -> &'static str {
@@ -1070,7 +1063,7 @@ fn language(d: &Document) -> &'static str {
 
 fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &Project) -> Wishes {
     if d.view.managed {
-        return Wishes::default();
+        return managed_wishes(d, page, line, word, project);
     }
     let own = match page {
         Page::Function(f) => Some(Target::Function(d.view.functions[f].addr)),
@@ -1078,7 +1071,7 @@ fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &
     };
     // Without a name, it is about the function itself.
     let target = match word {
-        Some(w) => edit::target(d, page, w),
+        Some(w) => edit::target(d, page, line, w),
         None => own.clone(),
     };
     let name = word.map_or_else(|| d.name(page).to_string(), |w| w.text.clone());
@@ -1102,7 +1095,25 @@ fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &
     Wishes { feature, alone, rename: target.map(|t| Question::Rename(t, name)), declare, comment }
 }
 
-fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
+/// The same for a .NET program, where the types are known.
+fn managed_wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &Project) -> Wishes {
+    let own = if let Page::Function(f) = page { d.whole_item(f) } else { None };
+    let (target, name) = match word {
+        Some(w) => (edit::target(d, page, line, w), w.text.clone()),
+        None => (own.map(edit::item), own.map(|i| i.name.clone()).unwrap_or_default()),
+    };
+    let named = if let Some(Target::Function(a)) = target { d.function(a) } else { None };
+    let feature = named.or_else(|| d.method(page, line)).map(|f| d.view.functions[f].addr);
+    Wishes {
+        rename: target.map(|t| Question::Rename(t, name)),
+        declare: Some(Action::Refuse(KNOWN_TYPES)),
+        comment: d.commented(page, line, |a| project.comments.contains_key(&a)),
+        feature,
+        alone: feature.filter(|a| d.function(*a).is_some_and(|f| d.view.functions[f].own)),
+    }
+}
+
+fn menu(ui: &mut Ui, wishes: Wishes, managed: bool, name: &str, actions: &mut Vec<Action>) {
     let rename = if name.is_empty() { "Rename the function…".to_string() } else { format!("Rename {name}…") };
     let entries = [
         (rename, "N", wishes.rename.map(Action::Ask)),
@@ -1110,7 +1121,7 @@ fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
         ("Comment…".to_string(), ";", wishes.comment.map(|a| Action::Ask(Question::Comment(a)))),
         ("Feature…".to_string(), "", wishes.feature.map(|a| Action::Ask(Question::Feature(a)))),
         ("Export with what it needs…".to_string(), "", wishes.alone.map(|a| Action::Alone(Part { option: "--function", value: format!("0x{a:x}"), for_ai: false }))),
-        ("Structures…".to_string(), "", Some(Action::Structures)),
+        ("Structures…".to_string(), "", Some(Action::Structures).filter(|_| !managed)),
     ];
     for (text, keys, action) in entries {
         if ui.add_enabled(action.is_some(), egui::Button::new(text).shortcut_text(keys)).clicked() {

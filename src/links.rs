@@ -4,7 +4,9 @@
 use crate::commands::{json, text, Answer, Request};
 use crate::json::Json;
 use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownInsn, View};
-use bgh::decompile::{decompile, Called, Decompiler, Hidden, Link, Output, SourceFile, Summary};
+use bgh::decompile::{decompile, Called, Decompiler, Link, Output, SourceFile, Summary};
+use bgh::features::subject::Subject;
+use bgh::features::triggers::Trigger;
 use bgh::features::{texts, traces, users};
 use bgh::model::{Function, Program};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,16 +17,11 @@ use std::fmt::Write as _;
 pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     let decompiler = Decompiler::new(program, None);
     let mut output = decompiler.write();
-    let features = bgh::features::features(program, &output);
-    let triggers = bgh::features::triggers::triggers(program, &decompiler, &output).into_iter().map(|t| Finding {
-        id: t.id,
-        group: t.group,
-        title: t.title,
-        note: String::new(),
-        places: t.answers.iter().map(|a| (a.function, a.at)).collect(),
-    });
-    let triggers = triggers.collect();
-    let behaviours = findings(program, &decompiler, &output);
+    let subject = Subject::native(program, &decompiler, &output);
+    let features = bgh::features::features(&subject);
+    let triggers = shown_triggers(bgh::features::triggers::triggers(program, &decompiler, &output));
+    let behaviours = findings(&subject);
+    drop(subject);
     let mut found = Vec::new();
     strings(program, &output, "", &mut found);
     let shown = |found: Vec<Found>| found.into_iter().map(|f| ShownData { addr: f.address.unwrap_or(0), text: f.text, users: f.users }).collect();
@@ -57,6 +54,8 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         strings,
         variables,
         calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
+        items: Vec::new(),
+        locals: Vec::new(),
         features,
         triggers,
         behaviours,
@@ -64,10 +63,22 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     (view, output.refused)
 }
 
+/// Triggers as the window shows them.
+pub fn shown_triggers(all: Vec<Trigger>) -> Vec<Finding> {
+    let shown = all.into_iter().map(|t| Finding {
+        id: t.id,
+        group: t.group,
+        title: t.title,
+        note: String::new(),
+        places: t.answers.iter().map(|a| (a.function, a.at)).collect(),
+    });
+    shown.collect()
+}
+
 /// Behaviours, traces and hidden texts, one after the other.
-pub fn findings(program: &Program, decompiler: &Decompiler, output: &Output) -> Vec<Finding> {
+pub fn findings(subject: &Subject) -> Vec<Finding> {
     let mut out = Vec::new();
-    for b in bgh::features::behaviours::behaviours(program, output, &decompiler.hidden) {
+    for b in bgh::features::behaviours::behaviours(subject) {
         let mut evidence: BTreeMap<String, BTreeSet<(u64, u64)>> = BTreeMap::new();
         for e in b.places.into_iter().flat_map(|p| p.evidence) {
             evidence.entry(e.text).or_default().insert((e.function, e.at));
@@ -76,13 +87,12 @@ pub fn findings(program: &Program, decompiler: &Decompiler, output: &Output) -> 
             out.push(Finding { id: b.id.clone(), group: b.title.clone(), title, note: b.why.clone(), places: places.into_iter().collect() });
         }
     }
-    let traces = traces::traces(program, output, &decompiler.hidden, &decompiler.contacts);
-    for t in traces {
+    for t in traces::traces(subject) {
         let group = traces::KINDS.iter().find(|k| k.0 == t.kind).map_or("", |k| k.1);
         let note = if t.made { "This text is not visible in the file" } else { "" };
         out.push(Finding { id: t.kind.into(), group: group.into(), title: one_line(&t.value), note: note.into(), places: t.places.into_iter().collect() });
     }
-    for h in own_hidden(program, decompiler) {
+    for h in subject.own_hidden() {
         out.push(Finding {
             id: "text".into(),
             group: "Texts made by the code".into(),
@@ -92,12 +102,6 @@ pub fn findings(program: &Program, decompiler: &Decompiler, output: &Output) -> 
         });
     }
     out
-}
-
-/// Texts that the code of the program makes, without those of libraries.
-fn own_hidden<'a>(program: &Program, decompiler: &'a Decompiler) -> Vec<&'a Hidden> {
-    let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
-    decompiler.hidden.iter().filter(|h| own.contains(&h.function)).collect()
 }
 
 fn insn(program: &Program, f: &Function, addr: u64, i: &bgh::x64::Insn) -> ShownInsn {
@@ -300,7 +304,7 @@ fn names(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Found
     }
     let placed = |a: &u64| program.image.section_at(*a).is_some_and(|s| !s.exec);
     for (addr, (name, size)) in program.objects.iter().filter(|o| placed(o.0) && matches(&o.1 .0)) {
-        let users = users(output, *addr, addr.saturating_add(*size.max(&1)));
+        let users = users(&output.uses, *addr, addr.saturating_add(*size.max(&1)));
         found.push(Found { kind: "variable", address: Some(*addr), text: name.clone(), functions: named(program, &users), users, line: None });
     }
 }
@@ -308,20 +312,19 @@ fn names(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Found
 /// Printable texts of the data that contain another one.
 fn strings(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Found>) {
     for (from, to, text) in texts(&program.image).into_iter().filter(|t| t.2.to_lowercase().contains(wanted)) {
-        let users = users(output, from, to);
+        let users = users(&output.uses, from, to);
         found.push(Found { kind: "string", address: Some(from), text: shorten(&format!("{text:?}")), functions: named(program, &users), users, line: None });
     }
 }
 
 /// `bgh features`: groups of functions and why they are there.
-pub fn features(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
-    let output = decompile(program, None);
-    let mut groups = bgh::features::features(program, &output);
+pub fn features(subject: &Subject, chosen: Option<u64>, options: &Request) -> Answer {
+    let mut groups = bgh::features::features(subject);
     if let Some(f) = chosen {
-        groups.iter_mut().for_each(|g| g.members.retain(|m| m.addr == f.addr));
+        groups.iter_mut().for_each(|g| g.members.retain(|m| m.addr == f));
         groups.retain(|g| !g.members.is_empty());
     }
-    let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+    let name = |a: u64| subject.name(a);
     if options.json {
         return json(Json::list(&groups, |g| {
             let members = Json::list(&g.members, |m| {
@@ -349,12 +352,9 @@ pub fn features(program: &Program, chosen: Option<&Function>, options: &Request)
 }
 
 /// `bgh triggers`: menus, buttons and others, and the code that they run.
-pub fn triggers(program: &Program, options: &Request) -> Answer {
-    let decompiler = Decompiler::new(program, None);
-    let found = bgh::features::triggers::triggers(program, &decompiler, &decompiler.write());
-    let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+pub fn triggers<'a>(found: &[Trigger], name: &dyn Fn(u64) -> &'a str, options: &Request) -> Answer {
     if options.json {
-        return json(Json::list(&found, |t| {
+        return json(Json::list(found, |t| {
             let answers = Json::list(&t.answers, |a| {
                 let calls = Json::list(&a.calls, |c| Json::Object(vec![("name", Json::text(name(*c))), ("address", Json::address(*c))]));
                 Json::Object(vec![("function", Json::text(name(a.function))), ("address", Json::address(a.at)), ("calls", calls)])
@@ -364,7 +364,7 @@ pub fn triggers(program: &Program, options: &Request) -> Answer {
     }
     let mut out = String::new();
     let mut group = "";
-    for t in &found {
+    for t in found {
         if t.group != group {
             let _ = writeln!(out, "{}{}", if out.is_empty() { "" } else { "\n" }, t.group);
             group = &t.group;
@@ -386,13 +386,11 @@ pub fn triggers(program: &Program, options: &Request) -> Answer {
 }
 
 /// `bgh behaviours`: what matters when a program may be harmful.
-pub fn behaviours(program: &Program, options: &Request) -> Answer {
-    let decompiler = Decompiler::new(program, None);
-    let output = decompiler.write();
-    let found = bgh::features::behaviours::behaviours(program, &output, &decompiler.hidden);
-    let traces = traces::traces(program, &output, &decompiler.hidden, &decompiler.contacts);
-    let hidden = own_hidden(program, &decompiler);
-    let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+pub fn behaviours(subject: &Subject, options: &Request) -> Answer {
+    let found = bgh::features::behaviours::behaviours(subject);
+    let traces = traces::traces(subject);
+    let hidden: Vec<_> = subject.own_hidden().collect();
+    let name = |a: u64| subject.name(a);
     if options.json {
         let place = |function: u64, at: u64| vec![("function", Json::text(name(function))), ("address", Json::address(at))];
         let found = Json::list(&found, |b| {

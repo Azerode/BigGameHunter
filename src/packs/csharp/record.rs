@@ -1,6 +1,7 @@
 //! Records: types whose text, comparison and copy the compiler writes.
 
-use super::body::{initial, name_variables, parameters, printer, Code, Writer};
+use super::names::valid;
+use super::body::{first_parameters, initial, name_variables, printer, Code, Writer};
 use super::declare::Declarer;
 use crate::dotnet::made::CLONE;
 use crate::dotnet::signature::Type;
@@ -75,8 +76,8 @@ impl Declarer<'_> {
         let t = &a.types[index];
         let mut out = BTreeSet::new();
         let mut stmts = code.stmts.iter();
-        for (i, name) in parameters(a, made_by).iter().enumerate() {
-            let Some(n) = t.properties.iter().position(|p| p.name == *name) else {
+        for (i, name) in first_parameters(a, made_by).iter().enumerate() {
+            let Some(n) = t.properties.iter().position(|p| valid(&p.name) == *name) else {
                 // The base record can have it.
                 t.base.as_ref().filter(|b| **b != Type::Object && !a.is_struct(index))?;
                 continue;

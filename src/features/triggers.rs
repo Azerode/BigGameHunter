@@ -32,7 +32,7 @@ pub struct Answer {
 
 impl Answer {
     /// The trigger runs the whole function.
-    fn whole(function: u64) -> Answer {
+    pub fn whole(function: u64) -> Answer {
         Answer { at: function, function, calls: vec![function], path: Vec::new() }
     }
 }
@@ -76,12 +76,17 @@ pub fn triggers(program: &Program, decompiler: &Decompiler, output: &Output) -> 
             out.push(trigger("signal", &id, "signals", &title, vec![Answer::whole(c.function)]));
         }
     }
-    let mut seen = BTreeSet::new();
-    out.retain(|t| seen.insert(t.id.clone()));
+    distinct(&mut out);
     out
 }
 
-fn trigger(kind: &str, id: &str, group: &str, title: &str, answers: Vec<Answer>) -> Trigger {
+/// Keeps the first of the triggers that share a name.
+pub fn distinct(all: &mut Vec<Trigger>) {
+    let mut seen = BTreeSet::new();
+    all.retain(|t| seen.insert(t.id.clone()));
+}
+
+pub fn trigger(kind: &str, id: &str, group: &str, title: &str, answers: Vec<Answer>) -> Trigger {
     Trigger { id: format!("{kind}-{id}"), group: group.to_string(), title: title.to_string(), answers }
 }
 

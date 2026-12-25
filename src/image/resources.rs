@@ -290,7 +290,8 @@ fn keys(r: Reader) -> Read<Vec<Key>> {
     }
 }
 
-fn shortcut(flags: u16, key: u16) -> String {
+/// Flags of Windows: 1 for a key rather than a letter, 4 Shift, 8 Ctrl, 16 Alt.
+pub fn shortcut(flags: u16, key: u16) -> String {
     let mut out = String::new();
     for (bit, name) in [(8, "Ctrl+"), (16, "Alt+"), (4, "Shift+")] {
         if flags & bit != 0 {

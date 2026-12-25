@@ -11,7 +11,7 @@ pub enum TypeId {
     Library(usize),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub enum Type {
     Void,
     Bool,
@@ -31,6 +31,9 @@ pub enum Type {
     U,
     Text,
     Object,
+    /// An object whose members are only looked for when the program runs. The
+    /// intermediate code does not make a difference, so it is equal to `Object`.
+    Dynamic,
     /// What `__makeref` gives.
     Reference,
     Named(TypeId, Vec<Type>),
@@ -46,6 +49,40 @@ pub enum Type {
     /// The type of `null`.
     Null,
     Unknown,
+}
+
+impl PartialEq for Type {
+    fn eq(&self, other: &Type) -> bool {
+        use Type::*;
+        match (self, other) {
+            (Object | Dynamic, Object | Dynamic) => true,
+            (Named(a, x), Named(b, y)) => a == b && x == y,
+            (Var(a), Var(b)) | (MethodVar(a), MethodVar(b)) => a == b,
+            (Array(a, m), Array(b, n)) => m == n && a == b,
+            (Ref(a), Ref(b)) | (Pointer(a), Pointer(b)) => a == b,
+            (Function(a), Function(b)) => a == b,
+            // The others have nothing inside.
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
+impl Eq for Type {}
+
+impl std::hash::Hash for Type {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        use Type::*;
+        let kind = if let Dynamic = self { &Object } else { self };
+        std::mem::discriminant(kind).hash(state);
+        match self {
+            Named(id, args) => (id, args).hash(state),
+            Var(n) | MethodVar(n) => n.hash(state),
+            Array(t, n) => (t, n).hash(state),
+            Ref(t) | Pointer(t) => t.hash(state),
+            Function(s) => s.hash(state),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -64,7 +101,15 @@ pub struct Signature {
     pub marks: Vec<TypeId>,
 }
 
+/// The way to call what is only known when the program runs. .NET has no such
+/// number.
+pub const DYNAMIC: u8 = 0xf0;
+
 impl Type {
+    pub fn is_dynamic(&self) -> bool {
+        matches!(self, Type::Dynamic)
+    }
+
     pub fn is_integer(&self) -> bool {
         use Type::*;
         matches!(self, I1 | U1 | I2 | U2 | I4 | U4 | I8 | U8 | I | U)

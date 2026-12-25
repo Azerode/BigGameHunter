@@ -1,13 +1,14 @@
 //! The code of a method, from its instructions to its statements.
 
 use super::coerce::Typer;
+use super::late;
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
 use super::sugar::Sugar;
 use super::locals::{declare_inside, mentioned, mentioned_in, natural, unique, Places};
 use super::names::{valid, Names, Scope};
-use super::print::{mark_given, Printer};
+use super::print::{mark_given, Made, Printer};
 use crate::decompile::guarded;
 use crate::dotnet::flow::structure;
 use crate::dotnet::lift::AGAIN;
@@ -17,7 +18,7 @@ use crate::dotnet::simplify::{simplify, uses_var};
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, Member, MethodRef};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A method ready to be written.
 #[derive(Default)]
@@ -41,6 +42,16 @@ pub struct Code {
     pub refused: Option<Refused>,
     /// It waits for results.
     pub is_async: bool,
+    /// It only says that the method exists.
+    pub is_stub: bool,
+}
+
+impl Code {
+    /// A method without what it does.
+    pub fn stub(method: usize, addr: u64) -> Code {
+        let stmts = vec![Stmt::Throw(Some(Expr::new(Kind::Null, Type::Null, 0)), 0)];
+        Code { method, addr, stmts, is_stub: true, ..Code::default() }
+    }
 }
 
 /// Whether a method returns `ref readonly`.
@@ -48,8 +59,32 @@ pub fn readonly_result(a: &Assembly, method: usize) -> bool {
     a.methods[method].result.as_ref().is_some_and(|r| a.has_attribute(crate::dotnet::tables::PARAM, r.row, "System.Runtime.CompilerServices", "IsReadOnlyAttribute"))
 }
 
-/// The names of the parameters of a method.
+/// The names of the parameters of a method, with those that the project gives.
 pub fn parameters(a: &Assembly, method: usize) -> Vec<String> {
+    let mut names = first_parameters(a, method);
+    let m = &a.methods[method];
+    let def = &a.types[m.owner];
+    if m.name == ".ctor" && !a.given.properties.is_empty() {
+        // Those of a record have the names of its properties.
+        for (n, p) in def.properties.iter().enumerate() {
+            if let (Some(name), Some(at)) = (a.given.properties.get(&(m.owner, n)), names.iter().position(|o| *o == valid(&p.name))) {
+                names[at] = valid(name);
+            }
+        }
+    }
+    let is_part = def.properties.iter().any(|p| [p.getter, p.setter].contains(&Some(method))) || def.events.iter().any(|e| [e.add, e.remove].contains(&Some(method)));
+    // `value` has no other name.
+    for (old, new) in a.given.locals.get(&method).into_iter().flatten().filter(|_| !is_part) {
+        let new = valid(new);
+        if let Some(at) = names.iter().position(|n| n == old).filter(|_| !names.contains(&new)) {
+            names[at] = new;
+        }
+    }
+    names
+}
+
+/// The names that the program itself has for the parameters of a method.
+pub fn first_parameters(a: &Assembly, method: usize) -> Vec<String> {
     let mut taken = HashSet::new();
     let m = &a.methods[method];
     let name = |i: usize| m.params.get(i).map(|p| p.name.as_str()).filter(|n| !n.is_empty()).map_or(format!("a{}", i + 1), valid);
@@ -96,6 +131,7 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
         h.check(&stmts)?;
     }
     h.place_locals(&mut stmts);
+    late::restore(&mut stmts, &mut h.vars);
     let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), is_async, ..Code::default() };
     if h.a.methods[method].name == ".ctor" {
         take_first(h.a, &mut code, &mut stmts);
@@ -584,12 +620,26 @@ fn is_alone(l: &Lambda, around: &BTreeSet<VarId>) -> bool {
     used.is_subset(&known)
 }
 
-/// The text of a value that a field receives, from the code that gives it.
-pub fn initial_text<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &Code, value: &Expr) -> String {
+/// A value that a field receives as soon as it exists.
+pub struct Initial {
+    pub text: String,
+    /// The constructor that gives it, and its instructions.
+    pub method: usize,
+    pub places: Vec<u64>,
+    pub calls: Vec<Made>,
+}
+
+/// Reads the value that a field receives from the code that gives it.
+pub fn initial_value<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &Code, value: &Expr) -> Initial {
     let mut only = Code { method: code.method, addr: code.addr, vars: code.vars.clone(), stmts: vec![Stmt::Do(value.clone())], ..Code::default() };
     let shown = name_variables(a, names, &mut only);
-    let [Stmt::Do(value)] = &only.stmts[..] else { return String::new() };
-    printer(a, names, &only, shown).text(value)
+    let p = printer(a, names, &only, shown);
+    let (mut text, mut places) = (String::new(), Vec::new());
+    if let [Stmt::Do(value)] = &only.stmts[..] {
+        text = p.text(value);
+        places = Writer::new(&p, code.addr).places([value]);
+    }
+    Initial { text, method: code.method, places, calls: p.calls.take() }
 }
 
 /// The value that a field receives before the constructor of the base class.
@@ -674,6 +724,7 @@ impl Naming<'_, '_> {
             s.walk(&mut |s| {
                 if let Stmt::Local(l) = s {
                     let name = local_name(&self.a.methods[l.method].name).unwrap_or("Local");
+                    let name = self.a.given.methods.get(&l.method).map_or(name, String::as_str);
                     self.locals.insert(l.method, unique(name, taken));
                 }
             });
@@ -700,14 +751,21 @@ fn drop_openings(code: &mut Vec<Stmt>) {
 /// Declares and names the variables of a method.
 pub fn name_variables(a: &Assembly, names: &Names, code: &mut Code) -> (Vec<String>, HashSet<String>) {
     let params = parameters(a, code.method);
-    let mut taken: HashSet<String> = params.iter().cloned().collect();
     let owner = a.methods[code.method].owner;
     let def = &a.types[owner];
     // Names that belong to members would hide them.
-    taken.extend(def.fields.clone().map(|f| names.fields[f].clone()));
-    taken.extend(def.methods.clone().map(|m| names.methods[m].clone()));
-    taken.extend(names.properties[owner].iter().chain(&names.events[owner]).cloned());
-    taken.extend(def.nested.iter().map(|n| names.type_name(*n).to_string()));
+    let mut members: HashSet<String> = def.fields.clone().map(|f| names.fields[f].clone()).collect();
+    members.extend(def.methods.clone().map(|m| names.methods[m].clone()));
+    members.extend(names.properties[owner].iter().chain(&names.events[owner]).cloned());
+    members.extend(def.nested.iter().map(|n| names.type_name(*n).to_string()));
+    let mut taken = members.clone();
+    taken.extend(params.iter().cloned());
+    if a.given.has_names() {
+        // The project knows the variables by the names that they have without
+        // it, so these cannot depend on it.
+        taken = first_members(a, owner);
+        taken.extend(first_parameters(a, code.method));
+    }
     let mut n = Naming { a, vars: &code.vars, given: HashMap::new(), in_for: BTreeSet::new(), locals: HashMap::new() };
     n.scope(&mut code.stmts, &code.own, &mut taken);
     let Naming { mut given, in_for, locals, .. } = n;
@@ -718,8 +776,69 @@ pub fn name_variables(a: &Assembly, names: &Names, code: &mut Code) -> (Vec<Stri
         Origin::Param(n) => params.get(n).cloned().unwrap_or_else(|| "_".into()),
         _ => given.remove(&v).unwrap_or_else(|| "_".into()),
     });
-    let out = out.collect();
+    let mut out: Vec<String> = out.collect();
+    if a.given.has_names() {
+        rename_variables(a, names, code, &members, &mut out);
+    }
     (out, params.into_iter().collect())
+}
+
+/// The names of the members of a type without the project.
+fn first_members(a: &Assembly, owner: usize) -> HashSet<String> {
+    let def = &a.types[owner];
+    let fields = def.fields.clone().map(|f| &a.fields[f].name);
+    let methods = def.methods.clone().map(|m| &a.methods[m].name);
+    let parts = def.properties.iter().map(|p| &p.name).chain(def.events.iter().map(|e| &e.name));
+    let own = fields.chain(methods).chain(parts).map(|n| valid(n.rsplit_once('.').map_or(n, |n| n.1)));
+    own.chain(def.nested.iter().map(|n| valid(super::names::bare(&a.types[*n].name).0))).collect()
+}
+
+/// Gives the names of the project to the variables of a method.
+fn rename_variables(a: &Assembly, names: &Names, code: &Code, members: &HashSet<String>, shown: &mut [String]) {
+    let none = BTreeMap::new();
+    let given = a.given.locals.get(&code.method).unwrap_or(&none);
+    let first = first_parameters(a, code.method);
+    let params = parameters(a, code.method);
+    let is_param = |v: usize| matches!(code.vars[v].origin, Origin::This | Origin::Param(_));
+    let before: Vec<String> = shown.to_vec();
+    for (old, new) in given {
+        let name = valid(new);
+        let mut found = first.iter().zip(&params).any(|(f, p)| f == old && *p == name);
+        let places: Vec<usize> = (0..before.len()).filter(|v| before[*v] == *old && !is_param(*v)).collect();
+        // Those that change at the same time can exchange their names.
+        let is_free = !members.contains(&name) && !shown.contains(&name) || given.contains_key(&name) && !given.iter().any(|(o, n)| o != old && n == new);
+        if !places.is_empty() && is_free {
+            places.into_iter().for_each(|v| shown[v] = name.clone());
+            found = true;
+        }
+        if found {
+            names.renamed.borrow_mut().insert((code.method, old.clone()));
+        }
+    }
+    // Something else can now have the name of a variable.
+    let mut taken: HashSet<String> = members.iter().chain(&params).chain(shown.iter()).cloned().collect();
+    let clashes: BTreeSet<usize> = (0..shown.len()).filter(|v| !is_param(*v) && shown[*v] != "_" && (members.contains(&shown[*v]) || params.contains(&shown[*v]))).collect();
+    let mut other: HashMap<String, String> = HashMap::new();
+    for v in clashes {
+        let name = shown[v].clone();
+        shown[v] = other.entry(name.clone()).or_insert_with(|| unique(&name, &mut taken)).clone();
+    }
+}
+
+/// The instructions of the methods inside an expression that are written on the
+/// same line.
+fn inside(e: &Expr, out: &mut Vec<u64>) {
+    e.walk(&mut |e| {
+        let Kind::Lambda(l) = &e.kind else { return };
+        match &l.body[..] {
+            [] => out.push(l.addr),
+            [Stmt::Return(Some(e), _) | Stmt::Do(e)] => {
+                e.walk(&mut |e| out.push(l.addr + u64::from(e.at)));
+                inside(e, out);
+            }
+            _ => {}
+        }
+    });
 }
 
 impl<'p, 'a> Writer<'p, 'a> {
@@ -727,21 +846,39 @@ impl<'p, 'a> Writer<'p, 'a> {
         Writer { p, addr }
     }
 
+    /// A number, or the place of a text.
+    fn constant(&self, e: &Expr) -> Option<u64> {
+        match &e.kind {
+            Kind::Int(n) => Some(*n as u64),
+            Kind::Null => Some(0),
+            Kind::Text(_) => Some(self.addr + u64::from(e.at)),
+            Kind::Convert { from, .. } | Kind::Cast(from) | Kind::Boxed(from) => self.constant(from),
+            _ => None,
+        }
+    }
+
     /// Addresses of the instructions behind some expressions.
-    pub fn places<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
+    pub fn places<'e>(&self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
         let mut out = Vec::new();
+        let given = |all: &[Expr]| all.iter().map(|e| self.constant(e)).collect::<Vec<_>>();
         for e in exprs {
+            // What the place that comes next receives.
+            let mut received = None;
             e.walk(&mut |e| {
+                let value = received.take();
                 let at = self.addr + u64::from(e.at);
                 out.push(at);
                 let mut calls = self.p.calls.borrow_mut();
                 match &e.kind {
-                    Kind::Call(c) => calls.push((at, c.method.clone())),
-                    Kind::New(m, _) | Kind::Function(_, m) => calls.push((at, (**m).clone())),
-                    Kind::Property(p) => calls.push((at, p.method.clone())),
+                    Kind::Call(c) => calls.push((at, c.method.clone(), given(&c.args))),
+                    Kind::New(m, args) => calls.push((at, (**m).clone(), given(args))),
+                    Kind::Function(_, m) => calls.push((at, (**m).clone(), Vec::new())),
+                    Kind::Property(p) => calls.push((at, p.method.clone(), given(&p.args).into_iter().chain(value).collect())),
+                    Kind::Assign(_, v) => received = Some(self.constant(v)),
                     _ => {}
                 }
             });
+            inside(e, &mut out);
         }
         out
     }

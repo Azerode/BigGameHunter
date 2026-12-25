@@ -124,6 +124,10 @@ impl Typer<'_> {
             }
             return;
         }
+        // Only `dynamic` values convert an object, with what it is by then.
+        if matches!(&e.kind, Kind::Convert { from, .. } if from.ty == Type::Object) {
+            return;
+        }
         for p in e.parts_mut() {
             self.fix(p);
         }
@@ -151,6 +155,10 @@ impl Typer<'_> {
     }
 
     fn fix_own(&self, e: &mut Expr) {
+        // These only know what to do when the program runs.
+        if e.ty.is_dynamic() && matches!(e.kind, Kind::Binary { .. } | Kind::Compare { .. } | Kind::Neg(_) | Kind::BitNot(_) | Kind::Not(_)) {
+            return;
+        }
         let taken = |e: &mut Expr| std::mem::replace(e, Expr::int(0, 0));
         match &mut e.kind {
             Kind::Var(v) => e.ty = self.vars[*v].ty.clone(),
@@ -279,6 +287,7 @@ impl Typer<'_> {
         let at = e.at;
         let right = match &e.ty {
             Type::Bool => return e,
+            Type::Dynamic if matches!(e.kind, Kind::Cast(_)) => return Expr::new(Kind::Truth(e.boxed()), Type::Bool, at),
             Type::R4 | Type::R8 => Expr::new(Kind::Float(0.0), e.ty.clone(), at),
             t if t.is_primitive() => Expr::new(Kind::Int(0), t.clone(), at),
             t if self.is_enum(t) => Expr::new(Kind::Int(0), t.clone(), at),

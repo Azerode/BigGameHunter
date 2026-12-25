@@ -5,16 +5,23 @@
 pub mod attributes;
 pub mod code;
 pub mod disasm;
+pub mod dynamic;
 pub mod flow;
+pub mod given;
 pub mod lift;
 pub mod made;
 pub mod names;
+pub mod needs;
+pub mod packed;
+pub mod setup;
 pub mod shape;
 pub mod signature;
 pub mod simplify;
 pub mod tables;
 pub mod tree;
+pub mod triggers;
 mod unless;
+pub mod whole;
 
 use crate::image::{Arch, Image};
 use code::Body;
@@ -159,10 +166,16 @@ pub struct Assembly<'a> {
     pub image: &'a Image,
     pub flags: u32,
     pub tables: Tables,
+    /// Address of the tables in the program.
+    metadata: u64,
     pub name: String,
     pub libraries: Vec<String>,
     pub types: Vec<TypeDef>,
     pub library_types: Vec<LibraryType>,
+    /// Types that only help to do operations on `dynamic` values.
+    pub described: BTreeSet<usize>,
+    /// Names that the code only looks for when it runs.
+    pub late: BTreeSet<String>,
     /// The type of each row of `TypeRef`.
     refs: Vec<Type>,
     pub fields: Vec<Field>,
@@ -179,6 +192,8 @@ pub struct Assembly<'a> {
     local_names: BTreeMap<u32, Vec<LocalName>>,
     /// The method where the program starts.
     pub entry: Option<usize>,
+    /// What a project changes.
+    pub given: given::Given,
 }
 
 struct Known<'a> {
@@ -222,6 +237,8 @@ impl<'a> Assembly<'a> {
             libraries: (1..=count(tables::ASSEMBLY_REF)).map(|r| tables.text(tables::ASSEMBLY_REF, r, 6)).collect(),
             types: Vec::new(),
             library_types,
+            described: BTreeSet::new(),
+            late: BTreeSet::new(),
             refs,
             fields: Vec::new(),
             methods: Vec::new(),
@@ -232,6 +249,8 @@ impl<'a> Assembly<'a> {
             local_names: names::load(image),
             entry: None,
             tables,
+            metadata,
+            given: given::Given::default(),
         };
         if out.name.is_empty() {
             out.name = out.tables.text(tables::MODULE, 1, 1).trim_end_matches(".dll").trim_end_matches(".exe").to_string();
@@ -239,10 +258,16 @@ impl<'a> Assembly<'a> {
         out.index();
         out.load_fields();
         out.load_methods();
-        out.find_addresses(metadata);
+        out.find_addresses();
         out.load_types();
         out.load_members();
+        // Even an empty program has one, for what is in no other.
+        if out.types.is_empty() {
+            return Err("this .NET program has no types".into());
+        }
+        out.mark_dynamic();
         out.find_values();
+        out.find_described();
         let entry = Row::of_token(entry);
         let own = entry.table == tables::METHOD && flags & 0x10 == 0 && (1..=out.methods.len()).contains(&(entry.row as usize));
         out.entry = own.then(|| entry.row as usize - 1);
@@ -516,6 +541,7 @@ impl<'a> Assembly<'a> {
         let (ty, _) = self.read(t.blob(row.table, row.row, 2), |s| s.field())?;
         let name = t.text(row.table, row.row, 1);
         let own = self.own(&owner).and_then(|d| d.fields.clone().find(|f| self.fields[*f].name == name));
+        let ty = own.map(|f| &self.fields[f].ty).filter(|t| **t == ty).cloned().unwrap_or(ty);
         Some(FieldRef { ty: ty.with(owner.generic_args(), &[]), owner, name, own })
     }
 
@@ -547,6 +573,8 @@ impl<'a> Assembly<'a> {
                     m.name == name && m.signature.params == signature.params && m.signature.returns == signature.returns && m.signature.generics == signature.generics
                 };
                 let own = self.own(&owner).and_then(|d| d.methods.clone().find(same));
+                // It says more than the call.
+                let signature = own.map(|m| &self.methods[m].signature).filter(|s| **s == signature).cloned().unwrap_or(signature);
                 Some(MethodRef { owner, name, signature, args: Vec::new(), own })
             }
             tables::METHOD_SPEC => {
@@ -650,10 +678,14 @@ impl<'a> Assembly<'a> {
         *self.addresses.get(method)?
     }
 
-    fn find_addresses(&mut self, metadata: u64) {
+    /// Address of a row of a table in the file.
+    pub fn row_address(&self, table: u8, index: usize) -> u64 {
+        self.metadata.wrapping_add(self.tables.place(table, index as u32 + 1) as u64)
+    }
+
+    fn find_addresses(&mut self) {
         let mut seen = BTreeSet::new();
-        let row = |m: usize| metadata.wrapping_add(self.tables.place(tables::METHOD, m as u32 + 1) as u64);
-        let all = (0..self.methods.len()).map(|m| self.start(m).map(|at| if seen.insert(at) { at } else { row(m) }));
+        let all = (0..self.methods.len()).map(|m| self.start(m).map(|at| if seen.insert(at) { at } else { self.row_address(tables::METHOD, m) }));
         self.addresses = all.collect();
     }
 
@@ -684,14 +716,27 @@ impl<'a> Assembly<'a> {
     /// Full name of a method, as errors of .NET write it: `Space.Type.Method`.
     pub fn title(&self, method: usize) -> String {
         let m = &self.methods[method];
-        if m.owner == 0 { m.name.clone() } else { format!("{}.{}", self.type_title(TypeId::Own(m.owner)), m.name) }
+        let name = self.method_name(method);
+        if m.owner == 0 { name.to_string() } else { format!("{}.{name}", self.type_title(TypeId::Own(m.owner))) }
     }
 
     pub fn type_title(&self, id: TypeId) -> String {
+        self.title_with(id, true)
+    }
+
+    /// The full name of a type, as the program itself has it.
+    pub fn first_title(&self, id: TypeId) -> String {
+        self.title_with(id, false)
+    }
+
+    fn title_with(&self, id: TypeId, given: bool) -> String {
         let (space, name, outer) = self.names_of(id);
+        let given_name = if let (TypeId::Own(i), true) = (id, given) { self.given.types.get(&i) } else { None };
+        // The number of generic parameters stays.
+        let name = given_name.map_or(name.to_string(), |n| format!("{n}{}", name.find('`').map_or("", |i| &name[i..])));
         match outer {
-            Some(o) => format!("{}.{name}", self.type_title(o)),
-            None if space.is_empty() => name.to_string(),
+            Some(o) => format!("{}.{name}", self.title_with(o, given)),
+            None if space.is_empty() => name,
             None => format!("{space}.{name}"),
         }
     }

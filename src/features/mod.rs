@@ -2,18 +2,17 @@
 //! evidence for each one. `rules.txt` says what tells a feature.
 
 pub mod behaviours;
+pub mod subject;
 pub mod traces;
 pub mod triggers;
 
-use crate::decompile::Output;
 use crate::image::Image;
-use crate::machine::Operand;
-use crate::model::Program;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+use subject::{Subject, Text};
 
 /// Shortest string worth showing.
-pub const SHORTEST: usize = 4;
+pub(crate) const SHORTEST: usize = 4;
 
 /// Shows a feature on its own. One string does not.
 const ENOUGH: u32 = 2;
@@ -140,10 +139,16 @@ pub fn texts(image: &Image) -> Vec<(u64, u64, String)> {
 }
 
 /// Functions that use an address between two others.
-pub fn users(output: &Output, start: u64, end: u64) -> Vec<u64> {
-    let first = output.uses.partition_point(|u| u.0 < start);
-    let functions: BTreeSet<u64> = output.uses[first..].iter().take_while(|u| u.0 < end).map(|u| u.1).collect();
+pub fn users(uses: &[(u64, u64)], start: u64, end: u64) -> Vec<u64> {
+    let first = uses.partition_point(|u| u.0 < start);
+    let functions: BTreeSet<u64> = uses[first..].iter().take_while(|u| u.0 < end).map(|u| u.1).collect();
     functions.into_iter().collect()
+}
+
+/// The numbers that the rules look for in the code.
+pub(crate) fn numbers() -> &'static BTreeSet<u32> {
+    static NUMBERS: OnceLock<BTreeSet<u32>> = OnceLock::new();
+    NUMBERS.get_or_init(|| rules().iter().flat_map(|r| r.numbers.iter().flat_map(|n| n.1.iter().copied())).collect())
 }
 
 /// What direct evidence says about one function and one feature.
@@ -165,9 +170,7 @@ impl Shown {
 type Direct = BTreeMap<(u64, usize), Shown>;
 
 struct Map<'a> {
-    program: &'a Program,
-    output: &'a Output,
-    own: BTreeSet<u64>,
+    subject: &'a Subject<'a>,
     /// Own functions that each own function calls, or gives the address of.
     down: BTreeMap<u64, BTreeSet<u64>>,
     up: BTreeMap<u64, BTreeSet<u64>>,
@@ -175,15 +178,15 @@ struct Map<'a> {
 
 impl Map<'_> {
     fn calls(&self, direct: &mut Direct) {
-        let imports = self.program.image.imports.values();
-        let libraries: BTreeMap<&str, String> = imports.map(|i| (i.name.as_str(), i.library.to_lowercase())).collect();
-        let mut known: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut known: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
         let mut places: BTreeMap<(u64, usize, &str), Vec<String>> = BTreeMap::new();
         // A function of the program can have the name of one of a library.
-        for c in self.output.calls.iter().filter(|c| self.own.contains(&c.from) && c.to.is_none_or(|t| !self.own.contains(&t))) {
-            let features = known.entry(&c.name).or_insert_with(|| {
-                let names = variants(&c.name);
-                let library = libraries.get(c.name.as_str());
+        for c in self.subject.outside() {
+            let features = known.entry((&c.name, &c.takes)).or_insert_with(|| {
+                let full = c.full_name();
+                let mut names = variants(&c.name);
+                names.push(&full);
+                let library = self.subject.libraries.get(&c.name);
                 let named = |all: &[&str]| all.iter().any(|p| names.iter().any(|n| fits(p, n)));
                 let shows = |r: &Rule| named(&r.calls) && !named(&r.except) || library.is_some_and(|l| r.libraries.iter().any(|p| fits(p, l)));
                 rules().iter().enumerate().filter(|r| shows(r.1)).map(|r| r.0).collect()
@@ -200,24 +203,22 @@ impl Map<'_> {
     }
 
     fn data(&self, direct: &mut Direct) {
-        for (start, end, text) in texts(&self.program.image) {
+        for Text { text, places, .. } in &self.subject.texts {
             let lower = text.to_lowercase();
             let shows = |t: &String| t.strip_prefix('^').map_or_else(|| lower.contains(t.as_str()), |t| lower.starts_with(t));
             for (i, _) in rules().iter().enumerate().filter(|r| r.1.texts.iter().any(shows)) {
                 let short: String = text.chars().take(60).collect();
                 let more = if short.len() < text.len() { "…" } else { "" };
-                for function in users(self.output, start, end) {
-                    direct.entry((function, i)).or_default().add(1, format!("uses the text {short:?}{more}"));
+                for (function, _) in places {
+                    direct.entry((*function, i)).or_default().add(1, format!("uses the text {short:?}{more}"));
                 }
             }
         }
-        for s in &self.program.image.sections {
-            let bytes = self.program.image.bytes_at(s.addr);
-            let bytes = &bytes[..bytes.len().min(usize::try_from(s.size).unwrap_or(usize::MAX))];
+        for (first, bytes) in &self.subject.data {
             for (i, rule) in rules().iter().enumerate() {
                 for (name, table) in &rule.tables {
-                    for start in find(bytes, table).map(|at| s.addr + at as u64) {
-                        for function in users(self.output, start, start + table.len() as u64) {
+                    for start in find(bytes, table).map(|at| first + at as u64) {
+                        for function in users(&self.subject.uses, start, start + table.len() as u64) {
                             direct.entry((function, i)).or_default().add(ENOUGH, format!("uses the table of {name} at 0x{start:x}"));
                         }
                     }
@@ -227,16 +228,7 @@ impl Map<'_> {
     }
 
     fn numbers(&self, direct: &mut Direct) {
-        let looked: BTreeSet<u32> = rules().iter().flat_map(|r| r.numbers.iter().flat_map(|n| n.1.iter().copied())).collect();
-        for addr in &self.own {
-            let operands = self.program.functions[addr].instructions().flat_map(|i| &i.operands);
-            let seen: BTreeSet<u32> = operands
-                .filter_map(|o| match o {
-                    Operand::Imm(v) => Some(*v as u32),
-                    _ => None,
-                })
-                .filter(|v| looked.contains(v))
-                .collect();
+        for (addr, seen) in &self.subject.numbers {
             for (i, rule) in rules().iter().enumerate().filter(|_| !seen.is_empty()) {
                 for (name, _) in rule.numbers.iter().filter(|n| n.1.iter().all(|v| seen.contains(v))) {
                     direct.entry((*addr, i)).or_default().add(ENOUGH, format!("contains the numbers of {name}"));
@@ -246,7 +238,7 @@ impl Map<'_> {
     }
 
     fn names(&self, functions: &BTreeSet<u64>) -> String {
-        let names: Vec<&str> = functions.iter().take(MOST_PLACES).map(|f| self.program.functions[f].name.as_str()).collect();
+        let names: Vec<&str> = functions.iter().take(MOST_PLACES).map(|f| self.subject.name(*f)).collect();
         let more = if functions.len() > MOST_PLACES { " and others" } else { "" };
         format!("{}{more}", names.join(", "))
     }
@@ -258,7 +250,7 @@ impl Map<'_> {
         // Up: it is mostly made of functions of one feature. Something must
         // call it, or the start of the program would belong to one.
         let mut found = Vec::new();
-        for f in self.own.iter().filter(|f| !features.contains_key(f) && self.up.contains_key(f)) {
+        for f in self.subject.own.iter().filter(|f| !features.contains_key(f) && self.up.contains_key(f)) {
             let below = self.down.get(f).unwrap_or(&nothing);
             let mut count: BTreeMap<usize, usize> = BTreeMap::new();
             below.iter().filter_map(|b| features.get(b)).flatten().for_each(|i| *count.entry(*i).or_default() += 1);
@@ -280,7 +272,7 @@ impl Map<'_> {
             let shown = direct.get(&(*f, *i)).map_or(1, |s| s.evidence.len());
             self.down.get(f).map_or(0, BTreeSet::len) <= 2 * shown + 2
         };
-        let mut left: Vec<u64> = self.own.iter().filter(|f| !features.contains_key(f)).copied().collect();
+        let mut left: Vec<u64> = self.subject.own.iter().filter(|f| !features.contains_key(f)).copied().collect();
         loop {
             let mut changed = false;
             left.retain(|f| {
@@ -326,12 +318,12 @@ fn find<'a>(bytes: &'a [u8], wanted: &'a [u8]) -> impl Iterator<Item = usize> + 
 }
 
 /// Groups the functions of a program that has been decompiled whole.
-pub fn features(program: &Program, output: &Output) -> Vec<Feature> {
-    let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
-    let mut map = Map { program, output, own, down: BTreeMap::new(), up: BTreeMap::new() };
-    let calls = output.calls.iter().filter_map(|c| Some((c.from, c.to?)));
-    let given = output.uses.iter().map(|(to, from)| (*from, *to));
-    for (from, to) in calls.chain(given).filter(|(a, b)| a != b && map.own.contains(a) && map.own.contains(b)).collect::<Vec<_>>() {
+pub fn features(subject: &Subject) -> Vec<Feature> {
+    let own = &subject.own;
+    let mut map = Map { subject, down: BTreeMap::new(), up: BTreeMap::new() };
+    let calls = subject.calls.iter().filter_map(|c| Some((c.from, c.to?)));
+    let given = subject.uses.iter().map(|(to, from)| (*from, *to));
+    for (from, to) in calls.chain(given).filter(|(a, b)| a != b && own.contains(a) && own.contains(b)).collect::<Vec<_>>() {
         map.down.entry(from).or_default().insert(to);
         map.up.entry(to).or_default().insert(from);
     }
@@ -339,7 +331,7 @@ pub fn features(program: &Program, output: &Output) -> Vec<Feature> {
     map.calls(&mut direct);
     map.data(&mut direct);
     map.numbers(&mut direct);
-    direct.retain(|(f, _), _| map.own.contains(f));
+    direct.retain(|(f, _), _| own.contains(f));
     // One string is enough only when something else shows the feature.
     let certain: BTreeSet<usize> = direct.iter().filter(|d| d.1.weight >= ENOUGH).map(|d| d.0 .1).collect();
     direct.retain(|(_, i), s| s.weight >= ENOUGH || certain.contains(i));
@@ -354,7 +346,7 @@ pub fn features(program: &Program, output: &Output) -> Vec<Feature> {
     for ((addr, i), evidence, deduced) in direct.chain(deduced.into_iter().map(|(k, e)| (k, vec![e], true))) {
         groups[i].members.push(Member { addr, evidence, deduced });
     }
-    corrected(program, &mut groups);
+    corrected(subject, &mut groups);
     for g in &mut groups {
         g.members.sort_by_key(|m| (m.deduced, m.addr));
     }
@@ -363,8 +355,8 @@ pub fn features(program: &Program, output: &Output) -> Vec<Feature> {
 }
 
 /// Applies what the user decided about features.
-fn corrected(program: &Program, groups: &mut Vec<Feature>) {
-    let project = &program.project;
+fn corrected(subject: &Subject, groups: &mut Vec<Feature>) {
+    let project = subject.project;
     for (id, title) in &project.groups {
         if let Some(g) = groups.iter_mut().find(|g| g.id == *id) {
             g.title.clone_from(title);
@@ -386,7 +378,7 @@ fn corrected(program: &Program, groups: &mut Vec<Feature>) {
         for g in groups.iter_mut() {
             g.members.retain(|m| m.addr != *addr);
         }
-        if title == "none" || !program.functions.contains_key(addr) {
+        if title == "none" || !subject.names.contains_key(addr) {
             continue;
         }
         let member = Member { addr: *addr, evidence: vec!["chosen in the project".into()], deduced: false };

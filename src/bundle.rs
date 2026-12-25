@@ -1,11 +1,18 @@
 //! A folder that an AI can work from: the code in parts small enough to be
 //! read one at a time, with all that is known about it.
 
+mod cut;
+
 use crate::commands::Answer;
 use crate::view::Finding;
 use bgh::decompile::{Alone, Decompiler, Output, Pieces, Summary};
-use bgh::features::{features, texts, users, Feature};
+use bgh::dotnet::needs::Selection;
+use bgh::dotnet::whole::Whole;
+use bgh::dotnet::Assembly;
+use bgh::features::subject::Subject;
+use bgh::features::{features, Feature};
 use bgh::model::Program;
+use bgh::project::Project;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -17,9 +24,9 @@ pub const SMALLEST: usize = 4_000;
 /// Files with a fixed name.
 pub const FILES: &[&str] = &["README.md", "map.md", "findings.md", "functions.tsv", "strings.tsv"];
 
-/// `part-001.c` and `data-001.c`.
+/// `part-001.c`, `part-001.cs` and `data-001.c`.
 pub fn is_part(name: &str) -> bool {
-    let number = ["part-", "data-"].iter().find_map(|p| name.strip_prefix(p)?.strip_suffix(".c"));
+    let number = ["part-", "data-"].iter().find_map(|p| name.strip_prefix(p)).and_then(|n| n.strip_suffix(".cs").or(n.strip_suffix(".c")));
     number.is_some_and(|n| (3..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -33,8 +40,9 @@ struct Part {
 }
 
 struct Bundle<'a> {
-    program: &'a Program,
+    subject: &'a Subject<'a>,
     name: &'a str,
+    words: &'a Words<'a>,
     functions: BTreeMap<u64, &'a Summary>,
     /// Functions of the bundle that each one calls.
     down: BTreeMap<u64, BTreeSet<u64>>,
@@ -42,47 +50,91 @@ struct Bundle<'a> {
     findings: &'a [Finding],
 }
 
-/// Writes the bundle for all the functions, or for some with their needs.
-pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alone>, decompiler: &Decompiler, size: Option<&str>) -> Result<Answer, String> {
-    let limit = match size {
-        Some(s) => s.parse().ok().filter(|n| *n >= SMALLEST).ok_or(format!("`{s}` is not a valid size: a part has at least {SMALLEST} characters"))?,
-        None => PART,
-    };
-    let everything = decompiler.write();
-    let features = features(program, &everything);
-    let findings = crate::links::findings(program, decompiler, &everything);
-    let pieces = decompiler.pieces(wanted);
-    let output = pieces.selected();
-    let functions: BTreeMap<u64, &Summary> = output.functions.iter().map(|f| (f.addr, f)).collect();
+/// What changes with the kind of program.
+struct Words<'a> {
+    /// End of the names of the parts.
+    end: &'static str,
+    language: &'a str,
+    /// What the program holds.
+    code: &'static str,
+    /// How to keep the link between a function and the program.
+    link: &'static str,
+    tables: &'static str,
+    /// How to read the source.
+    reading: &'static str,
+}
+
+/// The characters that a part can have.
+fn limit(size: Option<&str>) -> Result<usize, String> {
+    match size {
+        Some(s) => s.parse().ok().filter(|n| *n >= SMALLEST).ok_or(format!("`{s}` is not a valid size: a part has at least {SMALLEST} characters")),
+        None => Ok(PART),
+    }
+}
+
+/// The functions of the bundle that each one calls.
+fn called(output: &Output, functions: &BTreeMap<u64, &Summary>) -> BTreeMap<u64, BTreeSet<u64>> {
     let mut down: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for c in &output.calls {
         if let Some(to) = c.to.filter(|t| *t != c.from && functions.contains_key(t)) {
             down.entry(c.from).or_default().insert(to);
         }
     }
-    let b = Bundle { program, name, functions, down, features: &features, findings: &findings };
-    let (parts, codes) = b.sorted(b.fit(b.parts(limit), &pieces, limit));
-    let place: BTreeMap<u64, usize> = parts.iter().enumerate().flat_map(|(i, p)| p.functions.iter().map(move |f| (*f, i))).collect();
-    let mut files = vec![("README.md".to_string(), include_str!("bundle.md").replace("@NAME@", &plain(name)))];
-    let data = tables(output, limit);
-    files.push(("map.md".into(), b.map(summary, &parts, &place, wanted.is_some(), data.len())));
-    files.push(("findings.md".into(), b.findings()));
-    files.push(("functions.tsv".into(), b.index(&place)));
-    files.push(("strings.tsv".into(), b.strings(output)));
-    for (i, (part, code)) in parts.iter().zip(&codes).enumerate() {
-        files.push((file("part", i), format!("{}{code}", b.head(i, part, parts.len(), &place))));
-    }
-    let count = data.len();
-    files.extend(data.into_iter().enumerate().map(|(i, d)| (file("data", i), d)));
-    let larger = codes.iter().filter(|c| c.len() > limit).count();
-    let larger = if larger > 0 { format!(" {larger} are larger than asked, because of one large function or of its structures.") } else { String::new() };
-    let tables = if count > 0 { format!(", and the data in {count} files") } else { String::new() };
-    let text = format!("{} functions written in {} parts{tables}.{larger}\nStart with README.md.\n", b.functions.len(), parts.len());
-    Ok(Answer { text, files, ..Answer::default() })
+    down
 }
 
-fn file(kind: &str, i: usize) -> String {
-    format!("{kind}-{:03}.c", i + 1)
+/// Writes the bundle for all the functions, or for some with their needs.
+pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alone>, decompiler: &Decompiler, size: Option<&str>) -> Result<Answer, String> {
+    let limit = limit(size)?;
+    let everything = decompiler.write();
+    let subject = Subject::native(program, decompiler, &everything);
+    let features = features(&subject);
+    let findings = crate::links::findings(&subject);
+    let pieces = decompiler.pieces(wanted);
+    let output = pieces.selected();
+    let functions: BTreeMap<u64, &Summary> = output.functions.iter().map(|f| (f.addr, f)).collect();
+    let down = called(output, &functions);
+    let words = Words {
+        end: "c",
+        language: "C",
+        code: "machine code",
+        link: "Each function starts with its address, such as `// 0x401000`. Keep this comment above the converted function.",
+        tables: "4. Give it a file `data-NNN.c` when a part needs the content of a table that it only declares.\n",
+        reading: include_str!("reading-native.md"),
+    };
+    let b = Bundle { subject: &subject, name, words: &words, functions, down, features: &features, findings: &findings };
+    let parts = b.fit(b.parts(limit), &pieces, limit);
+    Ok(b.write(parts, tables(output, limit), summary, wanted.is_some(), limit))
+}
+
+/// The same for a .NET program.
+pub fn managed(a: &Assembly, project: &Project, language: &str, name: &str, summary: &str, wanted: Option<&Selection>, size: Option<&str>) -> Result<Answer, String> {
+    let limit = limit(size)?;
+    let whole = Whole::new(a, None);
+    let subject = whole.subject(a, project);
+    let features = features(&subject);
+    let findings = crate::links::findings(&subject);
+    let some = wanted.map(|w| Whole::new(a, Some(w)));
+    let output = some.as_ref().map_or(&whole.output, |w| &w.output);
+    // Constructors that do nothing are not written.
+    let functions: BTreeMap<u64, &Summary> = output.functions.iter().filter(|f| output.places.contains_key(&f.addr)).map(|f| (f.addr, f)).collect();
+    let down = called(output, &functions);
+    let words = Words {
+        end: "cs",
+        language,
+        code: "intermediate code",
+        link: "Say which type and method each piece of the result comes from.",
+        tables: "",
+        reading: include_str!("reading-managed.md"),
+    };
+    let b = Bundle { subject: &subject, name, words: &words, functions, down, features: &features, findings: &findings };
+    let parts = cut::parts(output, limit).into_iter().map(|p| (Part { titles: p.titles, functions: p.functions, size: p.code.len() }, p.code));
+    let answer = b.write(parts.collect(), Vec::new(), summary, wanted.is_some(), limit);
+    Ok(Answer { warning: crate::commands::unusable(&whole.output.refused), ..answer })
+}
+
+fn file(kind: &str, i: usize, end: &str) -> String {
+    format!("{kind}-{:03}.{end}", i + 1)
 }
 
 /// A text of the program inside Markdown, on one line.
@@ -104,6 +156,38 @@ fn tables(output: &Output, limit: usize) -> Vec<String> {
 }
 
 impl Bundle<'_> {
+    /// All the files, from the parts with their code and from the tables.
+    fn write(&self, parts: Vec<(Part, String)>, data: Vec<String>, summary: &str, some: bool, limit: usize) -> Answer {
+        let (parts, codes) = self.sorted(parts);
+        let place: BTreeMap<u64, usize> = parts.iter().enumerate().flat_map(|(i, p)| p.functions.iter().map(move |f| (*f, i))).collect();
+        let Words { end, language, code, link, tables, reading } = *self.words;
+        // Git can change the ends of the lines of these files on Windows.
+        let same_ends = |text: &str| text.replace("\r\n", "\n");
+        let mut guide = same_ends(include_str!("bundle.md")).replace("@TABLES@\n", tables);
+        for (mark, text) in [("@END@", end), ("@LANGUAGE@", language), ("@CODE@", code), ("@LINK@", link), ("@READING@", &same_ends(reading)), ("@NAME@", &plain(self.name))] {
+            guide = guide.replace(mark, text);
+        }
+        let mut files = vec![("README.md".to_string(), guide)];
+        files.push(("map.md".into(), self.map(summary, &parts, &place, some, data.len())));
+        files.push(("findings.md".into(), self.findings()));
+        files.push(("functions.tsv".into(), self.index(&place)));
+        files.push(("strings.tsv".into(), self.strings()));
+        for (i, (part, code)) in parts.iter().zip(&codes).enumerate() {
+            files.push((self.part(i), format!("{}{code}", self.head(i, part, parts.len(), &place))));
+        }
+        let count = data.len();
+        files.extend(data.into_iter().enumerate().map(|(i, d)| (file("data", i, end), d)));
+        let larger = codes.iter().filter(|c| c.len() > limit).count();
+        let larger = if larger > 0 { format!(" {larger} are larger than asked, because of one large function or of its structures.") } else { String::new() };
+        let tables = if count > 0 { format!(", and the data in {count} files") } else { String::new() };
+        let text = format!("{} functions written in {} parts{tables}.{larger}\nStart with README.md.\n", self.functions.len(), parts.len());
+        Answer { text, files, ..Answer::default() }
+    }
+
+    fn part(&self, i: usize) -> String {
+        file("part", i, self.words.end)
+    }
+
     /// Called functions before their callers.
     fn order(&self) -> Vec<u64> {
         let mut out = Vec::new();
@@ -224,7 +308,7 @@ impl Bundle<'_> {
     }
 
     fn name(&self, addr: u64) -> &str {
-        self.program.functions.get(&addr).map_or("", |f| f.name.as_str())
+        self.subject.name(addr)
     }
 
     /// Parts that hold what some functions call, apart from their own.
@@ -270,10 +354,10 @@ impl Bundle<'_> {
         out.push_str("| Part | About | Functions | Doubtful | Calls parts |\n| --- | --- | --- | --- | --- |\n");
         for (i, p) in parts.iter().enumerate() {
             let doubtful = p.functions.iter().filter(|f| !self.functions[f].notes.is_empty()).count();
-            let _ = writeln!(out, "| `{}` | {} | {} | {doubtful} | {} |", file("part", i), plain(&p.titles.join(", ")).replace('|', "/"), p.functions.len(), list(&self.needs(i, p, place)));
+            let _ = writeln!(out, "| `{}` | {} | {} | {doubtful} | {} |", self.part(i), plain(&p.titles.join(", ")).replace('|', "/"), p.functions.len(), list(&self.needs(i, p, place)));
         }
         if data > 0 {
-            let _ = writeln!(out, "\nThe files from `data-001.c` to `{}` hold the content of the global data.", file("data", data - 1));
+            let _ = writeln!(out, "\nThe files from `data-001.c` to `{}` hold the content of the global data.", file("data", data - 1, self.words.end));
         }
         out.push_str("\n## Features\n\nA function can belong to several.\n\n| Feature | Functions | Parts |\n| --- | --- | --- |\n");
         for g in self.features {
@@ -317,18 +401,19 @@ impl Bundle<'_> {
         let mut out = String::from("address\tname\tfile\tfeatures\tdoubts\n");
         for (addr, f) in &self.functions {
             let features: Vec<&str> = self.features.iter().filter(|g| g.members.iter().any(|m| m.addr == *addr)).map(|g| g.title.as_str()).collect();
-            let part = place.get(addr).map_or(String::new(), |p| file("part", *p));
+            let part = place.get(addr).map_or(String::new(), |p| self.part(*p));
             let _ = writeln!(out, "0x{addr:x}\t{}\t{part}\t{}\t{}", f.name, plain(&features.join(", ")), plain(&f.notes.join("; ")));
         }
         out
     }
 
-    fn strings(&self, output: &Output) -> String {
+    fn strings(&self) -> String {
         let mut out = String::from("address\tfunctions\ttext\n");
-        for (start, end, text) in texts(&self.program.image) {
-            let users: Vec<&str> = users(output, start, end).into_iter().filter(|u| self.functions.contains_key(u)).map(|u| self.name(u)).collect();
+        for t in &self.subject.texts {
+            let users: BTreeSet<u64> = t.places.iter().map(|p| p.0).filter(|u| self.functions.contains_key(u)).collect();
             if !users.is_empty() {
-                let _ = writeln!(out, "0x{start:x}\t{}\t{}", users.join(","), text.escape_debug());
+                let users: Vec<&str> = users.into_iter().map(|u| self.name(u)).collect();
+                let _ = writeln!(out, "0x{:x}\t{}\t{}", t.start, users.join(","), t.text.escape_debug());
             }
         }
         out
@@ -364,8 +449,8 @@ mod tests {
 
     #[test]
     fn only_parts_are_parts() {
-        assert!(is_part(&file("part", 0)) && is_part(&file("data", 1234)));
-        for name in ["part-1.c", "part-001.h", "../part-001.c", "part-../x.c", "part-0000001.c", "part-.c", "data-00a.c", "part-001.c/x"] {
+        assert!(is_part(&file("part", 0, "c")) && is_part(&file("data", 1234, "c")) && is_part("part-001.cs"));
+        for name in ["part-1.c", "part-001.h", "../part-001.c", "part-../x.c", "part-0000001.c", "part-.c", "data-00a.c", "part-001.c/x", "part-001.cs.c"] {
             assert!(!is_part(name), "{name}");
         }
     }

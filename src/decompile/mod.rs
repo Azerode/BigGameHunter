@@ -33,7 +33,7 @@ mod types;
 mod vector;
 mod x87;
 
-pub use emit::{Output, SourceFile, Summary};
+pub use emit::{Output, SourceFile, Summary, TypePlace};
 pub use hidden::{Contact, Hidden};
 pub use links::{Called, Callback, Link};
 pub use reactions::Reaction;

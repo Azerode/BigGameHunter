@@ -29,6 +29,15 @@ pub struct Called {
     pub to: Option<u64>,
     /// Numbers and addresses given to it, `None` when unknown.
     pub arguments: Vec<Option<u64>>,
+    /// Types of its parameters, where the program says them: `(string, int32)`.
+    pub takes: String,
+}
+
+impl Called {
+    /// Its name, followed by the types of its parameters when they are known.
+    pub fn full_name(&self) -> String {
+        format!("{}{}", self.name, self.takes)
+    }
 }
 
 /// A function of the program given to a function of a library.
@@ -114,7 +123,7 @@ pub fn references(program: &Program, func: &Func, calls: &mut BTreeSet<Called>, 
                     Callee::Import(name) => (name.clone(), None),
                     Callee::Pointer(_) => return,
                 };
-                calls.insert(Called { from: func.addr, site: c.site, name, to, arguments: arguments(c) });
+                calls.insert(Called { from: func.addr, site: c.site, name, to, arguments: arguments(c), takes: String::new() });
             }
             _ => {}
         })

@@ -48,6 +48,27 @@ pub struct Output {
     /// First line, counted from 0, and number of lines of each function, for
     /// languages where functions are inside something else.
     pub places: BTreeMap<u64, (usize, usize)>,
+    /// Functions whose code is written inside another one, which comes second.
+    pub pieces: BTreeMap<u64, u64>,
+    /// The types that hold the functions, for these languages, in the order of
+    /// the lines.
+    pub types: Vec<TypePlace>,
+    /// Line, counted from 0, that gives its name to what is not a function
+    /// with code, for these languages.
+    pub items: BTreeMap<u64, usize>,
+    /// The variables of each function, for these languages.
+    pub locals: BTreeMap<u64, BTreeSet<String>>,
+}
+
+/// Where a type is written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypePlace {
+    pub name: String,
+    /// What it is inside, empty when it stands alone.
+    pub space: String,
+    /// First line, counted from 0, and number of lines.
+    pub first: usize,
+    pub count: usize,
 }
 
 /// What is known about all the functions together, for several writings.
@@ -1778,6 +1799,10 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     }
     Output {
         places: BTreeMap::new(),
+        pieces: BTreeMap::new(),
+        types: Vec::new(),
+        items: BTreeMap::new(),
+        locals: BTreeMap::new(),
         files: written,
         functions: functions.into_iter().map(|f| f.2).collect(),
         refused,

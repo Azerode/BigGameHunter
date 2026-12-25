@@ -2,7 +2,12 @@
 
 mod common;
 
+use bgh::dotnet::given::Item;
+use bgh::dotnet::needs::needs;
+use bgh::dotnet::triggers::triggers;
+use bgh::dotnet::whole::Whole;
 use bgh::dotnet::Assembly;
+use bgh::features::{behaviours::behaviours, features};
 use bgh::image::{Arch, Image};
 use bgh::model::Program;
 use bgh::project::Project;
@@ -152,12 +157,18 @@ fn damaged_dotnet_programs_never_crash() {
     let dir = common::scratch("damaged-dotnet");
     let mut originals = Vec::new();
     for compiler in common::DotNet::all() {
-        for (name, release) in [("Flow", true), ("Values", false), ("Objects", true), ("Unsafe", false), ("Sugar", true), ("Lambdas", false), ("Modern", true), ("Made", true), ("Machines", true)] {
+        for (name, release) in [("Flow", true), ("Values", false), ("Objects", true), ("Unsafe", false), ("Sugar", true), ("Lambdas", false), ("Modern", true), ("Made", true), ("Machines", true), ("Dynamic", true), ("Features", true), ("Window", true)] {
             let out = dir.join(format!("{name}-{}.exe", compiler.name));
-            if matches!(name, "Modern" | "Made" | "Machines") && compiler.is_old() {
+            if matches!(name, "Modern" | "Made" | "Machines" | "Dynamic") && compiler.is_old() {
                 continue;
             }
-            compiler.compile(&common::dotnet_source(name), &out, release).unwrap();
+            if name == "Window" {
+                let library = dir.join(format!("{}-forms.dll", compiler.name));
+                compiler.library(&common::dotnet_source("libraries/Forms"), &library).unwrap();
+                compiler.compile_against(&common::dotnet_source(name), &out, &library).unwrap();
+            } else {
+                compiler.compile(&common::dotnet_source(name), &out, release).unwrap();
+            }
             let bytes = std::fs::read(out).unwrap();
             // The code of the methods is before the tables.
             let tables = bytes.windows(4).position(|w| w == b"BSJB").unwrap();
@@ -260,8 +271,21 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some((image, project)) = make(i % originals, &mut r) else { return Vec::new() };
             if image.dotnet.is_some() {
-                let Ok(a) = Assembly::load(&image) else { return Vec::new() };
+                let Ok(mut a) = Assembly::load(&image) else { return Vec::new() };
                 (0..a.methods.len()).filter_map(|m| a.body(m)).for_each(|b| b.code.iter().for_each(|i| drop(a.show(b.addr, i))));
+                let whole = Whole::new(&a, None);
+                let subject = whole.subject(&a, &project);
+                drop((features(&subject), behaviours(&subject), triggers(&a, &whole)));
+                let some = needs(&a, &(0..a.methods.len()).skip(i % a.methods.len().max(1)).take(1).collect(), None);
+                drop(bgh::packs::managed(&a).0.write(&a, Some(&some)));
+                // Another name and a comment for all that has one.
+                let mut names = Project::default();
+                for item in a.items() {
+                    let list = if let Item::Type(_) = item { &mut names.types } else { &mut names.functions };
+                    list.insert(a.item_address(item), format!("n{}", a.item_address(item)));
+                    names.comments.insert(a.item_address(item), "Here.".into());
+                }
+                a.apply(&names);
                 let output = bgh::packs::managed(&a).0.write(&a, None);
                 return output.functions.into_iter().filter(|f| f.notes.iter().any(|n| n.starts_with("this program made an error"))).map(|f| f.name).collect();
             }

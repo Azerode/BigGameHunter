@@ -2,9 +2,9 @@
 //! evidence. `behaviours.txt` says what tells them. There is no verdict: the
 //! same things have honest uses, and the reader decides.
 
-use super::{fits, texts, users, variants, SHORTEST};
-use crate::decompile::{Called, Hidden, Output};
-use crate::model::Program;
+use super::subject::Subject;
+use super::{fits, variants, SHORTEST};
+use crate::decompile::Called;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -124,6 +124,8 @@ struct Text {
     at: u64,
     text: String,
     lower: String,
+    /// The name of a function, in a program that asks for some by their name.
+    is_name: bool,
     /// The file does not show it.
     made: bool,
 }
@@ -137,7 +139,7 @@ fn is_name(text: &str) -> bool {
 
 /// Calls that find a function by its name.
 fn asks(name: &str) -> bool {
-    variants(name).iter().any(|n| ["GetProcAddress", "LdrGetProcedureAddress", "dlsym"].contains(n))
+    variants(name).iter().any(|n| ["GetProcAddress", "LdrGetProcedureAddress", "dlsym", "System.Runtime.InteropServices.NativeLibrary.GetExport"].contains(n))
 }
 
 fn accepts(wanted: Option<Wanted>, arguments: &[Option<u64>]) -> bool {
@@ -154,7 +156,9 @@ impl Need {
     fn evidence(&self, function: u64, facts: &Facts) -> BTreeSet<Evidence> {
         let mut out = BTreeSet::new();
         for c in &facts.calls {
-            let names = variants(&c.name);
+            let full = c.full_name();
+            let mut names = variants(&c.name);
+            names.push(&full);
             let found = self.calls.iter().find(|(p, w)| names.iter().any(|n| fits(p, n)) && accepts(*w, &c.arguments));
             if let Some((_, wanted)) = found {
                 let with = match wanted {
@@ -169,7 +173,7 @@ impl Need {
             let short: String = t.text.chars().take(80).collect();
             let more = if short.len() < t.text.len() { "…" } else { "" };
             // The arguments are not known, but the name says enough.
-            if is_name(&t.text) && (self.hidden && t.made || self.calls.iter().any(|(p, _)| variants(&t.text).iter().any(|n| fits(p, n)))) {
+            if t.is_name && (self.hidden && t.made || self.calls.iter().any(|(p, _)| variants(&t.text).iter().any(|n| fits(p, n)))) {
                 out.insert(Evidence { function, at: t.at, text: format!("asks for {short} by its name{made}") });
             } else if self.texts.iter().any(|w| w.strip_prefix('^').map_or_else(|| t.lower.contains(w.as_str()), |w| t.lower.starts_with(w))) {
                 out.insert(Evidence { function, at: t.at, text: format!("uses the text {short:?}{more}{made}") });
@@ -179,27 +183,26 @@ impl Need {
     }
 }
 
-/// What each own function calls and says. Names only count when the program
-/// looks for functions by name.
-fn facts<'a>(program: &Program, output: &'a Output, hidden: &[Hidden], own: &BTreeSet<u64>) -> BTreeMap<u64, Facts<'a>> {
-    let mut out: BTreeMap<u64, Facts> = own.iter().map(|f| (*f, Facts::default())).collect();
-    for c in output.calls.iter().filter(|c| c.to.is_none_or(|t| !own.contains(&t))) {
+/// What each own function calls and says.
+fn facts<'a>(subject: &'a Subject) -> BTreeMap<u64, Facts<'a>> {
+    let mut out: BTreeMap<u64, Facts> = subject.own.iter().map(|f| (*f, Facts::default())).collect();
+    for c in subject.outside() {
         if let Some(f) = out.get_mut(&c.from) {
             f.calls.push(c);
         }
     }
-    let by_name = output.calls.iter().any(|c| asks(&c.name));
+    let by_name = subject.calls.iter().any(|c| asks(&c.name));
     let mut add = |function: u64, at: u64, text: &str, made: bool| {
-        if let Some(f) = out.get_mut(&function).filter(|_| by_name || !is_name(text)) {
-            f.texts.push(Text { at, text: text.to_string(), lower: text.to_lowercase(), made });
+        if let Some(f) = out.get_mut(&function) {
+            f.texts.push(Text { at, text: text.to_string(), lower: text.to_lowercase(), is_name: by_name && is_name(text), made });
         }
     };
-    for (start, end, text) in texts(&program.image) {
-        for function in users(output, start, end) {
-            add(function, function, &text, false);
+    for text in &subject.texts {
+        for (function, at) in &text.places {
+            add(*function, *at, &text.text, false);
         }
     }
-    for h in hidden {
+    for h in subject.hidden.iter() {
         add(h.function, h.at, &h.text, true);
     }
     out
@@ -224,11 +227,11 @@ fn around(function: u64, down: &BTreeMap<u64, BTreeSet<u64>>) -> Vec<u64> {
 }
 
 /// Finds the behaviours of a program that has been decompiled whole.
-pub fn behaviours(program: &Program, output: &Output, hidden: &[Hidden]) -> Vec<Behaviour> {
-    let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
-    let facts = facts(program, output, hidden, &own);
+pub fn behaviours(subject: &Subject) -> Vec<Behaviour> {
+    let own = &subject.own;
+    let facts = facts(subject);
     let mut down: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-    for c in &output.calls {
+    for c in subject.calls.iter() {
         if let Some(to) = c.to.filter(|t| own.contains(t) && *t != c.from) {
             down.entry(c.from).or_default().insert(to);
         }

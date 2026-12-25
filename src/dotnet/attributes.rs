@@ -100,7 +100,7 @@ impl Assembly<'_> {
         if let Some(p) = super::signature::primitive(space, last) {
             return Some(p);
         }
-        own.chain(library).find(|id| self.names_of(*id).1 == last && self.type_title(*id) == name).map(|id| Type::Named(id, Vec::new()))
+        own.chain(library).find(|id| self.names_of(*id).1 == last && self.first_title(*id) == name).map(|id| Type::Named(id, Vec::new()))
     }
 
     fn value(&self, bytes: &mut &[u8], t: &Type) -> Option<Value> {

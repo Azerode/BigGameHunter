@@ -5,7 +5,7 @@
 use bgh::features::{Feature, Member};
 
 /// Announces the format, so that two versions never mix.
-const MAGIC: &[u8] = b"BGH view 6\n";
+const MAGIC: &[u8] = b"BGH view 7\n";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct View {
@@ -24,6 +24,10 @@ pub struct View {
     pub strings: Vec<ShownData>,
     pub variables: Vec<ShownData>,
     pub calls: Vec<ShownCall>,
+    /// What has a name in a .NET program.
+    pub items: Vec<ShownItem>,
+    /// The variables of each function of a .NET program.
+    pub locals: Vec<(u64, Vec<String>)>,
     pub features: Vec<Feature>,
     pub triggers: Vec<Finding>,
     /// Behaviours, traces and texts that the program hides.
@@ -79,6 +83,28 @@ pub struct ShownCall {
     pub to: Option<u64>,
 }
 
+/// A type, a method or another member that the user can name.
+#[derive(Debug, Default, PartialEq)]
+pub struct ShownItem {
+    pub addr: u64,
+    /// The word that decisions about it start with.
+    pub kind: ItemKind,
+    /// As the source shows it.
+    pub name: String,
+    /// The line that declares it, counted from 0.
+    pub line: Option<u64>,
+    /// Instructions that use it.
+    pub uses: Vec<u64>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub enum ItemKind {
+    #[default]
+    Function,
+    Variable,
+    Type,
+}
+
 struct Writer(Vec<u8>);
 
 impl Writer {
@@ -119,6 +145,12 @@ impl Reader<'_> {
         let (f, rest) = self.0.split_first()?;
         self.0 = rest;
         (*f < 2).then_some(*f == 1)
+    }
+
+    fn kind(&mut self) -> Option<ItemKind> {
+        let (kind, rest) = self.0.split_first()?;
+        self.0 = rest;
+        [ItemKind::Function, ItemKind::Variable, ItemKind::Type].into_iter().find(|k| *k as u8 == *kind)
     }
 
     /// Characters that move the text around or cannot be drawn are replaced.
@@ -185,6 +217,17 @@ impl View {
             w.text(&c.name);
             w.option(c.to);
         });
+        w.list(&self.items, |w, i| {
+            w.number(i.addr);
+            w.0.push(i.kind as u8);
+            w.text(&i.name);
+            w.option(i.line);
+            w.list(&i.uses, |w, a| w.number(*a));
+        });
+        w.list(&self.locals, |w, l| {
+            w.number(l.0);
+            w.list(&l.1, |w, n| w.text(n));
+        });
         w.list(&self.features, |w, g| {
             w.text(&g.id);
             w.text(&g.title);
@@ -229,6 +272,8 @@ impl View {
         let mut data = || r.list(|r| Some(ShownData { addr: r.number()?, text: r.text()?, users: r.list(Reader::number)? }));
         let (strings, variables) = (data()?, data()?);
         let calls = r.list(|r| Some(ShownCall { from: r.number()?, site: r.number()?, name: r.text()?, to: r.option()? }))?;
+        let items = r.list(|r| Some(ShownItem { addr: r.number()?, kind: r.kind()?, name: r.text()?, line: r.option()?, uses: r.list(Reader::number)? }))?;
+        let locals = r.list(|r| Some((r.number()?, r.list(Reader::text)?)))?;
         let member = |r: &mut Reader| Some(Member { addr: r.number()?, deduced: r.flag()?, evidence: r.list(Reader::text)? });
         let features = r.list(|r| Some(Feature { id: r.text()?, title: r.text()?, members: r.list(member)? }))?;
         let place = |r: &mut Reader| Some((r.number()?, r.number()?));
@@ -239,7 +284,7 @@ impl View {
         let ordered = links.is_sorted_by(|a, b| a.0 < b.0) && links.last().is_none_or(|l| l.0 < count);
         let sorted = functions.is_sorted_by(|a, b| a.addr < b.addr) && functions.iter().all(|f| f.code.is_sorted_by(|a, b| a.addr < b.addr));
         let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines));
-        whole.then_some(View { program, managed, summary, functions, source, header, links, strings, variables, calls, features, triggers, behaviours })
+        whole.then_some(View { program, managed, summary, functions, source, header, links, strings, variables, calls, items, locals, features, triggers, behaviours })
     }
 }
 
@@ -260,6 +305,8 @@ mod tests {
             strings: vec![ShownData { addr: 99, text: "hello".into(), users: vec![16] }],
             variables: Vec::new(),
             calls: vec![ShownCall { from: 16, site: 17, name: "f".into(), to: Some(32) }],
+            items: vec![ShownItem { addr: 5, kind: ItemKind::Type, name: "Box".into(), line: Some(1), uses: vec![17] }],
+            locals: vec![(16, vec!["count".into()])],
             features: vec![Feature { id: "network".into(), title: "Network".into(), members: vec![Member { addr: 16, evidence: vec!["calls connect".into()], deduced: true }] }],
             triggers: vec![Finding { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Open".into(), note: String::new(), places: vec![(16, 17)] }],
             behaviours: vec![Finding { group: "Watches".into(), title: "calls f".into(), note: "why".into(), places: vec![(16, 17)], ..Finding::default() }],

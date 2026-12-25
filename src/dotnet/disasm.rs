@@ -1,6 +1,7 @@
 //! Text of the intermediate code, as `ildasm` and the documentation write it.
 
 use super::code::{Insn, Op, Operand};
+use super::given::Item;
 use super::signature::{Signature, Type};
 use super::{Assembly, Member};
 use std::fmt::Write as _;
@@ -24,7 +25,7 @@ impl Assembly<'_> {
             Type::I => "native int",
             Type::U => "native uint",
             Type::Text => "string",
-            Type::Object => "object",
+            Type::Object | Type::Dynamic => "object",
             Type::Reference => "typedref",
             Type::Null => "null",
             Type::Unknown => "?",
@@ -44,19 +45,24 @@ impl Assembly<'_> {
     }
 
     fn show_signature(&self, name: &str, s: &Signature) -> String {
+        format!("{} {name}{}", self.show_type(&s.returns), self.show_params(s))
+    }
+
+    /// `(string, int32)`.
+    pub fn show_params(&self, s: &Signature) -> String {
         let params: Vec<String> = s.params.iter().map(|p| self.show_type(p)).collect();
-        format!("{} {name}({})", self.show_type(&s.returns), params.join(", "))
+        format!("({})", params.join(", "))
     }
 
     pub fn show_member(&self, member: &Member) -> String {
         let owner = |t: &Type| if *t == Type::Unknown { String::new() } else { format!("{}::", self.show_type(t)) };
         match member {
             Member::Type(t) => self.show_type(t),
-            Member::Field(f) => format!("{} {}{}", self.show_type(&f.ty), owner(&f.owner), f.name),
+            Member::Field(f) => format!("{} {}{}", self.show_type(&f.ty), owner(&f.owner), f.own.map_or(f.name.as_str(), |i| self.item_name(Item::Field(i)))),
             Member::Method(m) => {
                 let args: Vec<String> = m.args.iter().map(|a| self.show_type(a)).collect();
                 let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
-                self.show_signature(&format!("{}{}{args}", owner(&m.owner), m.name), &m.signature)
+                self.show_signature(&format!("{}{}{args}", owner(&m.owner), m.own.map_or(m.name.as_str(), |i| self.method_name(i))), &m.signature)
             }
         }
     }

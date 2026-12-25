@@ -1,9 +1,8 @@
 //! What a program leaves or looks for outside: sites, machines, registry keys,
 //! files, commands. Each with the functions that use it.
 
-use super::{fits, texts, users, variants};
-use crate::decompile::{Contact, Hidden, Output};
-use crate::model::Program;
+use super::subject::Subject;
+use super::{fits, variants};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Kinds, in the order in which they are shown, with their titles.
@@ -64,8 +63,41 @@ const GIVEN: &[(&str, usize, &str)] = &[
     ("WinExec", 0, "command"),
     ("system", 0, "command"),
     ("popen", 0, "command"),
+    ("System.Net.Dns.GetHost*", 0, "host"),
+    ("System.Net.Dns.Resolve", 0, "host"),
+    ("System.Net.Sockets.TcpClient..ctor", 0, "host"),
+    ("System.Net.Sockets.TcpClient.Connect*", 0, "host"),
+    ("System.Net.Sockets.UdpClient.Connect", 0, "host"),
+    ("System.Net.Sockets.Socket.Connect*", 0, "host"),
+    ("System.Net.NetworkInformation.Ping.Send*", 0, "host"),
+    ("System.Net.Mail.SmtpClient..ctor", 0, "host"),
+    ("System.Net.IPAddress.Parse", 0, "ip"),
+    ("System.Net.HttpWebRequest.set_UserAgent", 0, "agent"),
+    ("System.Threading.Mutex..ctor", 1, "lock"),
+    ("System.Threading.Mutex.OpenExisting", 0, "lock"),
+    ("System.Threading.EventWaitHandle..ctor", 2, "lock"),
+    ("System.IO.Pipes.NamedPipeServerStream..ctor", 0, "pipe"),
+    ("System.IO.Pipes.NamedPipeClientStream..ctor", 0, "pipe"),
+    ("System.IO.Pipes.NamedPipeClientStream..ctor", 1, "pipe"),
+    ("Microsoft.Win32.RegistryKey.OpenSubKey", 0, "registry"),
+    ("Microsoft.Win32.RegistryKey.CreateSubKey", 0, "registry"),
+    ("System.Diagnostics.Process.Start", 0, "command"),
+    ("System.Diagnostics.Process.Start", 1, "command"),
+    ("System.Diagnostics.ProcessStartInfo..ctor", 0, "command"),
+    ("System.Diagnostics.ProcessStartInfo..ctor", 1, "command"),
+    ("System.Diagnostics.ProcessStartInfo.set_FileName", 0, "command"),
+    ("System.Diagnostics.ProcessStartInfo.set_Arguments", 0, "command"),
 ];
-const PORTS: &[(&str, usize)] = &[("InternetConnect", 2), ("WinHttpConnect", 2), ("htons", 0)];
+const PORTS: &[(&str, usize)] = &[
+    ("InternetConnect", 2),
+    ("WinHttpConnect", 2),
+    ("htons", 0),
+    ("System.Net.Sockets.TcpClient..ctor", 1),
+    ("System.Net.Sockets.TcpClient.Connect*", 1),
+    ("System.Net.Sockets.Socket.Connect*", 1),
+    ("System.Net.Sockets.TcpListener..ctor", 1),
+    ("System.Net.IPEndPoint..ctor", 1),
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trace {
@@ -152,8 +184,8 @@ fn read(text: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Finds the traces of a program that has been decompiled whole.
-pub fn traces(program: &Program, output: &Output, hidden: &[Hidden], contacts: &[Contact]) -> Vec<Trace> {
-    let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
+pub fn traces(subject: &Subject) -> Vec<Trace> {
+    let own = &subject.own;
     let mut found: BTreeMap<(usize, String), (Places, bool)> = BTreeMap::new();
     let mut add = |kind: &str, value: String, places: Places, made: bool| {
         let Some(kind) = KINDS.iter().position(|k| k.0 == kind) else { return };
@@ -161,12 +193,11 @@ pub fn traces(program: &Program, output: &Output, hidden: &[Hidden], contacts: &
         entry.0.extend(places);
         entry.1 &= made;
     };
-    let all = texts(&program.image);
-    for (start, end, text) in &all {
-        let users = users(output, *start, *end);
-        let places: Places = users.iter().filter(|u| own.contains(u)).map(|u| (*u, *u)).collect();
+    for t in &subject.texts {
+        let (text, users) = (&t.text, &t.places);
+        let places: Places = users.iter().filter(|u| own.contains(&u.0)).copied().collect();
         // The list of libraries is not a trace.
-        if program.image.libraries.iter().any(|l| l.eq_ignore_ascii_case(text)) && places.is_empty() {
+        if places.is_empty() && subject.needed.iter().any(|l| l.eq_ignore_ascii_case(text)) {
             continue;
         }
         // What only a library uses says nothing about the program.
@@ -176,21 +207,22 @@ pub fn traces(program: &Program, output: &Output, hidden: &[Hidden], contacts: &
             }
         }
     }
-    for h in hidden.iter().filter(|h| own.contains(&h.function)) {
+    for h in subject.own_hidden() {
         for (kind, value) in read(&h.text) {
             add(kind, value, BTreeSet::from([(h.function, h.at)]), true);
         }
     }
-    for c in contacts.iter().filter(|c| own.contains(&c.function)) {
+    for c in subject.contacts.iter().filter(|c| own.contains(&c.function)) {
         add("ip", c.address.clone(), BTreeSet::from([(c.function, c.at)]), false);
     }
-    for c in output.calls.iter().filter(|c| own.contains(&c.from) && c.to.is_none_or(|t| !own.contains(&t))) {
+    for c in subject.outside() {
         let names = variants(&c.name);
         let place = BTreeSet::from([(c.from, c.site)]);
         let value = |i: usize| c.arguments.get(i).copied().flatten();
         for (_, i, kind) in GIVEN.iter().filter(|g| names.iter().any(|n| fits(g.0, n))) {
-            let text = value(*i).and_then(|a| Some(&all[all.binary_search_by_key(&a, |t| t.0).ok()?].2));
-            if let Some(text) = text {
+            let text = value(*i).and_then(|a| Some(&subject.texts[subject.texts.binary_search_by_key(&a, |t| t.start).ok()?].text));
+            // Programs also start the browser with an address.
+            if let Some(text) = text.filter(|t| !t.contains("://")) {
                 let kind = if *kind == "host" && is_ip(text) { "ip" } else { kind };
                 add(kind, text.clone(), place.clone(), false);
             }

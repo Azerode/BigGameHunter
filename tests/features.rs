@@ -2,7 +2,8 @@
 
 mod common;
 
-use bgh::decompile::decompile;
+use bgh::decompile::Decompiler;
+use bgh::features::subject::Subject;
 use bgh::features::{features, Feature};
 use bgh::image::Image;
 use bgh::model::Program;
@@ -44,7 +45,8 @@ int main(int argc, char **argv) {
 "#;
 
 fn found(program: &Program) -> Vec<Feature> {
-    features(program, &decompile(program, None))
+    let decompiler = Decompiler::new(program, None);
+    features(&Subject::native(program, &decompiler, &decompiler.write()))
 }
 
 fn names<'a>(program: &'a Program, all: &[Feature], id: &str) -> Vec<&'a str> {

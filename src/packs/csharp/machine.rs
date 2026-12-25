@@ -139,6 +139,27 @@ fn target<'e>(defs: &'e HashMap<VarId, Expr>, e: &'e Expr) -> &'e Expr {
     e
 }
 
+/// The variable with what tells when the result is there.
+fn waiter(defs: &HashMap<VarId, Expr>, e: &Expr) -> Option<VarId> {
+    match &e.kind {
+        // Those of `dynamic` values are first copied.
+        Kind::Cast(inner) if e.ty.is_dynamic() => variable(known(defs, inner)),
+        _ => variable(e),
+    }
+}
+
+/// What a condition comes from, without the conversions of a `dynamic` value.
+fn answered<'e>(defs: &'e HashMap<VarId, Expr>, e: &'e Expr) -> &'e Expr {
+    let mut e = known(defs, e);
+    while let Kind::Convert { from: inner, .. } | Kind::Cast(inner) = &e.kind {
+        if !e.ty.is_dynamic() && !inner.ty.is_dynamic() {
+            break;
+        }
+        e = known(defs, inner);
+    }
+    e
+}
+
 /// The variable that a statement fills, and its value.
 fn filled(e: &Expr) -> Option<(VarId, &Expr)> {
     match &e.kind {
@@ -587,9 +608,10 @@ impl Machine<'_, '_, '_> {
             Kind::Not(c) => (&**c, *no),
             _ => (c, *yes),
         };
-        let Kind::Truth(c) = &c.kind else { return None };
-        let test = known(&self.defs, c);
-        let awaiter = called(test).filter(|(name, _)| matches!(*name, "IsCompleted" | "get_IsCompleted")).and_then(|(_, o)| variable(o))?;
+        // `dynamic` values answer with something that becomes a boolean.
+        let c = if let Kind::Truth(c) = &c.kind { c } else { c };
+        let test = answered(&self.defs, c);
+        let awaiter = called(test).filter(|(name, _)| matches!(*name, "IsCompleted" | "get_IsCompleted")).and_then(|(_, o)| waiter(&self.defs, o))?;
         // `awaiter = task.GetAwaiter()`, through another variable.
         let kept = b.stmts.iter().rposition(|e| filled(e).is_some_and(|f| f.0 == awaiter))?;
         let (_, value) = filled(&b.stmts[kept])?;
@@ -601,7 +623,7 @@ impl Machine<'_, '_, '_> {
             _ => task.clone(),
         };
         let made = b.stmts.iter().position(|e| filled(e).is_some_and(|f| *f.1 == call))?;
-        let answer = b.stmts.iter().position(|e| filled(e).is_some_and(|f| f.1 == test));
+        let answers: Vec<usize> = b.stmts.iter().enumerate().skip(kept).filter(|(_, e)| filled(e).is_some_and(|f| answered(&self.defs, f.1) == test || test.ty.is_dynamic() && f.1.kind == Kind::Var(awaiter))).map(|(i, _)| i).collect();
         // The result is read just after.
         let mut target = there;
         while let Some(End::Goto(t)) = self.lifted.blocks.get(&target).filter(|b| b.stmts.is_empty()).map(|b| &b.end) {
@@ -611,7 +633,7 @@ impl Machine<'_, '_, '_> {
         let mut found = false;
         for e in &mut self.lifted.blocks.get_mut(&target)?.stmts {
             let _ = each(e, &mut |e| {
-                if !found && called(e).is_some_and(|(name, o)| name == "GetResult" && variable(o) == Some(awaiter)) {
+                if !found && called(e).is_some_and(|(name, o)| name == "GetResult" && waiter(&self.defs, o) == Some(awaiter)) {
                     found = true;
                     e.kind = Kind::Await(Expr::new(Kind::Var(w), task.ty.clone(), e.at).boxed());
                 }
@@ -633,7 +655,7 @@ impl Machine<'_, '_, '_> {
         let mut n = 0;
         b.stmts.retain(|_| {
             n += 1;
-            n - 1 == made || n - 1 != kept && Some(n - 1) != answer
+            n - 1 == made || n - 1 != kept && !answers.contains(&(n - 1))
         });
         b.end = End::Goto(there);
         Some((at, w))

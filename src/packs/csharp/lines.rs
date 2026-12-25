@@ -14,6 +14,8 @@ pub struct Lines {
     pub links: Vec<Link>,
     /// Address, first line and number of lines of each method.
     pub methods: Vec<(u64, usize, usize)>,
+    /// Address and line of what else has a name: types, fields, properties.
+    pub items: Vec<(u64, usize)>,
     pub indent: usize,
 }
 
@@ -58,6 +60,11 @@ impl Lines {
         out
     }
 
+    /// The next line gives its name to what is known by this address.
+    pub fn names(&mut self, address: u64) {
+        self.items.push((address, self.count));
+    }
+
     pub fn line(&mut self, text: &str) {
         self.push(text, Vec::new());
     }
@@ -83,6 +90,7 @@ impl Lines {
     pub fn append(&mut self, other: Lines) {
         let start = self.count;
         self.methods.extend(other.methods.iter().map(|m| (m.0, m.1 + start, m.2)));
+        self.items.extend(other.items.iter().map(|i| (i.0, i.1 + start)));
         for line in other.text.lines() {
             self.line(line);
         }

@@ -3,6 +3,7 @@
 
 use super::document::{Document, Page};
 use super::code::{self, Word};
+use crate::view::{ItemKind, ShownItem};
 use bgh::model::is_identifier;
 use bgh::project::Project;
 use eframe::egui::{self, Key, Ui};
@@ -13,6 +14,8 @@ use std::path::PathBuf;
 pub enum Target {
     Function(u64),
     Variable(u64),
+    /// Of a .NET program.
+    Type(u64),
     /// In the function at this address, with the name that the C shows.
     Local(u64, String),
 }
@@ -139,8 +142,22 @@ impl Editing {
     }
 }
 
+/// How the project names a member or a type of a .NET program.
+pub fn item(i: &ShownItem) -> Target {
+    match i.kind {
+        ItemKind::Function => Target::Function(i.addr),
+        ItemKind::Variable => Target::Variable(i.addr),
+        ItemKind::Type => Target::Type(i.addr),
+    }
+}
+
 /// What a word of the C stands for, when it can be changed.
-pub fn target(d: &Document, page: Page, word: &Word) -> Option<Target> {
+pub fn target(d: &Document, page: Page, line: usize, word: &Word) -> Option<Target> {
+    if d.view.managed {
+        let local = d.method(page, line).filter(|f| !word.member && d.has_local(*f, &word.text));
+        let local = local.map(|f| Target::Local(d.view.functions[f].addr, word.text.clone()));
+        return local.or_else(|| d.item(page, line, &word.text).map(item));
+    }
     if word.member {
         return None;
     }
@@ -161,7 +178,7 @@ fn declared(project: &Project, target: &Target, d: &Document) -> String {
     let (decided, shown) = match target {
         Target::Function(a) => (project.functions.get(a), d.function(*a).and_then(|f| d.prototype(f))),
         Target::Variable(a) => (project.variables.get(a), d.view.variables.iter().find(|v| v.addr == *a).and_then(|v| d.global(&v.text))),
-        Target::Local(..) => (None, None),
+        Target::Local(..) | Target::Type(_) => (None, None),
     };
     // A decision can be a name alone, and the C then says more.
     let decided = decided.cloned();
@@ -173,7 +190,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// The project with another name for something.
-fn rename(project: &Project, target: &Target, old: &str, new: &str, d: &Document) -> Result<(Project, Rename), String> {
+fn rename(project: &Project, target: &Target, old: &str, new: &str, d: &Document) -> Result<Change, String> {
     if !new.is_empty() && !is_identifier(new) {
         return Err("a name has only letters, digits and _, and does not start with a digit".into());
     }
@@ -190,13 +207,14 @@ fn rename(project: &Project, target: &Target, old: &str, new: &str, d: &Document
                 if known {
                     out.set(&format!("remove local 0x{f:x} {first}"))?;
                 }
-                return Ok((out, Rename { function, old: old.into(), new: first.into() }));
+                return Ok((out, Some(Rename { function, old: old.into(), new: first.into() })));
             }
             out.set(&format!("local 0x{f:x} {first} {new}"))?;
-            return Ok((out, Rename { function, old: old.into(), new: new.into() }));
+            return Ok((out, Some(Rename { function, old: old.into(), new: new.into() })));
         }
         Target::Function(a) => ("function", *a, &project.functions),
         Target::Variable(a) => ("variable", *a, &project.variables),
+        Target::Type(a) => ("type", *a, &project.types),
     };
     let decided = list.get(&at);
     if new.is_empty() {
@@ -206,9 +224,11 @@ fn rename(project: &Project, target: &Target, old: &str, new: &str, d: &Document
             None => {}
         }
         // The first name is only known by the analysis.
-        return Ok((out, Rename { function, old: old.into(), new: old.into() }));
+        return Ok((out, Some(Rename { function, old: old.into(), new: old.into() })));
     }
-    if new != old && (d.named(new).is_some() || d.view.variables.iter().any(|v| v.text == new)) {
+    // Many members of classes share a name: the analysis says which can.
+    let managed = d.view.managed;
+    if !managed && new != old && (d.named(new).is_some() || d.view.variables.iter().any(|v| v.text == new)) {
         return Err(format!("`{new}` is already the name of something else"));
     }
     let text = match decided {
@@ -216,7 +236,8 @@ fn rename(project: &Project, target: &Target, old: &str, new: &str, d: &Document
         _ => new.to_string(),
     };
     out.set(&format!("{kind} 0x{at:x} {text}"))?;
-    Ok((out, Rename { function, old: old.into(), new: new.into() }))
+    let shown = Rename { function, old: old.into(), new: new.into() };
+    Ok((out, Some(shown).filter(|_| !managed)))
 }
 
 /// The project with another declaration. An empty one goes back to the C alone.
@@ -227,6 +248,7 @@ fn declare(project: &Project, target: &Target, text: &str) -> Result<Project, St
     let (kind, at, known) = match target {
         Target::Function(a) => ("function", a, project.functions.contains_key(a)),
         Target::Variable(a) => ("variable", a, project.variables.contains_key(a)),
+        Target::Type(_) => return Err("the types of a .NET program are known".into()),
         Target::Local(..) => return Err("the type of a local variable cannot be changed yet".into()),
     };
     if text.is_empty() {
@@ -328,7 +350,7 @@ impl Dialog {
     fn answer(&self, project: &Project, d: &Document) -> Result<Change, String> {
         let text = self.text.trim();
         match &self.question {
-            Question::Rename(target, old) => rename(project, target, old, text, d).map(|(p, r)| (p, Some(r))),
+            Question::Rename(target, old) => rename(project, target, old, text, d),
             Question::Declare(target) => declare(project, target, text).map(|p| (p, None)),
             Question::Comment(at) => decide(project, &format!("comment 0x{at:x}"), project.comments.contains_key(at), text).map(|p| (p, None)),
             Question::Feature(at) => decide(project, &format!("feature 0x{at:x}"), project.features.contains_key(at), text).map(|p| (p, None)),
