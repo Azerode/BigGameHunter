@@ -39,7 +39,7 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
         "decompile" => source(&a, packs::managed(&a).0.write(&a, chosen.as_ref()), options),
         "calls" => {
             // Any method can call the chosen one, so the whole program is needed.
-            let output = packs::managed(&a).0.write(&a, None);
+            let (output, _) = written(&a, &all, None);
             let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
             let shown: Vec<(u64, &str)> = shown.iter().map(|m| (m.addr, m.name.as_str())).collect();
             list_calls(&output, &shown, &|at| names.get(&at).map_or(String::new(), |n| n.to_string()), options)
@@ -50,17 +50,45 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
     })
 }
 
+/// Compilers cut some methods into several. The source shows the pieces inside
+/// one of them: its address, for each of the others.
+fn homes(all: &[Listed], output: &Output) -> BTreeMap<u64, u64> {
+    let shown: BTreeMap<usize, (usize, u64)> = output.places.iter().map(|(at, (first, count))| (*first, (first + count, *at))).collect();
+    let mut out = BTreeMap::new();
+    for l in output.files.iter().flat_map(|f| &f.links) {
+        let Some((_, &(end, home))) = shown.range(..l.line).next_back() else { continue };
+        for address in l.addresses.iter().filter(|_| l.line <= end) {
+            let method = all.partition_point(|m| m.addr <= *address).checked_sub(1).map(|i| all[i].addr);
+            if let Some(m) = method.filter(|m| !output.places.contains_key(m)) {
+                out.entry(m).or_insert(home);
+            }
+        }
+    }
+    out
+}
+
+/// Writes the source, where every call is made by a method that it shows.
+fn written(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>) -> (Output, BTreeMap<u64, u64>) {
+    let mut output = packs::managed(a).0.write(a, chosen);
+    let homes = homes(all, &output);
+    for c in &mut output.calls {
+        c.from = homes.get(&c.from).copied().unwrap_or(c.from);
+    }
+    (output, homes)
+}
+
 /// The texts of the source, with the place where the code first uses each, and
 /// the methods that do.
-fn strings(a: &Assembly, all: &[Listed]) -> Vec<ShownData> {
+fn strings(a: &Assembly, all: &[Listed], homes: &BTreeMap<u64, u64>) -> Vec<ShownData> {
     let mut found: BTreeMap<String, ShownData> = BTreeMap::new();
     for m in all {
         let Some(body) = a.body(m.index) else { continue };
         for (at, value) in body.code.iter().filter_map(|i| Some((body.addr + u64::from(i.at), a.string_of(i)?))) {
             let text = shorten(&format!("{:?}", String::from_utf16_lossy(&value)));
             let data = found.entry(text.clone()).or_insert(ShownData { addr: at, text, users: Vec::new() });
-            if data.users.last() != Some(&m.addr) {
-                data.users.push(m.addr);
+            let user = homes.get(&m.addr).copied().unwrap_or(m.addr);
+            if !data.users.contains(&user) {
+                data.users.push(user);
             }
         }
     }
@@ -75,7 +103,7 @@ fn search(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>, option
         return Err("which text?".into());
     }
     let matches = |t: &str| t.to_lowercase().contains(&wanted);
-    let output = packs::managed(a).0.write(a, chosen);
+    let (output, homes) = written(a, all, chosen);
     let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
     let mut found = Vec::new();
     if chosen.is_none() {
@@ -95,7 +123,7 @@ fn search(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>, option
         for (name, functions) in callers {
             found.push(Found { kind: "library", text: name.into(), functions: functions.into_iter().collect(), ..Found::default() });
         }
-        for s in strings(a, all).into_iter().filter(|s| matches(&s.text)) {
+        for s in strings(a, all, &homes).into_iter().filter(|s| matches(&s.text)) {
             let functions = s.users.iter().filter_map(|u| names.get(u)).map(|n| n.to_string()).collect();
             found.push(Found { kind: "string", address: Some(s.addr), text: s.text, functions, ..Found::default() });
         }
@@ -121,17 +149,29 @@ fn search(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>, option
 /// Everything the window shows.
 fn view(a: &Assembly, all: &[Listed], options: &Request) -> View {
     let summary = identify(a, options).text;
-    let mut output = packs::managed(a).0.write(a, None);
+    let (mut output, homes) = written(a, all, None);
     let entry = a.entry.and_then(|e| a.address(e));
+    let mut pieces: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for m in all {
+        pieces.entry(homes.get(&m.addr).copied().unwrap_or(m.addr)).or_default().push(m.index);
+    }
+    let instructions = |addr: u64| {
+        let all = pieces.get(&addr).into_iter().flatten().flat_map(|i| code(a, *i));
+        // Damaged programs can have methods inside others.
+        let all: BTreeMap<u64, ShownInsn> = all.map(|(addr, text, target)| (addr, ShownInsn { addr, text, target })).collect();
+        all.into_values().collect()
+    };
     let functions = all.iter().map(|m| ShownFunction {
         addr: m.addr,
         name: m.name.clone(),
         found: if entry == Some(m.addr) { "entry point" } else { FOUND }.into(),
-        own: true,
+        // The source has nothing for those that only the compiler wrote.
+        own: output.places.contains_key(&m.addr),
         lines: output.places.get(&m.addr).copied().unwrap_or_default(),
-        code: code(a, m.index).into_iter().map(|(addr, text, target)| ShownInsn { addr, text, target }).collect(),
+        code: instructions(m.addr),
     });
-    let functions: Vec<ShownFunction> = functions.collect();
+    let mut functions: Vec<ShownFunction> = functions.collect();
+    functions.dedup_by_key(|f| f.addr);
     let source = output.files.pop();
     let (source, links) = source.map(|f| (f.text, f.links)).unwrap_or_default();
     View {
@@ -140,7 +180,7 @@ fn view(a: &Assembly, all: &[Listed], options: &Request) -> View {
         functions,
         source,
         links: links.into_iter().map(|l| (l.line - 1, l.addresses)).collect(),
-        strings: strings(a, all),
+        strings: strings(a, all, &homes),
         calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
         ..View::default()
     }
@@ -176,6 +216,7 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
             ("evidence", Json::list(found.evidence, Json::text)),
             ("types", Json::Number(types as u64)),
             ("methods", Json::Number(methods as u64)),
+            ("symbols", Json::Bool(bgh::dotnet::names::known(a.image))),
             ("libraries", Json::list(&a.libraries, Json::text)),
         ]));
     }
@@ -191,6 +232,7 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
         let _ = writeln!(out, "              {e}");
     }
     let _ = writeln!(out, "Contents      {types} types, {methods} methods with code");
+    let _ = writeln!(out, "Symbols       {}", if bgh::dotnet::names::known(a.image) { "names of the local variables" } else { "none" });
     let _ = writeln!(out, "Libraries     {}", if a.libraries.is_empty() { "none".into() } else { a.libraries.join(", ") });
     text(out)
 }
@@ -307,4 +349,34 @@ fn with_code(a: &Assembly, file: &SourceFile) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::links::tests::common;
+
+    /// What the window receives about a program of the tests.
+    fn shown(name: &str) -> Option<View> {
+        let compiler = common::DotNet::all().into_iter().next()?;
+        let program = common::scratch(&format!("managed-{name}")).join("program.exe");
+        compiler.compile(&common::dotnet_source(name), &program, true).unwrap();
+        let answer = crate::commands::answer(&std::fs::read(program).unwrap(), &["view".to_string()]).unwrap();
+        Some(View::decode(&answer.data).unwrap())
+    }
+
+    #[test]
+    fn the_window_shows_all_of_a_method() {
+        // Several methods of this program have the same code.
+        let Some(view) = shown("Machines") else { return };
+        let sum = view.functions.iter().find(|f| f.name == "Program.Sum").unwrap();
+        let (first, count) = sum.lines;
+        let linked: Vec<u64> = view.links.iter().filter(|l| (first..first + count).contains(&l.0)).flat_map(|l| l.1.clone()).collect();
+        assert!(linked.len() > 5 && linked.iter().all(|at| sum.code.iter().any(|i| i.addr == *at)));
+        let machine = |f: &ShownFunction| f.name.contains("MoveNext");
+        assert!(view.functions.iter().any(machine) && !view.functions.iter().any(|f| f.own && machine(f)));
+        for name in ["Objects", "Lambdas", "Sugar"] {
+            assert!(shown(name).unwrap().functions.iter().any(|f| f.lines.1 > 0));
+        }
+    }
 }

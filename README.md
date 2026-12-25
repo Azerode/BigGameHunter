@@ -20,7 +20,7 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, is done: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [Phase 5](docs/plans/phase-5.md) has started: .NET programs come back as C#, with their classes and names. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, is done: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [Phase 5](docs/plans/phase-5.md) has started: .NET programs come back as C#, close to how it was written, with `foreach`, lambdas, `async` and `await`. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ bgh project new app.exe --out app.bgh    keep names, types and comments in a fil
 
 `bgh export --for-ai` prepares a folder that an AI can work from, to convert the program into another language: the code in parts small enough to be read one at a time, what is known about each function, its doubts, and instructions. Add `--feature`, `--trigger` or `--function` to take only one part of the program. `--part-size` changes the size of the parts; the window asks for it too. BigGameHunter contains no AI and sends nothing: you choose whom to give the folder to.
 
-When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused.
+When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused. For .NET programs, they give the names of the local variables.
 
 A program can include whole libraries. BigGameHunter recognises the functions of common C libraries, names them and hides them, so that only the program's own code is left. `--all` shows them. To recognise another library, make its signatures once from its `.a` or `.lib` file, then add `--signatures lua.sig` to any command.
 

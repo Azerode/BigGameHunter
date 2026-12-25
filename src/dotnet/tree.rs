@@ -1,8 +1,10 @@
 //! Expressions and statements rebuilt from the intermediate code. They follow
 //! the rules of .NET, not yet those of a language.
 
+use super::names::LocalName;
 use super::signature::{Signature, Type};
 use super::{FieldRef, Member, MethodRef};
+use std::collections::BTreeSet;
 
 pub type VarId = usize;
 
@@ -23,6 +25,35 @@ pub struct Var {
     /// The code takes its address, so other code can change it.
     pub shared: bool,
     pub pinned: bool,
+    /// Several methods use it: the one that has it, and those inside.
+    pub captured: bool,
+    /// The compiler added it.
+    pub temporary: bool,
+    /// The name that something says it had.
+    pub name: Option<String>,
+    /// The names that symbols give to it, in parts of the method.
+    pub names: Vec<LocalName>,
+}
+
+/// A method written inside another one. Its variables are in the list of the
+/// method around it.
+#[derive(Debug, Clone)]
+pub struct Lambda {
+    pub method: usize,
+    /// Address of its first instruction. The places in the body start there.
+    pub addr: u64,
+    pub params: Vec<VarId>,
+    /// The variables that belong to it.
+    pub own: BTreeSet<VarId>,
+    pub body: Vec<Stmt>,
+    /// It waits for results.
+    pub is_async: bool,
+}
+
+impl PartialEq for Lambda {
+    fn eq(&self, other: &Lambda) -> bool {
+        self.method == other.method && self.params == other.params
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +122,24 @@ pub struct Access {
     pub direct: bool,
 }
 
+/// A part of a text with values inside.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Text(Vec<u16>),
+    /// A value with the type that the method takes, its width and its format.
+    Value { value: Expr, ty: Type, width: i64, format: Option<Vec<u16>> },
+}
+
+impl Piece {
+    fn value(&self) -> Option<&Expr> {
+        if let Piece::Value { value, .. } = self { Some(value) } else { None }
+    }
+
+    fn value_mut(&mut self) -> Option<&mut Expr> {
+        if let Piece::Value { value, .. } = self { Some(value) } else { None }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Null,
@@ -145,6 +194,23 @@ pub enum Kind {
     Default,
     /// A method as a value, with its object when it can be replaced.
     Function(Option<Box<Expr>>, Box<MethodRef>),
+    Lambda(Box<Lambda>),
+    /// Waits for a result.
+    Await(Box<Expr>),
+    /// Gives a value before going on, or stops.
+    Yield(Option<Box<Expr>>),
+    /// An object and what the code puts in it at once.
+    Filled(Box<Expr>, Vec<Expr>),
+    /// `object?.access`: the access starts from `Itself`.
+    Unless(Box<Expr>, Box<Expr>),
+    /// The object that braces complete, or that `?.` found.
+    Itself,
+    Interpolated(Vec<Piece>),
+    /// A variable declared where a method fills it. `None` when nothing reads
+    /// it later.
+    Fresh(Option<VarId>),
+    /// These variables start to exist here, each time the code comes by.
+    Opens(Vec<VarId>),
     Length(Box<Expr>),
     Assign(Box<Expr>, Box<Expr>),
     Compound { op: Op, checked: bool, target: Box<Expr>, value: Box<Expr> },
@@ -194,6 +260,12 @@ pub enum Stmt {
     Declare(VarId, Option<Expr>),
     /// An address that must not move while the body runs.
     Fixed(VarId, Expr, Vec<Stmt>),
+    /// For each value of a list.
+    Foreach(VarId, Expr, Vec<Stmt>),
+    /// Frees a value once the body has run.
+    Using(Option<VarId>, Expr, Vec<Stmt>),
+    /// Only one thread at a time runs the body.
+    Lock(Expr, Vec<Stmt>),
     Return(Option<Expr>, u32),
     /// Without a value, the exception continues.
     Throw(Option<Expr>, u32),
@@ -202,6 +274,8 @@ pub enum Stmt {
     Goto(u32),
     /// The place of a block, for the jumps to it.
     Label(u32),
+    /// A function that only this method can call.
+    Local(Box<Lambda>),
 }
 
 impl Expr {
@@ -222,12 +296,14 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use Kind::*;
         match &self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
-            Field(Some(e), _) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Fresh(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter().chain(&a.args).collect(),
+            Filled(a, i) => std::iter::once(&**a).chain(i).collect(),
+            Interpolated(p) => p.iter().filter_map(Piece::value).collect(),
             Element(a, i) => std::iter::once(&**a).chain(i).collect(),
-            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) => vec![left, right],
+            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) | Unless(left, right) => vec![left, right],
             Choose(three) => three.iter().collect(),
             Call(c) => c.object.iter().chain(&c.args).collect(),
             CallPointer(f, _, args) => args.iter().chain([&**f]).collect(),
@@ -244,12 +320,14 @@ impl Expr {
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use Kind::*;
         match &mut self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Field(None, _) | Function(None, _) => Vec::new(),
-            Field(Some(e), _) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Fresh(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter_mut().chain(&mut a.args).collect(),
+            Filled(a, i) => std::iter::once(&mut **a).chain(i).collect(),
+            Interpolated(p) => p.iter_mut().filter_map(Piece::value_mut).collect(),
             Element(a, i) => std::iter::once(&mut **a).chain(i).collect(),
-            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) => vec![left, right],
+            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) | Unless(left, right) => vec![left, right],
             Choose(three) => three.iter_mut().collect(),
             Call(c) => c.object.iter_mut().chain(&mut c.args).collect(),
             CallPointer(f, _, args) => args.iter_mut().chain([&mut **f]).collect(),
@@ -289,15 +367,49 @@ pub fn not(e: Expr) -> Expr {
     Expr::new(kind, Type::Bool, at)
 }
 
+/// Calls `f` for the methods written directly inside some statements.
+pub fn lambdas<'a>(code: &'a [Stmt], f: &mut dyn FnMut(&'a Lambda)) {
+    for s in code {
+        s.walk(&mut |s| {
+            if let Stmt::Local(l) = s {
+                f(l);
+            }
+            for e in s.exprs() {
+                e.walk(&mut |e| {
+                    if let Kind::Lambda(l) = &e.kind {
+                        f(l);
+                    }
+                });
+            }
+        });
+    }
+}
+
+pub fn lambdas_mut(code: &mut [Stmt], f: &mut dyn FnMut(&mut Lambda)) {
+    fn inside(e: &mut Expr, f: &mut dyn FnMut(&mut Lambda)) {
+        if let Kind::Lambda(l) = &mut e.kind {
+            f(l);
+        }
+        e.parts_mut().into_iter().for_each(|p| inside(p, f));
+    }
+    for s in code {
+        if let Stmt::Local(l) = s {
+            f(l);
+        }
+        s.exprs_mut().into_iter().for_each(|e| inside(e, f));
+        s.blocks_mut().into_iter().for_each(|b| lambdas_mut(b, f));
+    }
+}
+
 impl Stmt {
     /// Whether the statement that follows can be reached from here. A jump out
     /// of a loop is found by the caller.
     pub fn ends(&self) -> bool {
         match self {
-            Stmt::Return(..) | Stmt::Throw(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) => true,
+            Stmt::Return(..) | Stmt::Throw(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Do(Expr { kind: Kind::Yield(None), .. }) => true,
             Stmt::If(_, then, other) => ends(then) && ends(other),
             Stmt::Loop(body) => !breaks(body),
-            Stmt::Fixed(_, _, body) => ends(body),
+            Stmt::Fixed(_, _, body) | Stmt::Using(_, _, body) | Stmt::Lock(_, body) => ends(body),
             Stmt::Try { body, catches, finally, .. } => ends(body) && catches.iter().all(|c| ends(&c.body)) || finally.as_ref().is_some_and(|f| ends(f)),
             Stmt::Switch(_, sections) => sections.iter().any(|s| s.default) && sections.iter().all(|s| ends(&s.body) && !breaks(&s.body)),
             _ => false,
@@ -308,7 +420,7 @@ impl Stmt {
     pub fn blocks(&self) -> Vec<&Vec<Stmt>> {
         match self {
             Stmt::If(_, a, b) => vec![a, b],
-            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) => vec![b],
+            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) | Stmt::Foreach(_, _, b) | Stmt::Using(_, _, b) | Stmt::Lock(_, b) => vec![b],
             Stmt::Switch(_, s) => s.iter().map(|s| &s.body).collect(),
             Stmt::Try { body, catches, finally, fault } => std::iter::once(body).chain(catches.iter().map(|c| &c.body)).chain(finally).chain(fault).collect(),
             _ => Vec::new(),
@@ -318,7 +430,7 @@ impl Stmt {
     pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
         match self {
             Stmt::If(_, a, b) => vec![a, b],
-            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) => vec![b],
+            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) | Stmt::Foreach(_, _, b) | Stmt::Using(_, _, b) | Stmt::Lock(_, b) => vec![b],
             Stmt::Switch(_, s) => s.iter_mut().map(|s| &mut s.body).collect(),
             Stmt::Try { body, catches, finally, fault } => std::iter::once(body).chain(catches.iter_mut().map(|c| &mut c.body)).chain(finally).chain(fault).collect(),
             _ => Vec::new(),
@@ -328,7 +440,7 @@ impl Stmt {
     /// The expressions of the statement itself, in order.
     pub fn exprs(&self) -> Vec<&Expr> {
         match self {
-            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
+            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Foreach(_, e, _) | Stmt::Using(_, e, _) | Stmt::Lock(e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
             Stmt::For(a, c, s, _) => a.iter().chain(c).chain(s).collect(),
             Stmt::Try { catches, .. } => catches.iter().filter_map(|c| c.when.as_ref()).collect(),
             _ => Vec::new(),
@@ -337,7 +449,7 @@ impl Stmt {
 
     pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
         match self {
-            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
+            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Foreach(_, e, _) | Stmt::Using(_, e, _) | Stmt::Lock(e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
             Stmt::For(a, c, s, _) => a.iter_mut().chain(c).chain(s).collect(),
             Stmt::Try { catches, .. } => catches.iter_mut().filter_map(|c| c.when.as_mut()).collect(),
             _ => Vec::new(),
@@ -361,7 +473,7 @@ pub fn ends(stmts: &[Stmt]) -> bool {
 pub fn breaks(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
         Stmt::Break => true,
-        Stmt::If(..) | Stmt::Try { .. } | Stmt::Fixed(..) => s.blocks().into_iter().any(|b| breaks(b)),
+        Stmt::If(..) | Stmt::Try { .. } | Stmt::Fixed(..) | Stmt::Using(..) | Stmt::Lock(..) => s.blocks().into_iter().any(|b| breaks(b)),
         _ => false,
     })
 }

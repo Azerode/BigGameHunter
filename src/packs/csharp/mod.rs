@@ -4,11 +4,16 @@
 mod body;
 mod coerce;
 mod declare;
+mod hidden;
+mod infer;
 mod library;
 mod lines;
 mod locals;
+mod machine;
 mod names;
 mod print;
+mod record;
+mod sugar;
 
 use super::{Detection, ManagedPack, Manifest};
 use crate::decompile::{Link, Output, SourceFile};
@@ -53,14 +58,18 @@ impl ManagedPack for CSharpPack {
     fn write(&self, a: &Assembly, only: Option<&BTreeSet<usize>>) -> Output {
         let mut names = Names::new(a);
         let auto = automatic(a, &mut names);
-        let mut d = Declarer::new(a, &names, auto);
-        let mut code = Lines::default();
-        d.program(only, &mut code);
-        let mut about = Lines::default();
-        if only.is_none() {
-            d.assembly(&mut about);
-        }
-        let written = d.out;
+        // Some types only show that they need a name once the text is written.
+        let (written, code, about) = loop {
+            let mut d = Declarer::new(a, &names, auto.clone());
+            let (mut code, mut about) = (Lines::default(), Lines::default());
+            d.program(only, &mut code);
+            if only.is_none() {
+                d.assembly(&mut about);
+            }
+            if !names.name_needed() {
+                break (d.out, code, about);
+            }
+        };
         let mut out = Lines::default();
         for space in names.spaces.borrow().iter() {
             out.line(&format!("using {};", space_name(space)));
@@ -77,4 +86,11 @@ impl ManagedPack for CSharpPack {
         }
         Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, calls: written.calls, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
     }
+}
+
+/// The methods that keep their long form, and why.
+pub fn refused(a: &Assembly) -> Vec<(usize, &'static str)> {
+    let all: Vec<body::Code> = (0..a.methods.len()).filter_map(|m| body::prepare(a, m)).collect();
+    let inside: BTreeSet<usize> = all.iter().flat_map(|c| &c.absorbed).copied().collect();
+    all.iter().filter(|c| !inside.contains(&c.method)).filter_map(|c| Some((c.method, c.refused?))).collect()
 }

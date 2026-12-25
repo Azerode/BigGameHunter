@@ -1,16 +1,18 @@
 //! Declarations: namespaces, types, and their members.
 
-use super::body::{initial, name_variables, parameters, prepare, readonly_result, Code, Writer};
+use super::body::{initial, initial_text, name_variables, parameters, prepare, printer, readonly_result, Code, Writer, FAILED};
+use super::hidden::{is_gone, is_made, used_by};
 use super::lines::Lines;
 use super::names::{space_name, valid, Names, Scope};
+use super::record::{is_record, Head};
 use super::print::{character, declared_operator, float, quoted, Printer};
-use crate::decompile::{Called, Summary};
+use crate::decompile::{guarded, Called, Summary};
 use crate::dotnet::attributes::{Attribute, Value};
 use crate::dotnet::signature::Type;
 use crate::dotnet::tables;
-use crate::dotnet::tree::{Expr, Kind, Stmt};
+use crate::dotnet::tree::{Call, Expr, Kind, Stmt};
 use crate::dotnet::{Assembly, Generic, MethodRef, Param, TypeDef};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Attributes that the compiler adds by itself, and refuses in the source.
@@ -47,6 +49,8 @@ pub struct Declarer<'a> {
     pub names: &'a Names<'a>,
     /// Fields that only a property uses.
     auto: HashSet<usize>,
+    /// Methods that were written inside others.
+    absorbed: BTreeSet<usize>,
     pub out: Written,
 }
 
@@ -89,15 +93,15 @@ fn rank(flags: u32) -> u32 {
 
 impl<'a> Declarer<'a> {
     pub fn new(a: &'a Assembly<'a>, names: &'a Names<'a>, auto: HashSet<usize>) -> Declarer<'a> {
-        Declarer { a, names, auto, out: Written::default() }
+        Declarer { a, names, auto, absorbed: BTreeSet::new(), out: Written::default() }
     }
 
     fn scope(&self, ty: Option<usize>, method: Option<usize>) -> Scope {
         Scope { ty, method, head: false }
     }
 
-    fn printer(&self, ty: Option<usize>, method: Option<usize>) -> Printer<'a> {
-        Printer { a: self.a, names: self.names, scope: self.scope(ty, method), vars: &[], var_names: Vec::new(), taken: HashSet::new(), is_unsafe: Cell::new(false) }
+    pub fn printer(&self, ty: Option<usize>, method: Option<usize>) -> Printer<'a> {
+        Printer { a: self.a, names: self.names, scope: self.scope(ty, method), vars: &[], var_names: Vec::new(), taken: HashSet::new(), is_unsafe: Cell::new(false), in_for: None, local_names: None, calls: RefCell::default() }
     }
 
     /// Types that the compiler adds to every program.
@@ -114,7 +118,8 @@ impl<'a> Declarer<'a> {
     pub fn program(&mut self, only: Option<&BTreeSet<usize>>, out: &mut Lines) {
         let mut spaces: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (i, t) in self.a.types.iter().enumerate().filter(|(_, t)| t.outer.is_none()) {
-            if !self.is_hidden(i) && only.is_none_or(|o| self.contains(i, o)) {
+            let implied = only.is_none() && self.names.is_implied(i);
+            if !implied && !self.is_hidden(i) && only.is_none_or(|o| self.contains(i, o)) {
                 spaces.entry(&t.space).or_default().push(i);
             }
         }
@@ -280,13 +285,22 @@ impl<'a> Declarer<'a> {
             }
             .to_string()
         };
+        let mut codes = self.codes(index, only);
+        let is_record = is_record(a, index);
+        let kind = if is_record { kind.replace("struct", "record struct").replace("class", "record") } else { kind };
+        let head = if is_record && only.is_none() { self.record_head(index, &mut codes) } else { Head::default() };
+        // A record compares itself with others.
+        let itself = a.itself(index);
+        let own = |t: &Type| is_record && t.generic_args() == [itself.clone()] && a.is(t, "System", "IEquatable`1");
         let base = t.base.iter().filter(|b| **b != Type::Object && !a.is(b, "System", "ValueType"));
-        let above: Vec<String> = base.chain(&t.interfaces).map(|b| p.ty(b)).collect();
+        let mut above: Vec<String> = base.map(|b| format!("{}{}", p.ty(b), head.base)).collect();
+        above.extend(t.interfaces.iter().filter(|t| !own(t)).map(|b| p.ty(b)));
         let above = if above.is_empty() { String::new() } else { format!(" : {}", above.join(", ")) };
         self.layout(index, out);
-        out.line(&format!("{access}{kind} {name}{above}{constraints}"));
+        let line = format!("{access}{kind} {name}{}{above}{constraints}", head.params);
+        self.place([head.made_by], out, |_, out| out.push(&line, head.made_by.and_then(|m| codes.get(&m)).map(|c| c.addr).into_iter().collect()));
         out.open();
-        self.members(index, only, out);
+        self.members(index, only, codes, &head, out);
         out.close("");
     }
 
@@ -336,21 +350,56 @@ impl<'a> Declarer<'a> {
 
     // Members.
 
-    fn members(&mut self, index: usize, only: Option<&BTreeSet<usize>>, out: &mut Lines) {
+    /// A method in its long form uses what the compiler made: this must then be
+    /// written too, even when the methods that made it are complete.
+    fn keep_used(&mut self, codes: &HashMap<usize, Code>) {
+        let a = self.a;
+        let mut waiting: Vec<(BTreeSet<usize>, BTreeSet<usize>)> = codes.values().filter(|c| c.refused.is_some() && !self.absorbed.contains(&c.method)).map(|c| used_by(&c.stmts)).collect();
+        while let Some((methods, types)) = waiting.pop() {
+            let inside = types.into_iter().filter(|t| is_made(a, *t)).flat_map(|t| a.types[t].methods.clone());
+            for m in methods.into_iter().chain(inside) {
+                if self.absorbed.remove(&m) {
+                    waiting.extend(prepare(a, m).map(|c| used_by(&c.stmts)));
+                }
+            }
+        }
+    }
+
+    /// The code of the methods of a type that are written.
+    fn codes(&mut self, index: usize, only: Option<&BTreeSet<usize>>) -> HashMap<usize, Code> {
         let a = self.a;
         let t = &a.types[index];
         let wanted = |m: usize| only.is_none_or(|o| o.contains(&m));
         let mut codes: HashMap<usize, Code> = t.methods.clone().filter(|m| wanted(*m)).filter_map(|m| prepare(a, m).map(|c| (m, c))).collect();
+        for (_, c) in &codes {
+            self.absorbed.extend(&c.absorbed);
+        }
+        self.keep_used(&codes);
+        codes.retain(|m, _| !self.absorbed.contains(m));
+        codes
+    }
+
+    fn members(&mut self, index: usize, only: Option<&BTreeSet<usize>>, mut codes: HashMap<usize, Code>, head: &Head, out: &mut Lines) {
+        let a = self.a;
+        let t = &a.types[index];
+        let wanted = |m: usize| only.is_none_or(|o| o.contains(&m));
+        let mut done: BTreeSet<usize> = head.hidden.clone();
+        done.iter().filter_map(|m| codes.remove(m)).for_each(|c| self.sum_up(&c));
         let first = if only.is_none() { self.initials(index, &mut codes) } else { HashMap::new() };
-        let mut done: BTreeSet<usize> = BTreeSet::new();
+        // The first line already says what this constructor does.
+        done.extend(head.made_by);
+        head.made_by.and_then(|m| codes.remove(&m)).iter().for_each(|c| self.sum_up(c));
         if only.is_none() {
             self.fields(index, &first, out);
         }
         for n in 0..t.properties.len() {
             let property = &t.properties[n];
             let parts = [property.getter, property.setter];
+            let is_known = head.properties.contains(&n) || parts.iter().flatten().all(|m| head.hidden.contains(m));
             done.extend(parts.iter().flatten());
-            if parts.iter().flatten().any(|m| wanted(*m)) {
+            if is_known {
+                parts.iter().flatten().filter_map(|m| codes.remove(m)).for_each(|c| self.sum_up(&c));
+            } else if parts.iter().flatten().any(|m| wanted(*m)) {
                 out.space();
                 self.place(parts, out, |d, out| d.property(index, n, &first, &mut codes, out));
             }
@@ -365,7 +414,12 @@ impl<'a> Declarer<'a> {
             }
         }
         for m in t.methods.clone().filter(|m| !done.contains(m) && wanted(*m)) {
-            if !self.is_implied(index, m, codes.get(&m)) {
+            // The program starts there when `Main` waits for something.
+            let starts = a.methods[m].name == "<Main>" && t.methods.clone().any(|m| a.methods[m].name == "Main");
+            if starts || self.absorbed.contains(&m) {
+                continue;
+            }
+            if !self.is_implied(index, m, codes.get(&m), &head.hidden) {
                 out.space();
                 self.place([Some(m)], out, |d, out| d.method(m, codes.remove(&m), out));
             } else if let Some(c) = codes.remove(&m) {
@@ -373,7 +427,7 @@ impl<'a> Declarer<'a> {
             }
         }
         for n in &t.nested {
-            if self.is_hidden(*n) || only.is_some_and(|o| !self.contains(*n, o)) {
+            if self.is_hidden(*n) || is_gone(a, *n, &self.absorbed) || only.is_some_and(|o| !self.contains(*n, o)) {
                 continue;
             }
             // The place that the compiler reserves for tables of the file.
@@ -386,7 +440,7 @@ impl<'a> Declarer<'a> {
     }
 
     /// Whether C# adds this method by itself: a constructor that does nothing.
-    fn is_implied(&self, index: usize, method: usize, code: Option<&Code>) -> bool {
+    fn is_implied(&self, index: usize, method: usize, code: Option<&Code>, hidden: &BTreeSet<usize>) -> bool {
         let m = &self.a.methods[method];
         let empty = code.is_some_and(|c| c.stmts.is_empty() && c.first.is_none() && c.notes.is_empty());
         if m.name == ".cctor" {
@@ -394,7 +448,7 @@ impl<'a> Declarer<'a> {
         }
         let t = &self.a.types[index];
         const ABSTRACT: u32 = 0x80;
-        let only = t.methods.clone().filter(|m| self.a.methods[*m].name == ".ctor").count() == 1;
+        let only = t.methods.clone().filter(|m| self.a.methods[*m].name == ".ctor" && !hidden.contains(m)).count() == 1;
         let usual = if t.flags & ABSTRACT != 0 { 4 } else { 6 };
         m.name == ".ctor" && empty && only && m.signature.params.is_empty() && m.flags & 7 == usual && !self.a.is_struct(index)
     }
@@ -405,7 +459,7 @@ impl<'a> Declarer<'a> {
         let a = self.a;
         let t = &a.types[index];
         let mut out = HashMap::new();
-        let p = self.printer(Some(index), None);
+        let text = |code: &Code, e: &Expr| initial_text(a, self.names, code, e);
         let own = |f: usize| t.fields.contains(&f);
         // Static fields.
         let start = t.methods.clone().find(|m| a.methods[*m].name == ".cctor");
@@ -413,7 +467,7 @@ impl<'a> Declarer<'a> {
             let all: Option<Vec<(usize, Expr)>> = code.stmts.iter().map(|s| initial(s, &code.vars).filter(|(f, _)| own(*f) && a.fields[*f].flags & flag::STATIC != 0)).collect();
             let ordered = |l: &Vec<(usize, Expr)>| l.windows(2).all(|w| w[0].0 < w[1].0);
             if let Some(list) = all.filter(|l| t.flags & flag::EARLY != 0 && ordered(l) && code.notes.is_empty()) {
-                out.extend(list.into_iter().map(|(f, e)| (f, p.text(&e))));
+                out.extend(list.into_iter().map(|(f, e)| (f, text(code, &e))));
                 code.stmts.clear();
             }
         }
@@ -435,25 +489,19 @@ impl<'a> Declarer<'a> {
         let mut count = 0;
         for i in 0..shortest {
             let (f, e) = &lists[0][i];
-            let text = p.text(e);
-            let same = lists.iter().all(|l| l[i].0 == *f && p.text(&l[i].1) == text);
-            if !same || last.is_some_and(|l| l >= *f) || self.uses_this(e) {
+            let shown = text(&codes[&starting[0]], e);
+            let same = lists.iter().zip(&starting).all(|(l, m)| l[i].0 == *f && text(&codes[m], &l[i].1) == shown);
+            if !same || last.is_some_and(|l| l >= *f) {
                 break;
             }
             last = Some(*f);
-            out.insert(*f, text);
+            out.insert(*f, shown);
             count += 1;
         }
         for m in starting {
             codes.get_mut(&m).unwrap().stmts.drain(..count);
         }
         out
-    }
-
-    fn uses_this(&self, e: &Expr) -> bool {
-        let mut found = false;
-        e.walk(&mut |e| found |= matches!(e.kind, Kind::Var(_)));
-        found
     }
 
     fn fields(&self, index: usize, first: &HashMap<usize, String>, out: &mut Lines) {
@@ -600,7 +648,7 @@ impl<'a> Declarer<'a> {
         out
     }
 
-    fn parameters(&self, method: usize, p: &Printer) -> String {
+    pub fn parameters(&self, method: usize, p: &Printer) -> String {
         let names = parameters(self.a, method);
         names.iter().enumerate().map(|(i, n)| self.parameter(method, i, n, p)).collect::<Vec<_>>().join(", ")
     }
@@ -618,26 +666,31 @@ impl<'a> Declarer<'a> {
     fn sum_up(&mut self, code: &Code) {
         let mut gotos = 0;
         code.stmts.iter().for_each(|s| s.walk(&mut |s| gotos += usize::from(matches!(s, Stmt::Goto(_)))));
-        self.out.summaries.push(Summary { name: self.a.title(code.method), addr: code.addr, level: "L2", notes: code.notes.clone(), gotos, size: 0 });
+        self.out.summaries.push(Summary { name: self.a.title(code.method), addr: self.a.address(code.method).unwrap_or(code.addr), level: "L2", notes: code.notes.clone(), gotos, size: 0 });
     }
 
-    /// Writes the code of a method under its first line.
-    /// Whether it uses pointers.
-    fn code(&mut self, mut code: Code, head: impl Fn(&Writer, bool) -> String, out: &mut Lines) -> bool {
+    /// Writes the code of a method under its first line, and tells whether it
+    /// uses pointers.
+    fn code(&mut self, mut code: Code, head: impl Fn(bool) -> String, out: &mut Lines) -> bool {
         self.sum_up(&code);
         let names = name_variables(self.a, self.names, &mut code);
         let mut inside = Lines::default();
         let notes = code.notes.clone();
         let first = code.first.take();
-        let mut w = Writer::new(self.a, self.names, &code, names);
-        w.code(&code.stmts, &mut inside);
-        let mut line = head(&w, false);
+        let p = printer(self.a, self.names, &code, names);
+        let mut w = Writer::new(&p, code.addr);
+        if guarded(|| w.code(&code.stmts, &mut inside)).is_none() {
+            inside = Lines::default();
+            inside.line(&format!("// {FAILED}"));
+            self.out.summaries.last_mut().unwrap().notes.push(FAILED.into());
+        }
+        let mut line = head(false);
         if let Some(c) = &first {
             let own = self.a.itself(self.a.methods[code.method].owner);
             let call = w.first(c, c.method.owner == own);
             line.push_str(&call);
         }
-        let line = if w.p.is_unsafe.get() { head(&w, true) + &line[head(&w, false).len()..] } else { line };
+        let line = if p.is_unsafe.get() { head(true) + &line[head(false).len()..] } else { line };
         for n in &notes {
             out.line(&format!("// Not certain: {n}"));
         }
@@ -645,17 +698,17 @@ impl<'a> Declarer<'a> {
         out.open();
         out.append(inside);
         out.close("");
-        let from = code.addr;
-        for (at, m) in std::mem::take(&mut w.calls) {
+        let from = self.a.address(code.method).unwrap_or(code.addr);
+        for (at, m) in p.calls.take() {
             let to = m.own.and_then(|i| self.a.address(i));
             let name = match (m.own, &m.owner) {
                 (Some(i), _) => self.a.title(i),
                 (None, Type::Unknown) => m.name.clone(),
                 (None, t) => format!("{}.{}", self.a.show_type(t), m.name),
             };
-            self.out.calls.push(Called { from, site: from + u64::from(at), name, to, arguments: Default::default() });
+            self.out.calls.push(Called { from, site: at, name, to, arguments: Default::default() });
         }
-        w.p.is_unsafe.get()
+        p.is_unsafe.get()
     }
 
     /// Keeps the place of what is written about some methods.
@@ -683,6 +736,9 @@ impl<'a> Declarer<'a> {
                 let mut words = self.modifiers(method);
                 if code.is_none() && m.flags & flag::ABSTRACT == 0 && !a.is_interface(m.owner) {
                     words.push_str("extern ");
+                }
+                if code.as_ref().is_some_and(|c| c.is_async) {
+                    words.push_str("async ");
                 }
                 let special = m.flags & 0x800 != 0 && m.flags & flag::STATIC != 0;
                 let shown = match (n, declared_operator(n)) {
@@ -715,7 +771,7 @@ impl<'a> Declarer<'a> {
                 if name.starts_with('~') {
                     finalizer(&mut c);
                 }
-                _ = self.code(c, |_, word| head(word), out);
+                _ = self.code(c, head, out);
             }
             None => out.line(&format!("{};", head(false))),
         }
@@ -814,7 +870,7 @@ impl<'a> Declarer<'a> {
         let mut is_unsafe = p.is_unsafe.get();
         for (m, word) in shown {
             match codes.remove(&m) {
-                Some(c) => is_unsafe |= self.code(c, |_, _| word.clone(), &mut inside),
+                Some(c) => is_unsafe |= self.code(c, |_| word.clone(), &mut inside),
                 None => inside.line(&format!("{word};")),
             }
         }
@@ -853,7 +909,7 @@ impl<'a> Declarer<'a> {
         let mut is_unsafe = false;
         for (m, word) in parts {
             if let Some(c) = m.and_then(|m| codes.remove(&m)) {
-                is_unsafe |= self.code(c, |_, _| word.to_string(), &mut inside);
+                is_unsafe |= self.code(c, |_| word.to_string(), &mut inside);
             }
         }
         out.line(&head(is_unsafe));
@@ -878,12 +934,16 @@ fn finalizer(code: &mut Code) {
     }
 }
 
-impl Writer<'_> {
+impl Writer<'_, '_> {
     /// ` : base(...)` or ` : this(...)`
-    fn first(&self, c: &crate::dotnet::tree::Call, same: bool) -> String {
+    fn first(&self, c: &Call, same: bool) -> String {
+        format!(" : {}{}", if same { "this" } else { "base" }, self.arguments(c))
+    }
+
+    /// What a constructor gives to another one.
+    pub fn arguments(&self, c: &Call) -> String {
         let text = self.p.text(&Expr::new(Kind::New(Box::new(c.method.clone()), c.args.clone()), c.method.owner.clone(), 0));
         // The arguments are those of `new Base(...)`.
-        let args = text.find('(').map_or("()", |i| &text[i..]);
-        format!(" : {}{args}", if same { "this" } else { "base" })
+        text.find('(').map_or("()", |i| &text[i..]).to_string()
     }
 }

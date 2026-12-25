@@ -157,11 +157,18 @@ impl DotNet {
     }
 
     pub fn compile(&self, source: &Path, out: &Path, release: bool) -> Result<(), String> {
+        self.compile_with(source, out, release, "none")
+    }
+
+    /// `symbols` is `none`, or what the .NET kit calls `portable` (a file next
+    /// to the program) and `embedded`.
+    pub fn compile_with(&self, source: &Path, out: &Path, release: bool, symbols: &str) -> Result<(), String> {
         let mut command = match &self.modern {
             None => Command::new("mcs"),
             Some((compiler, libraries)) => {
                 let mut command = Command::new("dotnet");
-                command.arg("exec").arg(compiler).args(["-nologo", "-noconfig", "-nostdlib", "-langversion:latest", "-debug-", "-warn:0"]);
+                command.arg("exec").arg(compiler).args(["-nologo", "-noconfig", "-nostdlib", "-langversion:latest", "-warn:0"]);
+                command.arg(if symbols == "none" { "-debug-".into() } else { format!("-debug:{symbols}") });
                 command.args(libraries.iter().map(|l| format!("-r:{}", l.display())));
                 command
             }

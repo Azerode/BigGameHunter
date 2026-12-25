@@ -1,21 +1,26 @@
 //! The code of a method, from its instructions to its statements.
 
 use super::coerce::Typer;
+use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
-use super::locals::{mentioned, natural, unique, Places};
+use super::machine::Form;
+use super::sugar::Sugar;
+use super::locals::{declare_inside, mentioned, mentioned_in, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Printer};
+use crate::decompile::guarded;
 use crate::dotnet::flow::structure;
-use crate::dotnet::lift::{lift, AGAIN};
+use crate::dotnet::lift::AGAIN;
 use crate::dotnet::signature::Type;
 use crate::dotnet::shape::INNER;
 use crate::dotnet::simplify::{simplify, uses_var};
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, Member, MethodRef};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A method ready to be written.
+#[derive(Default)]
 pub struct Code {
     pub method: usize,
     /// Address of the first instruction.
@@ -26,6 +31,16 @@ pub struct Code {
     pub first: Option<Call>,
     in_for: BTreeSet<VarId>,
     pub notes: Vec<String>,
+    /// The variables that do not belong to a method inside.
+    own: BTreeSet<VarId>,
+    /// Methods that are now inside this one.
+    pub absorbed: BTreeSet<usize>,
+    /// The names of the functions inside the method.
+    local_names: HashMap<usize, String>,
+    /// Why it still uses what the compiler took out of it, when it does.
+    pub refused: Option<Refused>,
+    /// It waits for results.
+    pub is_async: bool,
 }
 
 /// Whether a method returns `ref readonly`.
@@ -46,38 +61,116 @@ pub fn parameters(a: &Assembly, method: usize) -> Vec<String> {
         .collect()
 }
 
+/// Reads a method with all that the compiler took out of it, or without when
+/// something there was not understood.
 pub fn prepare(a: &Assembly, method: usize) -> Option<Code> {
-    let body = a.body(method)?;
-    let mut lifted = lift(a, method, &body);
-    simplify(a, &body, &a.methods[method].signature.returns, &mut lifted);
-    let mut stmts = structure(&body, &mut lifted);
-    for v in &mut lifted.vars {
-        if v.ty == Type::Null {
-            v.ty = Type::Object;
+    let addr = a.body(method)?.addr;
+    // An error here must not lose the other methods.
+    guarded(|| understand(a, method)).unwrap_or_else(|| Some(Code { method, addr, notes: vec![FAILED.into()], ..Code::default() }))
+}
+
+/// What the text says about a method on which this program failed.
+pub const FAILED: &str = "this program made an error on this method, and cannot show its code";
+
+fn understand(a: &Assembly, method: usize) -> Option<Code> {
+    let mut h = Hidden::new(a, method);
+    match whole(&mut h, false) {
+        Ok(code) => Some(code),
+        Err(why) => {
+            let mut h = Hidden::new(a, method);
+            let mut code = whole(&mut h, true).ok()?;
+            code.refused = Some(why);
+            Some(code)
         }
     }
-    let mut code = Code { method, addr: body.addr, vars: lifted.vars, stmts: Vec::new(), first: None, in_for: BTreeSet::new(), notes: lifted.notes.into_iter().collect() };
-    let mut total = Vec::new();
-    stmts.iter().for_each(|s| all_uses(s, &mut total));
-    let mut times = vec![0; code.vars.len()];
-    total.iter().for_each(|v| times[*v] += 1);
-    catches(&mut stmts, &code.vars, &times);
-    pins(&mut stmts, &mut code.vars);
-    let returns = a.methods[method].signature.returns.clone();
-    let typer = Typer { a, vars: &code.vars };
-    fix(&typer, &mut stmts, &returns);
-    if a.methods[method].name == ".ctor" {
-        take_first(a, &mut code, &mut stmts);
+}
+
+fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
+    let method = h.root;
+    let returns = h.a.methods[method].signature.returns.clone();
+    let opened = h.open(method, plain)?;
+    let addr = opened.body.addr;
+    let is_async = matches!(opened.form, Form::Async(_));
+    let (mut stmts, own) = statements(h, opened, &returns);
+    if !plain {
+        h.check(&stmts)?;
+    }
+    h.place_locals(&mut stmts);
+    let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), is_async, ..Code::default() };
+    if h.a.methods[method].name == ".ctor" {
+        take_first(h.a, &mut code, &mut stmts);
     }
     code.stmts = stmts;
-    Some(code)
+    Ok(code)
+}
+
+/// From the blocks of a method to its statements, and the variables that
+/// belong to it.
+pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<Stmt>, BTreeSet<VarId>) {
+    let a = h.a;
+    let returns = match &opened.form {
+        Form::Plain => returns,
+        Form::Async(ty) => ty,
+        Form::Iterator => &Type::Void,
+    };
+    let lifted = &mut opened.lifted;
+    let known = h.vars.len();
+    lifted.vars = std::mem::take(&mut h.vars);
+    simplify(a, &opened.body, returns, lifted);
+    let mut stmts = structure(&opened.body, lifted);
+    let mut vars = std::mem::take(&mut lifted.vars);
+    let mut own = opened.own;
+    own.extend(known..vars.len());
+    for v in &own {
+        if vars[*v].ty == Type::Null {
+            vars[*v].ty = Type::Object;
+        }
+    }
+    let mut total = Vec::new();
+    stmts.iter().for_each(|s| all_uses(s, &mut total));
+    let mut times = vec![0; vars.len()];
+    total.iter().for_each(|v| times[*v] += 1);
+    catches(&mut stmts, &vars, &times);
+    pins(&mut stmts, &mut vars);
+    let mut times = vec![0; vars.len()];
+    let mut total = Vec::new();
+    stmts.iter().for_each(|s| all_uses(s, &mut total));
+    total.iter().for_each(|v| times[*v] += 1);
+    let known = vars.len();
+    Sugar { a, vars: &mut vars, times }.list(&mut stmts);
+    own.extend(known..vars.len());
+    fix(&Typer { a, vars: &vars }, &mut stmts, returns);
+    if opened.form == Form::Iterator {
+        let mut gives = false;
+        stmts.iter().for_each(|s| s.walk(&mut |s| gives |= matches!(s, Stmt::Do(Expr { kind: Kind::Yield(_), .. }))));
+        stops(&mut stmts);
+        if !gives {
+            stmts.push(Stmt::Do(Expr::new(Kind::Yield(None), Type::Void, 0)));
+        }
+    }
+    h.vars = vars;
+    h.notes.append(&mut lifted.notes);
+    (stmts, own)
+}
+
+/// In a method that gives values one by one, `return` is `yield break`.
+fn stops(code: &mut [Stmt]) {
+    for s in code {
+        if let Stmt::Return(None, at) = s {
+            *s = Stmt::Do(Expr::new(Kind::Yield(None), Type::Void, *at));
+        }
+        s.blocks_mut().into_iter().for_each(|b| stops(b));
+    }
 }
 
 /// Every place where some code names a variable.
-fn all_uses(s: &Stmt, out: &mut Vec<VarId>) {
+pub fn all_uses(s: &Stmt, out: &mut Vec<VarId>) {
     s.walk(&mut |s| {
         for e in s.exprs() {
             in_expression(e, out);
+        }
+        if let Stmt::Local(l) = s {
+            l.body.iter().for_each(|s| all_uses(s, out));
         }
         if let Stmt::Try { catches, .. } = s {
             catches.iter().filter_map(|c| c.when.as_ref()).for_each(|w| in_expression(w, out));
@@ -87,8 +180,10 @@ fn all_uses(s: &Stmt, out: &mut Vec<VarId>) {
 
 fn in_expression(e: &Expr, out: &mut Vec<VarId>) {
     e.walk(&mut |e| {
-        if let Kind::Var(v) = e.kind {
-            out.push(v);
+        match &e.kind {
+            Kind::Var(v) => out.push(*v),
+            Kind::Lambda(l) => l.body.iter().for_each(|s| all_uses(s, out)),
+            _ => {}
         }
     });
 }
@@ -364,6 +459,7 @@ fn fix(typer: &Typer, code: &mut [Stmt], returns: &Type) {
         match s {
             Stmt::If(c, ..) | Stmt::While(c, _) | Stmt::DoWhile(_, c) | Stmt::For(_, Some(c), ..) => typer.settle(c, &Type::Bool),
             Stmt::Return(Some(e), _) => typer.settle(e, returns),
+            Stmt::Do(Expr { kind: Kind::Yield(Some(e)), ty, .. }) => typer.settle(e, ty),
             // An exception that the code kept as an object.
             Stmt::Throw(Some(e), _) if e.ty == Type::Object => {
                 let inner = std::mem::replace(e, Expr::int(0, 0));
@@ -433,13 +529,24 @@ fn spans(a: &Assembly, e: &mut Expr) {
     *e = Expr { ty: e.ty.clone(), ..items };
 }
 
+fn uses_locals(e: &Expr, vars: &[Var]) -> bool {
+    let mut found = false;
+    e.walk(&mut |e| found |= matches!(e.kind, Kind::Var(v) if matches!(vars[v].origin, Origin::Local(_) | Origin::Slot)));
+    found
+}
+
 /// Takes the call to the other constructor out of the statements.
 fn take_first(a: &Assembly, code: &mut Code, stmts: &mut Vec<Stmt>) {
+    let is_this = |e: &Expr| matches!(e.kind, Kind::Var(v) if code.vars[v].origin == Origin::This);
     let is_first = |s: &Stmt| match s {
-        Stmt::Do(Expr { kind: Kind::Call(c), .. }) => c.method.name == ".ctor" && c.object.as_ref().is_some_and(|o| matches!(o.kind, Kind::Var(v) if code.vars[v].origin == Origin::This)),
+        Stmt::Do(Expr { kind: Kind::Call(c), .. }) => c.method.name == ".ctor" && c.object.as_ref().is_some_and(|o| is_this(o) || matches!(&o.kind, Kind::Deref(o) if is_this(o))),
         _ => false,
     };
     let Some(i) = stmts.iter().position(is_first) else { return };
+    // A structure can be made again at any time, but not before the method.
+    if a.is_struct(a.methods[code.method].owner) && (i > 0 || stmts[0].exprs().iter().any(|e| uses_locals(e, &code.vars))) {
+        return;
+    }
     let Stmt::Do(Expr { kind: Kind::Call(mut call), .. }) = stmts.remove(i) else { unreachable!() };
     // A constant that had to be in a variable first.
     for n in (0..i).rev() {
@@ -462,18 +569,27 @@ fn take_first(a: &Assembly, code: &mut Code, stmts: &mut Vec<Stmt>) {
         return;
     }
     // Its arguments can only use the parameters.
-    let mut used = BTreeSet::new();
-    call.args.iter().for_each(|e| {
-        e.walk(&mut |e| {
-            if let Kind::Var(v) = e.kind {
-                used.insert(v);
-            }
-        })
-    });
-    if used.iter().any(|v| matches!(code.vars[*v].origin, Origin::Local(_) | Origin::Slot)) {
+    if call.args.iter().any(|e| uses_locals(e, &code.vars)) {
         code.notes.push("the arguments for the constructor of the base class use local variables".into());
     }
     code.first = Some(*call);
+}
+
+/// Whether a lambda only uses its own variables, and those of `around`.
+fn is_alone(l: &Lambda, around: &BTreeSet<VarId>) -> bool {
+    let mut known = around.clone();
+    known.extend(l.params.iter().chain(&l.own));
+    let mut used = BTreeSet::new();
+    mentioned_in(&l.body, &mut used);
+    used.is_subset(&known)
+}
+
+/// The text of a value that a field receives, from the code that gives it.
+pub fn initial_text<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &Code, value: &Expr) -> String {
+    let mut only = Code { method: code.method, addr: code.addr, vars: code.vars.clone(), stmts: vec![Stmt::Do(value.clone())], ..Code::default() };
+    let shown = name_variables(a, names, &mut only);
+    let [Stmt::Do(value)] = &only.stmts[..] else { return String::new() };
+    printer(a, names, &only, shown).text(value)
 }
 
 /// The value that a field receives before the constructor of the base class.
@@ -482,17 +598,103 @@ pub fn initial(e: &Stmt, vars: &[Var]) -> Option<(usize, Expr)> {
     let Kind::Field(object, f) = &place.kind else { return None };
     let on_this = object.as_ref().is_none_or(|o| matches!(o.kind, Kind::Var(v) if vars[v].origin == Origin::This));
     let mut free = true;
-    value.walk(&mut |e| free &= !matches!(e.kind, Kind::Var(_)));
+    value.walk(&mut |e| {
+        free &= match &e.kind {
+            Kind::Var(_) => false,
+            Kind::Lambda(l) => is_alone(l, &BTreeSet::new()),
+            _ => true,
+        }
+    });
     (on_this && free).then(|| f.own.map(|f| (f, (**value).clone())))?
 }
 
 /// Writes the statements of methods.
-pub struct Writer<'a> {
-    pub p: Printer<'a>,
-    in_for: &'a BTreeSet<VarId>,
+pub struct Writer<'p, 'a> {
+    pub p: &'p Printer<'a>,
     addr: u64,
-    /// Methods that the code calls, with the place of the call.
-    pub calls: Vec<(u32, MethodRef)>,
+}
+
+/// What is needed to write the expressions of a method.
+pub fn printer<'a>(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &'a Code, (var_names, taken): (Vec<String>, HashSet<String>)) -> Printer<'a> {
+    let scope = Scope { ty: Some(a.methods[code.method].owner), head: false, method: Some(code.method) };
+    Printer { a, names, scope, vars: &code.vars, var_names, taken, is_unsafe: Cell::new(false), in_for: Some(&code.in_for), local_names: Some(&code.local_names), calls: RefCell::default() }
+}
+
+/// Names and places of the variables of a method, and of those inside it.
+struct Naming<'a, 'b> {
+    a: &'a Assembly<'b>,
+    vars: &'a [Var],
+    given: HashMap<VarId, String>,
+    in_for: BTreeSet<VarId>,
+    locals: HashMap<usize, String>,
+}
+
+impl Naming<'_, '_> {
+    /// Declares and names the variables of one method, then does the same for
+    /// the methods inside. `taken` has the names that mean something there.
+    fn scope(&mut self, code: &mut Vec<Stmt>, own: &BTreeSet<VarId>, taken: &mut HashSet<String>) {
+        let mut jumps = false;
+        code.iter().for_each(|s| s.walk(&mut |s| jumps |= matches!(s, Stmt::Label(_))));
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        for s in code.iter() {
+            let mut found = BTreeSet::new();
+            mentioned(s, &mut found);
+            order.extend(found.into_iter().filter(|v| own.contains(v) && matches!(self.vars[*v].origin, Origin::Local(_) | Origin::Slot) && !self.given.contains_key(v) && seen.insert(*v)));
+        }
+        let mut elsewhere = BTreeSet::new();
+        for s in code.iter() {
+            s.walk(&mut |s| match s {
+                Stmt::Try { catches, .. } => elsewhere.extend(catches.iter().filter_map(|c| c.var)),
+                Stmt::Fixed(v, ..) | Stmt::Foreach(v, ..) | Stmt::Using(Some(v), ..) => drop(elsewhere.insert(*v)),
+                _ => {}
+            });
+        }
+        let mut places = Places { jumps, in_for: BTreeSet::new(), vars: self.vars };
+        for v in order.iter().filter(|v| !elsewhere.contains(v)) {
+            places.declare(code, *v);
+        }
+        let in_for = places.in_for;
+        if !jumps {
+            declare_inside(code);
+        }
+        for v in order {
+            let var = &self.vars[v];
+            let counter = in_for.contains(&v) && var.ty.is_integer();
+            let free = |n: &str| !taken.contains(n);
+            let wanted = match (&var.name, ["i", "j", "k", "l", "m"].iter().find(|n| counter && free(n))) {
+                (Some(n), _) => n.clone(),
+                (_, Some(n)) => n.to_string(),
+                _ => natural(self.a, &var.ty),
+            };
+            self.given.insert(v, unique(&wanted, taken));
+        }
+        self.in_for.extend(in_for);
+        for s in code.iter() {
+            s.walk(&mut |s| {
+                if let Stmt::Local(l) = s {
+                    let name = local_name(&self.a.methods[l.method].name).unwrap_or("Local");
+                    self.locals.insert(l.method, unique(name, taken));
+                }
+            });
+        }
+        drop_openings(code);
+        lambdas_mut(code, &mut |l| {
+            // Two methods next to each other can use the same names.
+            let mut taken = taken.clone();
+            for p in &l.params {
+                let wanted = self.vars[*p].name.clone().unwrap_or_else(|| natural(self.a, &self.vars[*p].ty));
+                self.given.insert(*p, unique(&wanted, &mut taken));
+            }
+            self.scope(&mut l.body, &l.own, &mut taken);
+        });
+    }
+}
+
+/// Removes the marks that are only there to place variables.
+fn drop_openings(code: &mut Vec<Stmt>) {
+    code.retain(|s| !matches!(s, Stmt::Do(Expr { kind: Kind::Opens(_), .. })));
+    code.iter_mut().flat_map(Stmt::blocks_mut).for_each(drop_openings);
 }
 
 /// Declares and names the variables of a method.
@@ -501,76 +703,42 @@ pub fn name_variables(a: &Assembly, names: &Names, code: &mut Code) -> (Vec<Stri
     let mut taken: HashSet<String> = params.iter().cloned().collect();
     let owner = a.methods[code.method].owner;
     let def = &a.types[owner];
-    let mut members: HashSet<String> = def.fields.clone().map(|f| names.fields[f].clone()).collect();
-    members.extend(def.methods.clone().map(|m| names.methods[m].clone()));
-    members.extend(names.properties[owner].iter().chain(&names.events[owner]).cloned());
-    members.extend(def.nested.iter().map(|n| names.type_name(*n).to_string()));
-    let mut jumps = false;
-    code.stmts.iter().for_each(|s| s.walk(&mut |s| jumps |= matches!(s, Stmt::Label(_))));
-    let mut order = Vec::new();
-    let mut seen = BTreeSet::new();
-    for s in &code.stmts {
-        let mut found = BTreeSet::new();
-        mentioned(s, &mut found);
-        order.extend(found.into_iter().filter(|v| seen.insert(*v)));
-    }
-    let mut elsewhere = BTreeSet::new();
-    for s in &code.stmts {
-        s.walk(&mut |s| match s {
-            Stmt::Try { catches, .. } => elsewhere.extend(catches.iter().filter_map(|c| c.var)),
-            Stmt::Fixed(v, ..) => drop(elsewhere.insert(*v)),
-            _ => {}
-        });
-    }
-    let mut places = Places { jumps, in_for: BTreeSet::new(), vars: &code.vars };
-    let mut stmts = std::mem::take(&mut code.stmts);
-    let own = |v: &VarId| matches!(code.vars[*v].origin, Origin::Local(_) | Origin::Slot);
-    for v in order.iter().filter(|v| own(v) && !elsewhere.contains(v)) {
-        places.declare(&mut stmts, *v);
-    }
-    code.in_for = places.in_for;
-    code.stmts = stmts;
-    let mut out = Vec::new();
     // Names that belong to members would hide them.
-    taken.extend(members.iter().cloned());
-    let mut given: HashMap<VarId, String> = HashMap::new();
-    for v in order.into_iter().filter(own) {
-        let counter = code.in_for.contains(&v) && code.vars[v].ty.is_integer();
-        let free = |n: &str| !taken.contains(n);
-        let wanted = match ["i", "j", "k", "l", "m"].iter().find(|n| counter && free(n)) {
-            Some(n) => n.to_string(),
-            None => natural(a, &code.vars[v].ty),
-        };
-        given.insert(v, unique(&wanted, &mut taken));
-    }
-    for (v, var) in code.vars.iter().enumerate() {
-        out.push(match var.origin {
-            Origin::This => "this".to_string(),
-            Origin::Param(n) => params[n].clone(),
-            _ => given.remove(&v).unwrap_or_else(|| "_".into()),
-        });
-    }
-    let hiding: HashSet<String> = params.into_iter().collect();
-    (out, hiding)
+    taken.extend(def.fields.clone().map(|f| names.fields[f].clone()));
+    taken.extend(def.methods.clone().map(|m| names.methods[m].clone()));
+    taken.extend(names.properties[owner].iter().chain(&names.events[owner]).cloned());
+    taken.extend(def.nested.iter().map(|n| names.type_name(*n).to_string()));
+    let mut n = Naming { a, vars: &code.vars, given: HashMap::new(), in_for: BTreeSet::new(), locals: HashMap::new() };
+    n.scope(&mut code.stmts, &code.own, &mut taken);
+    let Naming { mut given, in_for, locals, .. } = n;
+    (code.in_for, code.local_names) = (in_for, locals);
+    let out = code.vars.iter().enumerate().map(|(v, var)| match var.origin {
+        Origin::This => "this".to_string(),
+        // Those of a function inside that is not shown can still be in the list.
+        Origin::Param(n) => params.get(n).cloned().unwrap_or_else(|| "_".into()),
+        _ => given.remove(&v).unwrap_or_else(|| "_".into()),
+    });
+    let out = out.collect();
+    (out, params.into_iter().collect())
 }
 
-impl<'a> Writer<'a> {
-    pub fn new(a: &'a Assembly<'a>, names: &'a Names<'a>, code: &'a Code, (var_names, taken): (Vec<String>, HashSet<String>)) -> Writer<'a> {
-        let scope = Scope { ty: Some(a.methods[code.method].owner), head: false, method: Some(code.method) };
-        let p = Printer { a, names, scope, vars: &code.vars, var_names, taken, is_unsafe: Cell::new(false) };
-        Writer { p, in_for: &code.in_for, addr: code.addr, calls: Vec::new() }
+impl<'p, 'a> Writer<'p, 'a> {
+    pub fn new(p: &'p Printer<'a>, addr: u64) -> Writer<'p, 'a> {
+        Writer { p, addr }
     }
 
     /// Addresses of the instructions behind some expressions.
-    fn places<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
+    pub fn places<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
         let mut out = Vec::new();
         for e in exprs {
             e.walk(&mut |e| {
-                out.push(self.addr + u64::from(e.at));
+                let at = self.addr + u64::from(e.at);
+                out.push(at);
+                let mut calls = self.p.calls.borrow_mut();
                 match &e.kind {
-                    Kind::Call(c) => self.calls.push((e.at, c.method.clone())),
-                    Kind::New(m, _) | Kind::Function(_, m) => self.calls.push((e.at, (**m).clone())),
-                    Kind::Property(p) => self.calls.push((e.at, p.method.clone())),
+                    Kind::Call(c) => calls.push((at, c.method.clone())),
+                    Kind::New(m, _) | Kind::Function(_, m) => calls.push((at, (**m).clone())),
+                    Kind::Property(p) => calls.push((at, p.method.clone())),
                     _ => {}
                 }
             });
@@ -598,11 +766,18 @@ impl<'a> Writer<'a> {
 
     /// An expression as a statement.
     fn action(&self, e: &Expr) -> String {
+        if let Kind::Unless(object, access) = &e.kind {
+            if let Err((test, text)) = self.p.unless(object, access) {
+                return format!("if ({test}) {text};");
+            }
+        }
         let text = self.p.text(e);
         let is_statement = match &e.kind {
+            Kind::Unless(_, access) => matches!(access.kind, Kind::Call(_)),
             Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. } | Kind::New(..) | Kind::CallPointer(..) => true,
             Kind::Call(c) => c.object.is_some() || !c.method.name.starts_with("op_") && !text.starts_with("typeof(") && !(c.method.name == "Concat" && !text.ends_with(')')),
             Kind::Helper(..) => e.ty == Type::Void,
+            Kind::Await(_) | Kind::Yield(_) => true,
             Kind::Lost(why) => return format!("/* {why} */;"),
             _ => false,
         };
@@ -612,7 +787,8 @@ impl<'a> Writer<'a> {
     fn declaration(&self, v: VarId, value: Option<&Expr>) -> String {
         let ty = &self.p.vars[v].ty;
         let name = &self.p.var_names[v];
-        let shown = self.p.ty(ty);
+        // Some types have no name.
+        let shown = if value.is_some() && !matches!(ty, Type::Ref(_)) { self.p.var_ty(ty) } else { self.p.ty(ty) };
         match value {
             None => format!("{shown} {name}"),
             // It will only lead to places that last as long as the method.
@@ -677,7 +853,7 @@ impl<'a> Writer<'a> {
                 let first: Vec<String> = start
                     .iter()
                     .map(|e| match &e.kind {
-                        Kind::Assign(p, value) if matches!(p.kind, Kind::Var(v) if self.in_for.contains(&v)) => {
+                        Kind::Assign(p, value) if matches!(p.kind, Kind::Var(v) if self.p.in_for.is_some_and(|f| f.contains(&v))) => {
                             let Kind::Var(v) = p.kind else { unreachable!() };
                             self.declaration(v, Some(value))
                         }
@@ -698,6 +874,24 @@ impl<'a> Writer<'a> {
                 self.head(text, e, out);
                 self.block(body, out);
             }
+            Stmt::Foreach(v, e, body) => {
+                let text = format!("foreach ({} {} in {})", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v], self.p.text(e));
+                self.head(text, e, out);
+                self.block(body, out);
+            }
+            Stmt::Using(v, e, body) => {
+                let text = match v {
+                    Some(v) => format!("using ({} = {})", self.declaration(*v, None), self.p.text(e)),
+                    None => format!("using ({})", self.p.text(e)),
+                };
+                self.head(text, e, out);
+                self.block(body, out);
+            }
+            Stmt::Lock(e, body) => {
+                let text = format!("lock ({})", self.p.text(e));
+                self.head(text, e, out);
+                self.block(body, out);
+            }
             Stmt::Return(None, at) => out.push("return;", vec![self.addr + u64::from(*at)]),
             Stmt::Return(Some(e), at) => {
                 let by_ref = if matches!(e.ty, Type::Ref(_)) { "ref " } else { "" };
@@ -713,6 +907,7 @@ impl<'a> Writer<'a> {
                 places.push(self.addr + u64::from(*at));
                 out.push(&text, places);
             }
+            Stmt::Local(l) => self.local(l, out),
             Stmt::Break => out.line("break;"),
             Stmt::Continue => out.line("continue;"),
             Stmt::Goto(t) => out.line(&format!("goto {};", label(*t))),
@@ -722,6 +917,31 @@ impl<'a> Writer<'a> {
                 out.indent = indent;
             }
         }
+    }
+
+    /// A function inside the method.
+    fn local(&mut self, l: &Lambda, out: &mut Lines) {
+        let a = self.p.a;
+        let m = &a.methods[l.method];
+        let root = self.p.scope.method.unwrap_or(l.method);
+        let signature = Hidden::signature(a, root, l.method);
+        let own = MethodRef { owner: Type::Unknown, name: m.name.clone(), signature: signature.clone(), args: Vec::new(), own: Some(l.method) };
+        let params: Vec<String> = l
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, v)| match &self.p.vars[*v].ty {
+                Type::Ref(t) => format!("{}{} {}", self.p.mode(&own, i), self.p.ty(t), self.p.var_names[*v]),
+                t => format!("{} {}", self.p.ty(t), self.p.var_names[*v]),
+            })
+            .collect();
+        let name = self.p.local_names.and_then(|n| n.get(&l.method)).cloned().unwrap_or_default();
+        out.space();
+        let word = if l.is_async { "async " } else { "" };
+        out.push(&format!("{word}{} {name}({})", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
+        out.open();
+        Writer::new(self.p, l.addr).code(&l.body, out);
+        out.close("");
     }
 
     fn conditional(&mut self, s: &Stmt, before: &str, out: &mut Lines) {

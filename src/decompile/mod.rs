@@ -511,7 +511,7 @@ fn count_from_starts(func: &mut Func, program: &Program) {
 
 /// Runs the work on one function. An error in this program while it handles an
 /// unusual function must not lose the others.
-fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
 }
 

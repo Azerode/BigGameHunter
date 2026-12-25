@@ -118,6 +118,9 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         coff_symbols(&pe, &mut image, symbol_table, symbol_count, string_table);
     }
     image.build = build(&pe, directory(6)).unwrap_or_default();
+    if let Some(symbols) = symbols_inside(&pe, directory(6)) {
+        image.debug.insert(crate::dotnet::names::PORTABLE.to_string(), symbols);
+    }
     if let Ok(table) = pe.offset(directory(2).0) {
         image.resources = resources::load(r, table, &|a| pe.offset(a));
     }
@@ -132,11 +135,29 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     Ok(image)
 }
 
-/// Number that this program shares with its symbols.
-fn build(pe: &Pe, (table, size): (u64, u64)) -> Option<Vec<u8>> {
+/// Symbols inside a program that say they are larger are not read.
+const LARGEST_SYMBOLS: usize = 1 << 28;
+
+/// Size and place in the file of the first entry of a kind, in the list of what
+/// helps to debug.
+fn for_debuggers(pe: &Pe, (table, size): (u64, u64), kind: u32) -> Option<(u64, u64)> {
     let at = pe.offset(table).ok()?;
-    let entry = (0..(size / 28).min(100)).map(|i| at + i * 28).find(|e| pe.r.u32(e + 12).ok() == Some(2))?;
-    let data = u64::from(pe.r.u32(entry + 24).ok()?);
+    let entry = (0..(size / 28).min(100)).map(|i| at + i * 28).find(|e| pe.r.u32(e + 12).ok() == Some(kind))?;
+    Some((u64::from(pe.r.u32(entry + 16).ok()?), u64::from(pe.r.u32(entry + 24).ok()?)))
+}
+
+/// The symbols that .NET compilers can put inside the program.
+fn symbols_inside(pe: &Pe, directory: (u64, u64)) -> Option<Vec<u8>> {
+    let (size, data) = for_debuggers(pe, directory, 17)?;
+    let packed = pe.r.bytes(data, size).ok()?;
+    let length = u32::from_le_bytes(packed.get(4..8)?.try_into().ok()?);
+    let whole = packed.starts_with(b"MPDB").then(|| crate::symbols::inflate(&packed[8..], (length as usize).min(LARGEST_SYMBOLS)))?;
+    whole.filter(|w| w.len() == length as usize)
+}
+
+/// Number that this program shares with its symbols.
+fn build(pe: &Pe, directory: (u64, u64)) -> Option<Vec<u8>> {
+    let (_, data) = for_debuggers(pe, directory, 2)?;
     (pe.r.bytes(data, 4).ok()? == b"RSDS").then(|| pe.r.bytes(data + 4, 16).ok().map(<[u8]>::to_vec))?
 }
 

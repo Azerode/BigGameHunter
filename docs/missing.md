@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with C# programs.
+Last update: 25 December 2026, with C# as it was written.
 
 ## Reading programs
 
@@ -28,15 +28,17 @@ Last update: 25 December 2026, with C# programs.
 
 ## C# programs
 
-- [ ] Lambdas, `yield`, `async`, `foreach`, `using`, `lock`, object initialisers and texts with `$"{value}"`: the code is there, but in the longer form that the compiler gives them, with classes of its own
-- [ ] Names of the local variables, which are in the symbols (portable PDB). They are made from the types for now
+- [ ] Forms that stay longer than what was written: methods that are both `async` and `yield`, `await` inside `catch` and `finally`, `switch` on texts, patterns, `var (a, b) = …`, names of the elements of tuples, queries with `from` and `select`, generic functions inside methods
+- [ ] `yield` and `async` of programs built with Mono: the code is there, with the classes that the compiler adds
+- [ ] Texts with `$"{value}"` that are written to a buffer. The others are found
+- [ ] Symbols of old versions of Mono (`.mdb`). PDB files are read, those of today and those of Windows. Without symbols, the names are made from the types
 - [ ] Features, behaviours, menus and buttons, export of one feature, and the bundle for an AI
 - [ ] Projects: changing names, types and comments
 - [ ] Programs published as a single file, or with a small native starter: open the `.dll` next to the starter instead
 - [ ] Programs whose names or code were scrambled on purpose (obfuscated)
 - [ ] Constants by name for libraries other than .NET, Windows Forms and WPF. The others appear as numbers
-- [ ] The C# of large libraries does not compile at once: 0 to 42 errors each on twelve libraries of .NET, mostly properties that can only be set when the object is made, and the rules on references that must not outlive their variable
-- [ ] About 1 method in 75 of the libraries of .NET still uses `goto`, and 28 of 115,927 are not complete. They say so
+- [ ] The C# of large libraries does not compile at once: 0 to 74 errors each on twelve libraries of .NET, about half of them because C# only allows spans in `async` methods since version 13. The others are mostly the rules on references that must not outlive their variable
+- [ ] About 1 method in 130 of the libraries of .NET still uses `goto`, and 9 of 110,644 are not complete. They say so
 - [ ] Resources of .NET programs: texts, images and forms
 
 ## Using the application

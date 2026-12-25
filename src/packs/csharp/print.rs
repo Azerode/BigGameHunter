@@ -1,16 +1,20 @@
 //! Text of expressions.
 
+use super::body::Writer;
 use super::coerce::Typer;
+use super::lines::Lines;
 use super::names::{bare, valid, Names, Scope};
 use crate::dotnet::attributes::Value;
 use crate::dotnet::signature::{Type, TypeId};
 use super::library;
+use super::infer::{deducible, extends};
+use crate::dotnet::made::CLONE;
 use crate::dotnet::simplify::same;
 use crate::dotnet::tables;
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, Member, MethodRef};
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// How tightly the parts of an expression hold together.
 pub mod level {
@@ -28,6 +32,7 @@ pub mod level {
     pub const ADD: u8 = 11;
     pub const MUL: u8 = 12;
     pub const UNARY: u8 = 13;
+    pub const WITH: u8 = 12;
     pub const PRIMARY: u8 = 14;
 }
 use level::*;
@@ -42,6 +47,12 @@ pub struct Printer<'a> {
     pub taken: HashSet<String>,
     /// The text uses pointers.
     pub is_unsafe: Cell<bool>,
+    /// Variables that a `for` declares.
+    pub in_for: Option<&'a BTreeSet<VarId>>,
+    /// Names of the functions inside the method.
+    pub local_names: Option<&'a HashMap<usize, String>>,
+    /// Methods that the code calls, with the place of the call.
+    pub calls: RefCell<Vec<(u64, MethodRef)>>,
 }
 
 /// Functions of .NET that exist for many types under the same name.
@@ -320,6 +331,14 @@ impl Printer<'_> {
                 let level = if text.starts_with(['(', '-']) { UNARY } else { PRIMARY };
                 (text, level)
             }
+            Kind::Unless(object, access) => match self.unless(object, access) {
+                Ok(text) => (text, PRIMARY),
+                Err((test, text)) => (format!("{test} ? {text} : null"), CHOICE),
+            },
+            Kind::Filled(base, items) => self.filled(base, items),
+            Kind::Fresh(v) => (format!("{} {}", self.var_ty(&e.ty), v.map_or("_", |v| &self.var_names[v])), PRIMARY),
+            Kind::Itself => (ITSELF.into(), PRIMARY),
+            Kind::Interpolated(pieces) => (self.interpolated(pieces), PRIMARY),
             Kind::NewArray(element, sizes) => {
                 let (base, ranks) = self.element_type(element);
                 (format!("new {base}[{}]{ranks}", self.list(sizes)), PRIMARY)
@@ -349,7 +368,7 @@ impl Printer<'_> {
                 }
                 _ => self.expr(a),
             },
-            Kind::Cast(a) if matches!(e.ty, Type::Var(_) | Type::MethodVar(_)) && a.ty != Type::Object && !self.is_interface(&a.ty) => {
+            Kind::Cast(a) if self.is_far(&a.ty, &e.ty) => {
                 (cast(&self.ty(&e.ty), cast("object", self.at(a, UNARY), false), false), UNARY)
             }
             Kind::Cast(a) => (cast(&self.ty(&e.ty), self.at(a, UNARY), self.at(a, UNARY).starts_with('-')), UNARY),
@@ -374,6 +393,11 @@ impl Printer<'_> {
             },
             Kind::Default => self.default(&e.ty),
             Kind::Function(object, m) => (format!("&{}", self.method_name(object.as_deref(), m, false)), UNARY),
+            Kind::Lambda(l) => (self.lambda(l), ASSIGN),
+            Kind::Await(e) => (format!("await {}", self.at(e, UNARY)), UNARY),
+            Kind::Yield(Some(e)) => (format!("yield return {}", self.text(e)), ASSIGN),
+            Kind::Yield(None) => ("yield break".into(), ASSIGN),
+            Kind::Opens(_) => ("/* start */".into(), PRIMARY),
             Kind::Length(a) => (format!("{}.Length", self.at(a, PRIMARY)), PRIMARY),
             Kind::Assign(place, value) => {
                 if let Some(added) = self.appended(place, value) {
@@ -395,6 +419,40 @@ impl Printer<'_> {
             Kind::Helper(name, args) => self.helper(name, args, &e.ty),
             Kind::Lost(why) => two_comment(why),
         }
+    }
+
+    fn lambda(&self, l: &Lambda) -> String {
+        let m = &self.a.methods[l.method];
+        let own = MethodRef { owner: Type::Unknown, name: String::new(), signature: m.signature.clone(), args: Vec::new(), own: Some(l.method) };
+        // Types are only needed for what comes by address.
+        let typed = l.params.iter().any(|v| matches!(self.vars[*v].ty, Type::Ref(_)));
+        let params: Vec<String> = l
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, v)| match &self.vars[*v].ty {
+                _ if !typed => self.var_names[*v].clone(),
+                Type::Ref(t) => format!("{}{} {}", self.mode(&own, i), self.ty(t), self.var_names[*v]),
+                t => format!("{} {}", self.ty(t), self.var_names[*v]),
+            })
+            .collect();
+        let params = if let ([one], false) = (&params[..], typed) { one.clone() } else { format!("({})", params.join(", ")) };
+        let params = if l.is_async { format!("async {params}") } else { params };
+        let mut inside = Lines::default();
+        let mut w = Writer::new(self, l.addr);
+        match &l.body[..] {
+            [Stmt::Return(Some(e), _)] if !matches!(e.ty, Type::Ref(_)) => {
+                w.places([e]);
+                return format!("{params} => {}", self.at(e, ASSIGN));
+            }
+            [Stmt::Do(e)] if e.ty == Type::Void || matches!(e.kind, Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. }) && !matches!(e.kind, Kind::Yield(_)) => {
+                w.places([e]);
+                return format!("{params} => {}", self.text(e));
+            }
+            [] => return format!("{params} => {{ }}"),
+            _ => w.code(&l.body, &mut inside),
+        }
+        format!("{params} =>\n{{\n{}}}", inside.marked("    "))
     }
 
     pub fn typer(&self) -> Typer<'_> {
@@ -526,9 +584,6 @@ impl Printer<'_> {
 
     fn choose(&self, three: &[Expr; 3], ty: &Type) -> (String, u8) {
         let [c, a, b] = three;
-        if let Some(text) = self.unless_null(c, a, b) {
-            return (text, PRIMARY);
-        }
         let by_ref = if matches!(ty, Type::Ref(_)) { "ref " } else { "" };
         let mut first = self.at(a, CHOICE + 1);
         // Without a type of its own, the first value takes that of the result.
@@ -538,29 +593,15 @@ impl Printer<'_> {
         (format!("{} ? {by_ref}{first} : {by_ref}{}", self.at(c, CHOICE + 1), self.at(b, CHOICE)), CHOICE)
     }
 
-    /// `x == null ? null : x.f()` is `x?.f()`.
-    fn unless_null(&self, c: &Expr, a: &Expr, b: &Expr) -> Option<String> {
-        let Kind::Compare { test, left, right, .. } = &c.kind else { return None };
-        let (nothing, value) = match test {
-            Test::Eq => (a, b),
-            Test::Ne => (b, a),
-            _ => return None,
-        };
-        let known = matches!(left.kind, Kind::Var(_)) && self.is_null(right) && self.is_null(nothing) && self.a.is_value(&value.ty) == Some(false);
-        let mut first = value;
-        while let Some(inner) = match &first.kind {
-            Kind::Call(c) => c.object.as_ref(),
-            Kind::Property(p) => p.object.as_ref(),
-            Kind::Field(o, _) => o.as_deref(),
-            _ => None,
-        } {
-            first = inner;
+    /// `x?.f()`, or the condition and the access when a cast comes first and
+    /// the object has to be written twice.
+    pub fn unless(&self, object: &Expr, access: &Expr) -> Result<String, (String, String)> {
+        let whole = self.text(access);
+        let object = self.at(object, PRIMARY);
+        match whole.strip_prefix(ITSELF).filter(|r| r.starts_with(['.', '['])) {
+            Some(rest) => Ok(format!("{object}?{rest}")),
+            None => Err((format!("{object} != null"), whole.replace(ITSELF, &object))),
         }
-        if !known || first.kind != left.kind || value.kind == left.kind {
-            return None;
-        }
-        let (object, whole) = (self.text(left), self.text(value));
-        whole.strip_prefix(&object).filter(|r| r.starts_with(['.', '['])).map(|rest| format!("{object}?{rest}"))
     }
 
     /// What comes before the name of a member.
@@ -576,6 +617,8 @@ impl Printer<'_> {
             }
             Some(Expr { kind: Kind::Boxed(inner), .. }) if matches!(inner.ty, Type::Var(_) | Type::MethodVar(_)) || !self.is_interface(owner) => format!("{}.{name}", self.at(inner, PRIMARY)),
             Some(o) if self.hides(&o.ty, owner) && !self.answers(&o.ty, real) => format!("(({}){}).{name}", self.ty(owner), self.at(o, UNARY)),
+            // The span of an array has other methods than the array.
+            Some(o @ Expr { kind: Kind::ArrayOf(..), .. }) if !matches!(o.ty, Type::Array(..)) => format!("{}.{name}", cast_first(&self.ty(&o.ty), &self.at(o, UNARY))),
             Some(o) => format!("{}.{name}", self.at(o, PRIMARY)),
             None if *owner == Type::Unknown => name.to_string(),
             None if self.is_inside(owner) && !self.taken.contains(name) => name.to_string(),
@@ -593,6 +636,18 @@ impl Printer<'_> {
         };
         let (Type::Var(n) | Type::MethodVar(n)) = t else { return false };
         list.and_then(|g| g.get(*n as usize)).is_some_and(|g| g.flags & CLASS != 0 || g.constraints.iter().any(|c| self.a.is_value(c) == Some(false) && !self.is_interface(c)))
+    }
+
+    /// Whether C# only converts between these types through `object`.
+    fn is_far(&self, from: &Type, to: &Type) -> bool {
+        let generic = |t: &Type| matches!(t, Type::Var(_) | Type::MethodVar(_));
+        match (from, to) {
+            (Type::Object, _) => false,
+            (_, to) if generic(to) => !self.is_interface(from),
+            (Type::Array(a, _), Type::Array(b, _)) => a != b && (generic(a) || self.is_far(a, b)),
+            (Type::Named(a, one), Type::Named(b, two)) => a == b && one != two && !self.is_interface(from),
+            _ => false,
+        }
     }
 
     fn is_interface(&self, t: &Type) -> bool {
@@ -652,7 +707,9 @@ impl Printer<'_> {
 
     /// Whether a call goes to the version of the base class.
     fn is_base(&self, object: Option<&Expr>, method: &MethodRef, direct: bool) -> bool {
-        direct && object.is_some_and(|o| self.is_this(o)) && !self.is_inside(&method.owner) && self.scope.ty.is_some_and(|t| !self.a.is_struct(t))
+        // The same method answers with or without `base`.
+        let can_change = method.own.is_none_or(|m| self.a.methods[m].flags & 0x40 != 0);
+        can_change && direct && object.is_some_and(|o| self.is_this(o)) && !self.is_inside(&method.owner) && self.scope.ty.is_some_and(|t| !self.a.is_struct(t))
     }
 
     fn property(&self, p: &Access) -> String {
@@ -686,15 +743,32 @@ impl Printer<'_> {
 
     /// The name of a method with what comes before it.
     pub fn method_name(&self, object: Option<&Expr>, m: &MethodRef, direct: bool) -> String {
+        let is_local = m.own.is_some_and(|i| self.local_names.is_some_and(|l| l.contains_key(&i)));
+        let name = self.bare_name(object, m, direct);
+        if is_local { name } else { name + &self.given(m) }
+    }
+
+    /// The types that a generic method receives.
+    fn given(&self, m: &MethodRef) -> String {
+        // The compiler finds by itself the types that have no name.
+        if m.args.is_empty() || m.args.iter().any(|a| self.names.is_nameless(a)) {
+            return String::new();
+        }
+        format!("<{}>", m.args.iter().map(|a| self.ty(a)).collect::<Vec<_>>().join(", "))
+    }
+
+    /// The name of a method without the types that it receives.
+    fn bare_name(&self, object: Option<&Expr>, m: &MethodRef, direct: bool) -> String {
+        if let Some(name) = m.own.and_then(|i| self.local_names?.get(&i)) {
+            return name.clone();
+        }
         let name = m.own.map_or_else(|| valid(&m.name), |i| self.names.methods[i].clone());
-        let given: Vec<String> = m.args.iter().map(|a| self.ty(a)).collect();
-        let given = if given.is_empty() { String::new() } else { format!("<{}>", given.join(", ")) };
         // The class has it only for those who ask through an interface.
         let above = m.own.filter(|_| m.name.contains('.')).and_then(|i| self.a.types[self.a.methods[i].owner].overrides.iter().find(|o| o.0 == i));
         if let (Some((_, asked)), Some(o)) = (above, object) {
-            return format!("(({}){}).{name}{given}", self.ty(&asked.owner.with(m.owner.generic_args(), &[])), self.at(o, UNARY));
+            return format!("(({}){}).{name}", self.ty(&asked.owner.with(m.owner.generic_args(), &[])), self.at(o, UNARY));
         }
-        format!("{}{given}", self.member(object, &m.owner, self.is_base(object, m, direct), &name, &m.name))
+        self.member(object, &m.owner, self.is_base(object, m, direct), &name, &m.name)
     }
 
     /// An argument that a method receives.
@@ -744,7 +818,12 @@ impl Printer<'_> {
                 return done;
             }
         }
-        let args: Vec<String> = c.args.iter().enumerate().map(|(i, a)| self.argument(a, m, i, count)).collect();
+        if m.name == CLONE {
+            if let Some(o) = &c.object {
+                return (format!("{} with {{ }}", self.at(o, UNARY)), WITH);
+            }
+        }
+        let mut args: Vec<String> = c.args.iter().enumerate().map(|(i, a)| self.argument(a, m, i, count)).collect();
         if m.name == ".ctor" {
             // A structure that is filled where it is.
             if let Some(o) = &c.object {
@@ -755,7 +834,20 @@ impl Printer<'_> {
         if let Some(o) = c.object.as_ref().filter(|_| m.name == "Invoke" && self.is_delegate(&m.owner)) {
             return (format!("{}({})", self.at(o, PRIMARY), args.join(", ")), PRIMARY);
         }
-        (format!("{}({})", self.method_name(c.object.as_ref(), m, c.direct), args.join(", ")), PRIMARY)
+        let given = if deducible(self.a, m, &c.args) { String::new() } else { self.given(m) };
+        let is_local = m.own.is_some_and(|i| self.local_names.is_some_and(|l| l.contains_key(&i)));
+        if !is_local && extends(self.a, m, &c.args, &self.names.extensions) {
+            if let Type::Named(id, _) = &m.owner {
+                let space = self.a.names_of(*id).0;
+                if !space.is_empty() {
+                    self.names.spaces.borrow_mut().insert(space.to_string());
+                }
+            }
+            let name = m.own.map_or_else(|| valid(&m.name), |i| self.names.methods[i].clone());
+            args.remove(0);
+            return (format!("{}.{name}{given}({})", self.at(&c.args[0], PRIMARY), args.join(", ")), PRIMARY);
+        }
+        (format!("{}{}({})", self.bare_name(c.object.as_ref(), m, c.direct), if is_local { "" } else { &given }, args.join(", ")), PRIMARY)
     }
 
     fn is_delegate(&self, t: &Type) -> bool {
@@ -813,6 +905,8 @@ impl Printer<'_> {
             .map(|a| match &a.kind {
                 Kind::Call(inner) if inner.method.name == "ToString" && inner.args.is_empty() => inner.object.as_ref().filter(|o| self.a.is_value(&o.ty) == Some(true)).unwrap_or(a),
                 Kind::Boxed(inner) => inner,
+                // Nothing adds nothing.
+                Kind::Unless(object, access) if matches!(&access.kind, Kind::Call(c) if c.method.name == "ToString" && c.args.is_empty() && matches!(c.object, Some(Expr { kind: Kind::Itself, .. }))) => object,
                 _ => a,
             })
             .collect();
@@ -850,7 +944,120 @@ impl Printer<'_> {
         format!("typeof({})", self.ty(t))
     }
 
+    /// The type of a variable where it is declared with its first value.
+    pub fn var_ty(&self, t: &Type) -> String {
+        if self.names.is_nameless(t) { "var".into() } else { self.ty(t) }
+    }
+
+    /// `new { A = 1 }`
+    fn nameless(&self, ty: &Type, args: &[Expr]) -> String {
+        let Type::Named(TypeId::Own(i), _) = ty else { return String::new() };
+        let all: Vec<String> = args.iter().zip(&self.names.properties[*i]).map(|(a, name)| format!("{name} = {}", self.at(a, ASSIGN))).collect();
+        format!("new {}", braces(&all))
+    }
+
+    /// An object and what is between its braces.
+    fn filled(&self, base: &Expr, items: &[Expr]) -> (String, u8) {
+        let all = self.between(&items.iter().map(|i| self.in_braces(i)).collect::<Vec<_>>());
+        let body = braces(&all);
+        match &base.kind {
+            Kind::Call(c) if c.method.name == CLONE => {
+                let object = c.object.as_ref().map(|o| self.at(o, UNARY)).unwrap_or_default();
+                (format!("{object} with {body}"), WITH)
+            }
+            Kind::New(..) => {
+                let text = self.text(base);
+                let text = text.strip_suffix("()").unwrap_or(&text);
+                (if body.starts_with('\n') { format!("{text}{body}") } else { format!("{text} {body}") }, PRIMARY)
+            }
+            Kind::Default => (format!("new {} {body}", self.whole(&base.ty)), PRIMARY),
+            _ => (format!("{} with {body}", self.at(base, UNARY)), WITH),
+        }
+    }
+
+    /// What one step fills, from the outside, and its value.
+    fn in_braces(&self, item: &Expr) -> (Vec<String>, String) {
+        let (place, value) = match &item.kind {
+            Kind::Assign(place, value) => (Some(&**place), format!(" = {}", self.at(value, ASSIGN))),
+            Kind::Call(c) => {
+                let count = c.args.len();
+                let args: Vec<String> = c.args.iter().enumerate().map(|(i, a)| self.argument(a, &c.method, i, count)).collect();
+                (c.object.as_ref(), if count == 1 { args[0].clone() } else { format!("{{ {} }}", args.join(", ")) })
+            }
+            _ => (None, self.text(item)),
+        };
+        let mut path = Vec::new();
+        let mut place = place;
+        while let Some(e) = place.filter(|e| e.kind != Kind::Itself) {
+            let inner = match &e.kind {
+                Kind::Field(Some(o), _) => &**o,
+                Kind::Property(p) if p.object.is_some() => p.object.as_ref().unwrap(),
+                Kind::Address(e) => {
+                    place = Some(e);
+                    continue;
+                }
+                _ => break,
+            };
+            let (all, before) = (self.at(e, PRIMARY), self.at(inner, PRIMARY));
+            path.push(all.strip_prefix(&before).unwrap_or(&all).trim_start_matches('.').to_string());
+            place = Some(inner);
+        }
+        path.reverse();
+        (path, value)
+    }
+
+    /// Steps that fill the same member go together.
+    fn between(&self, items: &[(Vec<String>, String)]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < items.len() {
+            let (path, value) = &items[i];
+            let is_set = value.starts_with(" = ");
+            let deep = path.len() > usize::from(is_set);
+            if !deep {
+                out.push(format!("{}{value}", path.concat()));
+                i += 1;
+                continue;
+            }
+            let same = items[i..].iter().take_while(|(p, v)| p.len() > usize::from(v.starts_with(" = ")) && p[0] == path[0]).count();
+            let inner: Vec<(Vec<String>, String)> = items[i..i + same].iter().map(|(p, v)| (p[1..].to_vec(), v.clone())).collect();
+            out.push(format!("{} = {}", path[0], braces(&self.between(&inner))));
+            i += same;
+        }
+        out
+    }
+
+    /// `$"text {value}"`
+    fn interpolated(&self, pieces: &[Piece]) -> String {
+        let inside = |t: &[u16]| {
+            let text = quoted(t);
+            text[1..text.len() - 1].replace('{', "{{").replace('}', "}}")
+        };
+        let mut out = String::from("$\"");
+        for p in pieces {
+            match p {
+                Piece::Text(t) => out.push_str(&inside(t)),
+                Piece::Value { value, width, format, .. } => {
+                    let text = self.at(value, EITHER);
+                    // A colon would start the format.
+                    let text = if text.contains("::") || text.starts_with('{') { format!("({text})") } else { text };
+                    let width = if *width == 0 { String::new() } else { format!(",{width}") };
+                    let format = format.as_ref().map(|f| format!(":{}", inside(f))).unwrap_or_default();
+                    out.push_str(&format!("{{{text}{width}{format}}}"));
+                }
+            }
+        }
+        out.push('"');
+        out
+    }
+
     fn new_object(&self, m: &MethodRef, args: &[Expr]) -> String {
+        if let [Expr { kind: Kind::Lambda(l), .. }] = args {
+            return format!("new {}({})", self.whole(&m.owner), self.lambda(l));
+        }
+        if self.names.is_nameless(&m.owner) {
+            return self.nameless(&m.owner, args);
+        }
         if let [object, Expr { kind: Kind::Function(_, target), .. }] = args {
             let object = Some(object).filter(|o| !self.is_null(o));
             // The method of an object, even when the code does not look for a derived one.
@@ -863,8 +1070,36 @@ impl Printer<'_> {
             return text;
         }
         let given: Vec<String> = args.iter().enumerate().map(|(i, a)| self.argument(a, m, i, args.len())).collect();
+        if is_tuple(self.a, &m.owner) && given.len() == m.owner.generic_args().len() {
+            let typed = args.iter().zip(&given).zip(m.owner.generic_args()).map(|((e, text), t)| if self.is_null(e) { cast(&self.ty(t), text.clone(), false) } else { text.clone() });
+            return format!("({})", typed.collect::<Vec<_>>().join(", "));
+        }
         format!("new {}({})", self.whole(&m.owner), given.join(", "))
     }
+}
+
+/// Stands for the object that braces complete.
+const ITSELF: &str = "\u{2}";
+
+/// What goes between braces, on several lines when it is long.
+fn braces(items: &[String]) -> String {
+    let size: usize = items.iter().map(String::len).sum();
+    if size < 100 && !items.iter().any(|i| i.contains('\n')) {
+        return if items.is_empty() { "{ }".into() } else { format!("{{ {} }}", items.join(", ")) };
+    }
+    let lines: Vec<String> = items.iter().map(|i| format!("    {}", i.replace('\n', "\n    "))).collect();
+    format!("\n{{\n{}\n}}", lines.join(",\n"))
+}
+
+/// Several values together, which the language writes between brackets.
+pub fn is_tuple(a: &crate::dotnet::Assembly, ty: &Type) -> bool {
+    let count = ty.generic_args().len();
+    (2..=7).contains(&count) && a.is(ty, "System", &format!("ValueTuple`{count}"))
+}
+
+/// `((type)value)`, before the name of a member.
+fn cast_first(ty: &str, value: &str) -> String {
+    format!("(({ty}){value})")
 }
 
 /// `(type)value`. A sign after the brackets would look like a subtraction.

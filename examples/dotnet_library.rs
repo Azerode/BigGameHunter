@@ -3,15 +3,21 @@
 //
 // cargo run --example dotnet_library -- FILE.dll... > src/packs/csharp/library.txt
 use bgh::dotnet::attributes::Value;
-use bgh::dotnet::signature::Type;
+use bgh::dotnet::signature::{Type, TypeId};
 use bgh::dotnet::{tables, Assembly};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn main() {
     // By namespace, then by type: what comes after the name.
     let mut all: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    for path in std::env::args().skip(1) {
-        let bytes = std::fs::read(&path).expect("readable file");
+    let files: Vec<Vec<u8>> = std::env::args().skip(1).map(|p| std::fs::read(p).expect("readable file")).collect();
+    let mut extended: BTreeSet<String> = BTreeSet::new();
+    for bytes in &files {
+        let Ok(image) = bgh::image::Image::load(bytes) else { continue };
+        let Ok(a) = Assembly::load(&image) else { continue };
+        extended.extend((0..a.types.len()).flat_map(|i| extensions(&a, i)));
+    }
+    for bytes in files {
         let Ok(image) = bgh::image::Image::load(&bytes) else { continue };
         let Ok(a) = Assembly::load(&image) else { continue };
         for (i, t) in a.types.iter().enumerate() {
@@ -23,7 +29,7 @@ fn main() {
                     _ if a.is_struct(i) => "struct",
                     _ => "class",
                 };
-                let more = if a.is_enum(i) { constants(&a, i) } else { methods(&a, i) };
+                let more = if a.is_enum(i) { constants(&a, i) } else { methods(&a, i) + &items(&a, i) + &names("this", extensions(&a, i)) + &names("own", hiding(&a, i, &extended)) };
                 let line = format!("{kind}{more}");
                 let list = all.entry(space).or_default().entry(name).or_default();
                 if line.len() > list.len() {
@@ -68,6 +74,45 @@ fn constants(a: &Assembly, index: usize) -> String {
         next = n.wrapping_add(1);
     }
     out
+}
+
+/// What `foreach` gives for a generic type: `each:0` for its first parameter,
+/// `each:01` for pairs of the first and the second.
+fn items(a: &Assembly, index: usize) -> String {
+    let named = |id: &TypeId, name: &str| a.names_of(*id).1 == name;
+    let item = a.types[index].interfaces.iter().find_map(|t| match t {
+        Type::Named(id, args) if named(id, "IEnumerable`1") => args.first(),
+        _ => None,
+    });
+    match item {
+        Some(Type::Var(n)) => format!(" each:{n}"),
+        Some(Type::Named(id, args)) if named(id, "KeyValuePair`2") => match &args[..] {
+            [Type::Var(k), Type::Var(v)] => format!(" each:{k}{v}"),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// The methods that can be called as if their first argument had them.
+fn extensions(a: &Assembly, index: usize) -> BTreeSet<String> {
+    let is_public = |m: usize| a.methods[m].flags & 7 == 6;
+    a.types[index]
+        .methods
+        .clone()
+        .filter(|m| is_public(*m) && a.has_attribute(tables::METHOD, *m as u32 + 1, "System.Runtime.CompilerServices", "ExtensionAttribute"))
+        .map(|m| a.methods[m].name.clone())
+        .collect()
+}
+
+/// The methods of a type that hide those of other classes.
+fn hiding(a: &Assembly, index: usize, extended: &BTreeSet<String>) -> BTreeSet<String> {
+    let all = a.types[index].methods.clone().map(|m| &a.methods[m]).filter(|m| m.signature.instance && matches!(m.flags & 7, 4..=6));
+    all.map(|m| m.name.clone()).filter(|n| extended.contains(n)).collect()
+}
+
+fn names(word: &str, all: BTreeSet<String>) -> String {
+    all.into_iter().map(|n| format!(" {word}:{n}")).collect()
 }
 
 /// Methods with `out` and `in` parameters: name, number of parameters, and

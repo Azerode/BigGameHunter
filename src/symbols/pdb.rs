@@ -47,6 +47,9 @@ mod kind {
     pub const FRAME: u16 = 0x1012;
     pub const THUNK: u16 = 0x1102;
     pub const BLOCK: u16 = 0x1103;
+    pub const MANAGED_LOCAL: u16 = 0x1120;
+    pub const GLOBAL_MANAGED: u16 = 0x112a;
+    pub const LOCAL_MANAGED: u16 = 0x112b;
     pub const UDT: u16 = 0x1108;
     pub const FRAME_RELATIVE: u16 = 0x110b;
     pub const LOCAL_DATA: u16 = 0x110c;
@@ -116,6 +119,17 @@ impl<'a> Streams<'a> {
     }
 }
 
+impl Streams<'_> {
+    /// One of the streams that the list of modules names at its end.
+    fn other(&self, modules: &[u8], index: u64) -> Option<Vec<u8>> {
+        let r = Reader(modules);
+        // The lists before the one that names these streams.
+        let sizes: Option<Vec<u64>> = [24, 28, 32, 36, 40, 52].into_iter().map(|at| r.uint(at, 4).ok()).collect();
+        let list = 64 + sizes?.iter().sum::<u64>();
+        self.get(r.uint(list + index * 2, 2).ok()?)
+    }
+}
+
 /// Joins blocks. The result is never longer than the file.
 fn gather(r: Reader, block: u64, blocks: &[u32], size: u64) -> Option<Vec<u8>> {
     if size > r.0.len() as u64 {
@@ -140,6 +154,87 @@ pub fn load(image: &Image, bytes: &[u8], out: &mut Symbols) {
     let mut pdb = Pdb::new(&types, image);
     let _ = pdb.read(&streams, out);
     pdb.read_records(out);
+}
+
+/// The stream of each module, and how many of its bytes are symbols.
+fn module_streams(modules: &[u8]) -> Vec<(u64, u64)> {
+    fn read(modules: &[u8], out: &mut Vec<(u64, u64)>) -> Option<()> {
+        let r = Reader(modules);
+        let end = 64 + r.uint(24, 4).ok()?;
+        let mut at = 64;
+        while at + 64 <= end {
+            out.push((r.uint(at + 34, 2).ok()?, r.uint(at + 36, 4).ok()?));
+            let mut c = Cursor { r, at: at + 64 };
+            (c.text()?, c.text()?);
+            at = c.at.next_multiple_of(4);
+        }
+        Some(())
+    }
+    let mut out = Vec::new();
+    let _ = read(modules, &mut out);
+    out
+}
+
+/// A local variable of a .NET method, and the code where it has this name.
+#[derive(Debug)]
+pub struct ManagedLocal {
+    /// Row of the method in the tables of the program.
+    pub method: u32,
+    pub slot: u32,
+    pub start: u32,
+    pub end: u32,
+    pub name: String,
+}
+
+/// The variables of the methods of a .NET program.
+pub fn managed_locals(bytes: &[u8]) -> Vec<ManagedLocal> {
+    let mut out = Vec::new();
+    let Some(streams) = Streams::open(bytes) else { return out };
+    let modules = streams.get(3).unwrap_or_default();
+    for (stream, size) in module_streams(&modules) {
+        let Some(mut data) = streams.get(stream) else { continue };
+        data.truncate(size as usize);
+        let mut method = (0, 0);
+        // The parts of the method around the record, from the largest.
+        let mut parts: Vec<(u32, u32)> = Vec::new();
+        for (kind, data) in records(&data, 4) {
+            let _ = managed(kind, &mut cursor(data), &mut method, &mut parts, &mut out);
+        }
+    }
+    // Linkers can put the methods in another order, and say which.
+    if let Some(order) = streams.other(&modules, 6).filter(|o| !o.is_empty()) {
+        out.iter_mut().for_each(|l| l.method = Reader(&order).u32(u64::from(l.method) * 4).unwrap_or(0));
+    }
+    out
+}
+
+/// Reads a record. `method` is the row of the method and where its code starts.
+fn managed(kind: u16, c: &mut Cursor, method: &mut (u32, u64), parts: &mut Vec<(u32, u32)>, out: &mut Vec<ManagedLocal>) -> Option<()> {
+    match kind {
+        kind::GLOBAL_MANAGED | kind::LOCAL_MANAGED => {
+            (c.uint(8)?, c.uint(4)?);
+            let size = c.uint(4)? as u32;
+            c.uint(8)?;
+            let token = c.uint(4)? as u32;
+            *method = (token & 0xff_ffff, c.uint(4)?);
+            *parts = vec![(0, size)];
+        }
+        kind::BLOCK => {
+            c.uint(8)?;
+            let size = c.uint(4)? as u32;
+            let start = c.uint(4)?.saturating_sub(method.1) as u32;
+            parts.push((start, start.saturating_add(size)));
+        }
+        kind::END => _ = parts.pop(),
+        kind::MANAGED_LOCAL => {
+            let slot = c.uint(4)? as u32;
+            (c.uint(8)?, c.uint(4)?);
+            let &(start, end) = parts.last()?;
+            out.push(ManagedLocal { method: method.0, slot, start, end, name: name(c)? });
+        }
+        _ => {}
+    }
+    Some(())
 }
 
 /// Position and size of each record of a stream, with its kind.
@@ -279,9 +374,7 @@ impl<'a> Pdb<'a> {
 
     fn read(&mut self, streams: &Streams, out: &mut Symbols) -> Option<()> {
         let modules = streams.get(3)?;
-        let r = Reader(&modules);
-        let size = |at: u64| r.uint(at, 4).ok();
-        let shared = r.uint(20, 2).ok().and_then(|n| streams.get(n)).unwrap_or_default();
+        let shared = Reader(&modules).uint(20, 2).ok().and_then(|n| streams.get(n)).unwrap_or_default();
         let shared = records(&shared, 0);
         for (kind, data) in &shared {
             if *kind == kind::UDT {
@@ -293,21 +386,12 @@ impl<'a> Pdb<'a> {
                 }
             }
         }
-        // The lists before the one that tells which stream has the sections.
-        let sizes: Option<Vec<u64>> = [24, 28, 32, 36, 40, 52].into_iter().map(size).collect();
-        let extra = 64 + sizes?.iter().sum::<u64>();
-        let headers = streams.get(r.uint(extra + 10, 2).ok()?)?;
+        let headers = streams.other(&modules, 5)?;
         let sections: Vec<u64> = headers.chunks_exact(40).map(|h| u64::from(u32::from_le_bytes([h[12], h[13], h[14], h[15]]))).collect();
         let place = |section: u64, offset: u64| Some(out.base + sections.get((section as usize).checked_sub(1)?)? + offset);
 
-        let end = 64 + size(24)?;
-        let mut at = 64;
         let mut found = Found::default();
-        while at + 64 <= end {
-            let (stream, bytes) = (r.uint(at + 34, 2).ok()?, size(at + 36)?);
-            let mut c = Cursor { r, at: at + 64 };
-            (c.text()?, c.text()?);
-            at = c.at.next_multiple_of(4);
+        for (stream, bytes) in module_streams(&modules) {
             let Some(mut data) = streams.get(stream) else { continue };
             data.truncate(bytes as usize);
             self.module(&records(&data, 4), &place, &mut found);
@@ -825,4 +909,95 @@ fn built_in(t: u32) -> CType {
         _ => CType::Void,
     };
     if t >> 8 & 7 == 0 { plain } else { plain.pointer() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLOCK: usize = 512;
+
+    /// A file with these streams, one after the other.
+    fn file(streams: &[Vec<u8>]) -> Vec<u8> {
+        let word = |n: usize| (n as u32).to_le_bytes();
+        // The header and the two blocks of the directory come first.
+        let mut next = 3;
+        let mut directory = word(streams.len()).to_vec();
+        streams.iter().for_each(|s| directory.extend(word(s.len())));
+        let mut content = Vec::new();
+        for s in streams {
+            for part in s.chunks(BLOCK) {
+                directory.extend(word(next));
+                next += 1;
+                content.extend_from_slice(part);
+                content.resize(content.len().next_multiple_of(BLOCK), 0);
+            }
+        }
+        assert!(directory.len() <= BLOCK);
+        let mut out = MAGIC.to_vec();
+        for n in [BLOCK, 1, next, directory.len(), 0, 1] {
+            out.extend(word(n));
+        }
+        out.resize(BLOCK, 0);
+        out.extend(word(2));
+        out.resize(2 * BLOCK, 0);
+        out.extend(directory);
+        out.resize(3 * BLOCK, 0);
+        out.extend(content);
+        out
+    }
+
+    fn record(out: &mut Vec<u8>, kind: u16, words: &[u32], rest: &[u8]) {
+        let mut body: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        body.extend_from_slice(rest);
+        out.extend((body.len() as u16 + 2).to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(body);
+    }
+
+    /// The symbols of a method with a variable, and another in a smaller part.
+    fn symbols() -> Vec<u8> {
+        let mut out = vec![4, 0, 0, 0];
+        record(&mut out, kind::GLOBAL_MANAGED, &[0, 0, 0, 40, 0, 0, 0x0600_0002, 1000], b"\x01\0\0\0\0Main\0");
+        record(&mut out, kind::MANAGED_LOCAL, &[0, 0, 0, 0], b"total\0");
+        record(&mut out, kind::BLOCK, &[0, 0, 10, 1005], b"\x01\0\0");
+        record(&mut out, kind::MANAGED_LOCAL, &[1, 0, 0, 0], b"part\0");
+        record(&mut out, kind::END, &[], b"");
+        record(&mut out, kind::MANAGED_LOCAL, &[2, 0, 0, 0], b"last\0");
+        record(&mut out, kind::END, &[], b"");
+        out
+    }
+
+    /// The list of modules, with one, and the stream that orders the methods.
+    fn modules(size: usize, order: u16) -> Vec<u8> {
+        let mut module = vec![0; 64];
+        module[34..36].copy_from_slice(&5u16.to_le_bytes());
+        module[36..40].copy_from_slice(&(size as u32).to_le_bytes());
+        module.extend(b"m\0m\0");
+        let mut out = vec![0; 64];
+        out[24..28].copy_from_slice(&(module.len() as u32).to_le_bytes());
+        out.extend(module);
+        for i in 0..11 {
+            out.extend(if i == 6 { order } else { u16::MAX }.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn variables_of_managed_methods() {
+        let symbols = symbols();
+        let order: Vec<u8> = [0u32, 1, 7].iter().flat_map(|n| n.to_le_bytes()).collect();
+        for (stream, method) in [(u16::MAX, 2), (4, 7)] {
+            let modules = modules(symbols.len(), stream);
+            let bytes = file(&[Vec::new(), vec![7; 28], Vec::new(), modules, order.clone(), symbols.clone()]);
+            assert_eq!(build(&bytes), Some(vec![7; 16]));
+            let found: Vec<_> = managed_locals(&bytes).into_iter().map(|l| (l.method, l.slot, l.start, l.end, l.name)).collect();
+            let expected = [(0, 0, 40, "total"), (1, 5, 15, "part"), (2, 0, 40, "last")];
+            assert_eq!(found, expected.map(|(slot, start, end, name)| (method, slot, start, end, name.to_string())));
+            // Damaged files give less, and never stop the program.
+            for cut in 0..bytes.len() {
+                managed_locals(&bytes[..cut]);
+            }
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! Names of types and members, as C# can write them.
 
+use super::infer::extensions;
 use super::library::spaces;
 use crate::dotnet::signature::{Signature, Type, TypeId};
 use crate::dotnet::Assembly;
@@ -49,6 +50,12 @@ pub struct Names<'a> {
     members: Vec<HashMap<String, Seen>>,
     /// Namespaces that the text uses.
     pub spaces: RefCell<BTreeSet<String>>,
+    /// The types without a name in the source: `new { A = 1 }`.
+    nameless: RefCell<BTreeSet<usize>>,
+    /// Those that the text had to name.
+    pub needed: RefCell<BTreeSet<usize>>,
+    /// Methods of the program that extend other types.
+    pub extensions: HashSet<&'a str>,
     /// `nint` is the usual name since .NET 7.
     recent: bool,
 }
@@ -72,6 +79,15 @@ pub fn valid(name: &str) -> String {
     if KEYWORDS.contains(&out.as_str()) { format!("@{out}") } else { out }
 }
 
+/// Whether the compiler made a type for `new { A = 1 }`: each parameter of its
+/// constructor is a property.
+fn is_nameless(a: &Assembly, ty: usize) -> bool {
+    let t = &a.types[ty];
+    let named = t.name.starts_with("<>f__AnonymousType") || t.name.starts_with("<>__AnonType");
+    let made_by = t.methods.clone().find(|m| a.methods[*m].name == ".ctor");
+    named && t.outer.is_none() && made_by.is_some_and(|m| a.methods[m].signature.params.len() == t.properties.len())
+}
+
 /// The name of a type without the number of its generic parameters.
 pub fn bare(name: &str) -> (&str, usize) {
     match name.rsplit_once('`') {
@@ -92,6 +108,9 @@ impl<'a> Names<'a> {
             unclear: HashSet::new(),
             members: Vec::new(),
             spaces: RefCell::default(),
+            nameless: RefCell::new((0..a.types.len()).filter(|i| is_nameless(a, *i)).collect()),
+            needed: RefCell::default(),
+            extensions: extensions(a),
             recent: runtime(a) >= 7,
         };
         out.name_types();
@@ -339,6 +358,32 @@ impl<'a> Names<'a> {
         self.long(id, args, scope)
     }
 
+    /// Whether a type is one of those that have no name in the source, or has
+    /// one as its parameter.
+    pub fn is_nameless(&self, t: &Type) -> bool {
+        match t {
+            Type::Named(TypeId::Own(i), args) => self.nameless.borrow().contains(i) || args.iter().any(|a| self.is_nameless(a)),
+            Type::Named(_, args) => args.iter().any(|a| self.is_nameless(a)),
+            Type::Array(t, _) | Type::Ref(t) => self.is_nameless(t),
+            _ => false,
+        }
+    }
+
+    /// The types without a name that the text does not have to declare.
+    pub fn is_implied(&self, ty: usize) -> bool {
+        self.nameless.borrow().contains(&ty)
+    }
+
+    /// Gives back their name to the types that need one. Whether there are any.
+    pub fn name_needed(&self) -> bool {
+        let needed = self.needed.take();
+        self.nameless.borrow_mut().retain(|t| !needed.contains(t));
+        if !needed.is_empty() {
+            self.spaces.borrow_mut().clear();
+        }
+        !needed.is_empty()
+    }
+
     /// The name of a type with those that contain it, without shorter forms.
     pub fn long(&self, id: TypeId, args: &[Type], scope: Scope) -> String {
         let (space, name, outer) = self.a.names_of(id);
@@ -351,7 +396,12 @@ impl<'a> Names<'a> {
         }
         .min(args.len());
         let shown = match id {
-            TypeId::Own(i) => self.types[i].clone(),
+            TypeId::Own(i) => {
+                if self.nameless.borrow().contains(&i) {
+                    self.needed.borrow_mut().insert(i);
+                }
+                self.types[i].clone()
+            }
             _ => valid(bare(name).0),
         };
         let given: Vec<String> = args[before..].iter().map(|a| self.show(a, scope)).collect();
