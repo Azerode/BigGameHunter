@@ -595,7 +595,7 @@ fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, l: Lambda, vars: &[
     for i in 0..code.len() {
         for n in 0..code[i].blocks().len() {
             let block = code[i].blocks()[n];
-            let opened = opens(block, needed);
+            let opened = opens(block, needed) || matches!(&code[i], Stmt::Foreach(v, ..) | Stmt::Using(Some(v), ..) if needed.contains(v));
             let there = if opened { BTreeSet::new() } else { only_in(code, block, needed, l.as_ref()?) };
             if !opened && there.is_empty() {
                 continue;

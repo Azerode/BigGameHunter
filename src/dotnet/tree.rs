@@ -229,6 +229,12 @@ pub enum Stmt {
     Declare(VarId, Option<Expr>),
     /// An address that must not move while the body runs.
     Fixed(VarId, Expr, Vec<Stmt>),
+    /// For each value of a list.
+    Foreach(VarId, Expr, Vec<Stmt>),
+    /// Frees a value once the body has run.
+    Using(Option<VarId>, Expr, Vec<Stmt>),
+    /// Only one thread at a time runs the body.
+    Lock(Expr, Vec<Stmt>),
     Return(Option<Expr>, u32),
     /// Without a value, the exception continues.
     Throw(Option<Expr>, u32),
@@ -368,7 +374,7 @@ impl Stmt {
             Stmt::Return(..) | Stmt::Throw(..) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Do(Expr { kind: Kind::Yield(None), .. }) => true,
             Stmt::If(_, then, other) => ends(then) && ends(other),
             Stmt::Loop(body) => !breaks(body),
-            Stmt::Fixed(_, _, body) => ends(body),
+            Stmt::Fixed(_, _, body) | Stmt::Using(_, _, body) | Stmt::Lock(_, body) => ends(body),
             Stmt::Try { body, catches, finally, .. } => ends(body) && catches.iter().all(|c| ends(&c.body)) || finally.as_ref().is_some_and(|f| ends(f)),
             Stmt::Switch(_, sections) => sections.iter().any(|s| s.default) && sections.iter().all(|s| ends(&s.body) && !breaks(&s.body)),
             _ => false,
@@ -379,7 +385,7 @@ impl Stmt {
     pub fn blocks(&self) -> Vec<&Vec<Stmt>> {
         match self {
             Stmt::If(_, a, b) => vec![a, b],
-            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) => vec![b],
+            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) | Stmt::Foreach(_, _, b) | Stmt::Using(_, _, b) | Stmt::Lock(_, b) => vec![b],
             Stmt::Switch(_, s) => s.iter().map(|s| &s.body).collect(),
             Stmt::Try { body, catches, finally, fault } => std::iter::once(body).chain(catches.iter().map(|c| &c.body)).chain(finally).chain(fault).collect(),
             _ => Vec::new(),
@@ -389,7 +395,7 @@ impl Stmt {
     pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
         match self {
             Stmt::If(_, a, b) => vec![a, b],
-            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) => vec![b],
+            Stmt::Loop(b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) | Stmt::For(_, _, _, b) | Stmt::Fixed(_, _, b) | Stmt::Foreach(_, _, b) | Stmt::Using(_, _, b) | Stmt::Lock(_, b) => vec![b],
             Stmt::Switch(_, s) => s.iter_mut().map(|s| &mut s.body).collect(),
             Stmt::Try { body, catches, finally, fault } => std::iter::once(body).chain(catches.iter_mut().map(|c| &mut c.body)).chain(finally).chain(fault).collect(),
             _ => Vec::new(),
@@ -399,7 +405,7 @@ impl Stmt {
     /// The expressions of the statement itself, in order.
     pub fn exprs(&self) -> Vec<&Expr> {
         match self {
-            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
+            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Foreach(_, e, _) | Stmt::Using(_, e, _) | Stmt::Lock(e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
             Stmt::For(a, c, s, _) => a.iter().chain(c).chain(s).collect(),
             Stmt::Try { catches, .. } => catches.iter().filter_map(|c| c.when.as_ref()).collect(),
             _ => Vec::new(),
@@ -408,7 +414,7 @@ impl Stmt {
 
     pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
         match self {
-            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
+            Stmt::Do(e) | Stmt::If(e, ..) | Stmt::While(e, _) | Stmt::DoWhile(_, e) | Stmt::Switch(e, _) | Stmt::Declare(_, Some(e)) | Stmt::Fixed(_, e, _) | Stmt::Foreach(_, e, _) | Stmt::Using(_, e, _) | Stmt::Lock(e, _) | Stmt::Return(Some(e), _) | Stmt::Throw(Some(e), _) => vec![e],
             Stmt::For(a, c, s, _) => a.iter_mut().chain(c).chain(s).collect(),
             Stmt::Try { catches, .. } => catches.iter_mut().filter_map(|c| c.when.as_mut()).collect(),
             _ => Vec::new(),
@@ -432,7 +438,7 @@ pub fn ends(stmts: &[Stmt]) -> bool {
 pub fn breaks(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
         Stmt::Break => true,
-        Stmt::If(..) | Stmt::Try { .. } | Stmt::Fixed(..) => s.blocks().into_iter().any(|b| breaks(b)),
+        Stmt::If(..) | Stmt::Try { .. } | Stmt::Fixed(..) | Stmt::Using(..) | Stmt::Lock(..) => s.blocks().into_iter().any(|b| breaks(b)),
         _ => false,
     })
 }

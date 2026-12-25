@@ -118,7 +118,8 @@ fn in_stmt(s: &Stmt, v: Wanted) -> First {
             let last = finally.iter().chain(fault).map(|f| in_code(f, v)).fold(First::Nothing, |a, b| then(a, || b));
             if all == First::Read || last == First::Read { First::Read } else { then(all, || last) }
         }
-        Stmt::Fixed(_, e, body) => then(in_expr(e, v), || in_code(body, v)),
+        Stmt::Fixed(_, e, body) | Stmt::Using(_, e, body) | Stmt::Lock(e, body) => then(in_expr(e, v), || in_code(body, v)),
+        Stmt::Foreach(_, e, body) => then(in_expr(e, v), || maybe(in_code(body, v))),
         s => s.exprs().first().map_or(First::Nothing, |e| in_expr(e, v)),
     }
 }
@@ -139,7 +140,7 @@ pub fn mentioned(s: &Stmt, out: &mut BTreeSet<VarId>) {
         if let Stmt::Try { catches, .. } = s {
             out.extend(catches.iter().filter_map(|c| c.var));
         }
-        if let Stmt::Fixed(v, ..) | Stmt::Declare(v, _) = s {
+        if let Stmt::Fixed(v, ..) | Stmt::Declare(v, _) | Stmt::Foreach(v, ..) | Stmt::Using(Some(v), ..) = s {
             out.insert(*v);
         }
     });

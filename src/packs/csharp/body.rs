@@ -4,6 +4,7 @@ use super::coerce::Typer;
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
+use super::sugar::Sugar;
 use super::locals::{mentioned, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Printer};
@@ -122,6 +123,13 @@ pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<St
     total.iter().for_each(|v| times[*v] += 1);
     catches(&mut stmts, &vars, &times);
     pins(&mut stmts, &mut vars);
+    let mut times = vec![0; vars.len()];
+    let mut total = Vec::new();
+    stmts.iter().for_each(|s| all_uses(s, &mut total));
+    total.iter().for_each(|v| times[*v] += 1);
+    let known = vars.len();
+    Sugar { a, vars: &mut vars, times }.list(&mut stmts);
+    own.extend(known..vars.len());
     fix(&Typer { a, vars: &vars }, &mut stmts, returns);
     if opened.form == Form::Iterator {
         let mut gives = false;
@@ -603,7 +611,7 @@ impl Naming<'_, '_> {
         for s in code.iter() {
             s.walk(&mut |s| match s {
                 Stmt::Try { catches, .. } => elsewhere.extend(catches.iter().filter_map(|c| c.var)),
-                Stmt::Fixed(v, ..) => drop(elsewhere.insert(*v)),
+                Stmt::Fixed(v, ..) | Stmt::Foreach(v, ..) | Stmt::Using(Some(v), ..) => drop(elsewhere.insert(*v)),
                 _ => {}
             });
         }
@@ -817,6 +825,24 @@ impl<'p, 'a> Writer<'p, 'a> {
             Stmt::Fixed(v, e, body) => {
                 let text = format!("fixed ({} = {})", self.declaration(*v, None), self.p.text(e));
                 self.p.is_unsafe.set(true);
+                self.head(text, e, out);
+                self.block(body, out);
+            }
+            Stmt::Foreach(v, e, body) => {
+                let text = format!("foreach ({} in {})", self.declaration(*v, None), self.p.text(e));
+                self.head(text, e, out);
+                self.block(body, out);
+            }
+            Stmt::Using(v, e, body) => {
+                let text = match v {
+                    Some(v) => format!("using ({} = {})", self.declaration(*v, None), self.p.text(e)),
+                    None => format!("using ({})", self.p.text(e)),
+                };
+                self.head(text, e, out);
+                self.block(body, out);
+            }
+            Stmt::Lock(e, body) => {
+                let text = format!("lock ({})", self.p.text(e));
                 self.head(text, e, out);
                 self.block(body, out);
             }
