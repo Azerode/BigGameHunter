@@ -161,8 +161,10 @@ impl Bundle<'_> {
         let (parts, codes) = self.sorted(parts);
         let place: BTreeMap<u64, usize> = parts.iter().enumerate().flat_map(|(i, p)| p.functions.iter().map(move |f| (*f, i))).collect();
         let Words { end, language, code, link, tables, reading } = *self.words;
-        let mut guide = include_str!("bundle.md").replace("@TABLES@\n", tables);
-        for (mark, text) in [("@END@", end), ("@LANGUAGE@", language), ("@CODE@", code), ("@LINK@", link), ("@READING@", reading), ("@NAME@", &plain(self.name))] {
+        // Git can change the ends of the lines of these files on Windows.
+        let same_ends = |text: &str| text.replace("\r\n", "\n");
+        let mut guide = same_ends(include_str!("bundle.md")).replace("@TABLES@\n", tables);
+        for (mark, text) in [("@END@", end), ("@LANGUAGE@", language), ("@CODE@", code), ("@LINK@", link), ("@READING@", &same_ends(reading)), ("@NAME@", &plain(self.name))] {
             guide = guide.replace(mark, text);
         }
         let mut files = vec![("README.md".to_string(), guide)];
