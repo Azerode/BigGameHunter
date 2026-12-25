@@ -3,9 +3,9 @@
 
 use crate::commands::{json, text, Answer, Request};
 use crate::json::Json;
-use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, ShownTrigger, View};
-use bgh::decompile::{decompile, Called, Decompiler, Link, Output, SourceFile, Summary};
-use bgh::features::{texts, users};
+use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownInsn, View};
+use bgh::decompile::{decompile, Called, Decompiler, Hidden, Link, Output, SourceFile, Summary};
+use bgh::features::{texts, traces, users};
 use bgh::model::{Function, Program};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -16,13 +16,15 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     let decompiler = Decompiler::new(program, None);
     let mut output = decompiler.write();
     let features = bgh::features::features(program, &output);
-    let triggers = bgh::features::triggers::triggers(program, &decompiler, &output).into_iter().map(|t| ShownTrigger {
+    let triggers = bgh::features::triggers::triggers(program, &decompiler, &output).into_iter().map(|t| Finding {
         id: t.id,
         group: t.group,
         title: t.title,
+        note: String::new(),
         places: t.answers.iter().map(|a| (a.function, a.at)).collect(),
     });
     let triggers = triggers.collect();
+    let behaviours = findings(program, &decompiler, &output);
     let mut found = Vec::new();
     strings(program, &output, "", &mut found);
     let shown = |found: Vec<Found>| found.into_iter().map(|f| ShownData { addr: f.address.unwrap_or(0), text: f.text, users: f.users }).collect();
@@ -56,8 +58,45 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
         features,
         triggers,
+        behaviours,
     };
     (view, output.refused)
+}
+
+/// Behaviours, traces and hidden texts, one after the other.
+fn findings(program: &Program, decompiler: &Decompiler, output: &Output) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for b in bgh::features::behaviours::behaviours(program, output, &decompiler.hidden) {
+        let mut evidence: BTreeMap<String, BTreeSet<(u64, u64)>> = BTreeMap::new();
+        for e in b.places.into_iter().flat_map(|p| p.evidence) {
+            evidence.entry(e.text).or_default().insert((e.function, e.at));
+        }
+        for (title, places) in evidence {
+            out.push(Finding { id: b.id.clone(), group: b.title.clone(), title, note: b.why.clone(), places: places.into_iter().collect() });
+        }
+    }
+    let traces = traces::traces(program, output, &decompiler.hidden, &decompiler.contacts);
+    for t in traces {
+        let group = traces::KINDS.iter().find(|k| k.0 == t.kind).map_or("", |k| k.1);
+        let note = if t.made { "This text is not visible in the file" } else { "" };
+        out.push(Finding { id: t.kind.into(), group: group.into(), title: one_line(&t.value), note: note.into(), places: t.places.into_iter().collect() });
+    }
+    for h in own_hidden(program, decompiler) {
+        out.push(Finding {
+            id: "text".into(),
+            group: "Texts made by the code".into(),
+            title: one_line(&h.text),
+            note: "This text is not visible in the file: the code decrypts it or puts it together".into(),
+            places: vec![(h.function, h.at)],
+        });
+    }
+    out
+}
+
+/// Texts that the code of the program makes, without those of libraries.
+fn own_hidden<'a>(program: &Program, decompiler: &'a Decompiler) -> Vec<&'a Hidden> {
+    let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
+    decompiler.hidden.iter().filter(|h| own.contains(&h.function)).collect()
 }
 
 fn insn(program: &Program, f: &Function, addr: u64, i: &bgh::x64::Insn) -> ShownInsn {
@@ -332,6 +371,96 @@ pub fn triggers(program: &Program, options: &Request) -> Answer {
         out.push_str("no menu, button or exported function was found\n");
     }
     text(out)
+}
+
+/// `bgh behaviours`: what matters when a program may be harmful.
+pub fn behaviours(program: &Program, options: &Request) -> Answer {
+    let decompiler = Decompiler::new(program, None);
+    let output = decompiler.write();
+    let found = bgh::features::behaviours::behaviours(program, &output, &decompiler.hidden);
+    let traces = traces::traces(program, &output, &decompiler.hidden, &decompiler.contacts);
+    let hidden = own_hidden(program, &decompiler);
+    let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+    if options.json {
+        let place = |function: u64, at: u64| vec![("function", Json::text(name(function))), ("address", Json::address(at))];
+        let found = Json::list(&found, |b| {
+            let places = Json::list(&b.places, |p| {
+                let evidence = Json::list(&p.evidence, |e| {
+                    let mut fields = place(e.function, e.at);
+                    fields.push(("text", Json::text(&e.text)));
+                    Json::Object(fields)
+                });
+                Json::Object(place(p.function, p.function).into_iter().chain([("evidence", evidence)]).collect())
+            });
+            Json::Object(vec![("id", Json::text(&b.id)), ("title", Json::text(&b.title)), ("why", Json::text(&b.why)), ("places", places)])
+        });
+        let traces = Json::list(&traces, |t| {
+            let places = Json::list(&t.places, |p| Json::Object(place(p.0, p.1)));
+            Json::Object(vec![("kind", Json::text(t.kind)), ("value", Json::text(&t.value)), ("in_file", Json::Bool(!t.made)), ("places", places)])
+        });
+        let texts = Json::list(&hidden, |h| {
+            let mut fields = vec![("text", Json::text(&h.text))];
+            fields.extend(place(h.function, h.at));
+            fields.extend(h.by.map(|b| ("made_by", Json::text(name(b)))));
+            Json::Object(fields)
+        });
+        return json(Json::Object(vec![("behaviours", found), ("traces", traces), ("texts", texts)]));
+    }
+    let mut out = String::new();
+    for b in &found {
+        let _ = writeln!(out, "{} ({})\n  {}", b.title, b.id, b.why);
+        for p in &b.places {
+            let _ = writeln!(out, "  0x{:<12x} {}", p.function, name(p.function));
+            for e in &p.evidence {
+                let other = if e.function == p.function { String::new() } else { format!(", in {}", name(e.function)) };
+                let _ = writeln!(out, "    0x{:<12x} {}{other}", e.at, e.text);
+            }
+        }
+        out.push('\n');
+    }
+    if found.is_empty() {
+        out.push_str("No behaviour of the list was found. That does not mean that the program is safe.\n\n");
+    } else {
+        out.push_str("Honest programs do these things too. This is a list of places to read, not a verdict.\n\n");
+    }
+    for (kind, title) in traces::KINDS {
+        let mut first = true;
+        for t in traces.iter().filter(|t| t.kind == *kind) {
+            if std::mem::take(&mut first) {
+                let _ = writeln!(out, "{title}");
+            }
+            let _ = writeln!(out, "  {}{}", one_line(&t.value), who(t, &name));
+        }
+        if !first {
+            out.push('\n');
+        }
+    }
+    if !hidden.is_empty() {
+        out.push_str("Texts that the code decrypts or puts together\n");
+    }
+    for h in hidden {
+        let by = h.by.map(|b| format!(", made by {}", name(b))).unwrap_or_default();
+        let _ = writeln!(out, "  {}\n    0x{:x} in {}{by}", one_line(&h.text), h.at, name(h.function));
+    }
+    text(out)
+}
+
+/// The functions that use a trace, in a few words.
+fn who<'a>(t: &traces::Trace, name: &dyn Fn(u64) -> &'a str) -> String {
+    let functions: BTreeSet<&str> = t.places.iter().map(|p| name(p.0)).collect();
+    let shown: Vec<&str> = functions.iter().take(3).copied().collect();
+    let more = if functions.len() > 3 { " and others" } else { "" };
+    let made = if t.made { ", not visible in the file" } else { "" };
+    match shown.is_empty() {
+        true => format!("   (no code was found that uses it{made})"),
+        false => format!("   ({}{more}{made})", shown.join(", ")),
+    }
+}
+
+/// A text of the program, safe to show on one line.
+fn one_line(text: &str) -> String {
+    let quoted = format!("{:?}", shorten(text));
+    quoted[1..quoted.len() - 1].replace("\\\\", "\\").replace("\\\"", "\"")
 }
 
 fn lines(program: &Program, chosen: Option<&Function>, output: &Output, wanted: &str, found: &mut Vec<Found>) {

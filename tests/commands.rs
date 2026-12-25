@@ -40,7 +40,7 @@ fn every_command_answers() {
     assert!(ok && text.contains("return gcd(a2, a1 % a2);"), "{text}");
     let (ok, text, _) = bgh(&["packs", "list"]);
     assert!(ok && text.starts_with("C "), "{text}");
-    for command in [&["identify", file][..], &["functions", file], &["disasm", file], &["decompile", file], &["packs", "list"]] {
+    for command in [&["identify", file][..], &["functions", file], &["disasm", file], &["decompile", file], &["behaviours", file], &["packs", "list"]] {
         let (ok, text, _) = bgh(&[command, &["--json"]].concat());
         assert!(ok && text.starts_with(['{', '[']) && text.trim_end().ends_with(['}', ']']), "{command:?}: {text}");
     }

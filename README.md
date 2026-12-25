@@ -55,11 +55,14 @@ bgh signatures lua.lib --out lua.sig     learn to recognise a static library
 bgh calls app.exe                        who calls what
 bgh features app.exe                     group functions by what they do
 bgh triggers app.exe                     menus, buttons and exported functions, and their code
+bgh behaviours app.exe                   what matters when a program may be harmful
 bgh export app.exe --trigger menu-101-40002 --out ./save
                                          write what one menu runs, with all that it needs
 bgh search app.exe password              look in names, strings and C
 bgh project new app.exe --out app.bgh    keep names, types and comments in a file
 ```
+
+`bgh behaviours` looks for what matters in a program that may be harmful: starting with the system, entering other programs, watching the keyboard, looking for a debugger, deleting backups. It lists the addresses, files, registry keys and commands that the program uses, and the texts that it hides by encrypting them. Each finding leads to the code. It is a list of places to read, not a verdict: honest programs do these things too. BigGameHunter never runs the program under study.
 
 When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused.
 

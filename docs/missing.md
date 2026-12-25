@@ -15,7 +15,7 @@ Last update: 25 December 2026, with the export of one feature alone.
 - [ ] Parameters of functions called through a pointer: `func1(a, b)` works, but the pointer is declared without them
 - [ ] Symbols split into `.dwo` or `dwz` files, and symbols downloaded from servers
 - [ ] Named constants, such as `GENERIC_READ` instead of `0x80000000`
-- [ ] Types of the parameters of most Windows functions. About 130 are declared; the others show their name, and sometimes lose arguments
+- [ ] Types of the parameters of most Windows functions. About 240 are declared; the others show their name, and sometimes lose arguments
 - [ ] Detection of the compiler, and of packed or obfuscated files
 - [ ] Windows resources: icons, texts and version data. Menus, dialogs and shortcuts are read
 
@@ -52,7 +52,11 @@ Last update: 25 December 2026, with the export of one feature alone.
 - [ ] Triggers: a command that a program passes on with `SendMessage`, or finds in a table of its own. Tables of the Microsoft Foundation Classes and signals of GTK are read, but were only tried on small programs made for the test
 - [ ] Export of one feature: one that can report an error often needs a large part of the program. `--depth` limits it, but nothing chooses the limit
 - [ ] Export of one feature: the C does not always compile when the program uses system functions or structures that are not declared yet
-- [ ] List of behaviours that matter for malware
+- [ ] Behaviours: programs that are packed, meaning that their code is itself encrypted in the file, only show the code that unpacks them
+- [ ] Behaviours: texts whose key comes from outside the program, or that are decrypted by a method of an object, stay hidden
+- [ ] Behaviours: never tried on real malware, only on small programs made for the test and on ordinary programs
+- [ ] Behaviours: a program that calls the system directly, without its libraries, does not show them
+- [ ] Behaviours: rules added by the user in a file, without building the application again
 - [ ] Bundle for conversion by an AI
 
 ## Known weaknesses

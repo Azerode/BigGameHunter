@@ -111,7 +111,8 @@ pub fn is_boolean(e: &Expr) -> bool {
     matches!(e, Expr::Bin(op, ..) if op.is_compare()) || matches!(e, Expr::Un(Un::LogNot, ..))
 }
 
-fn fold(op: Bin, size: u8, a: u64, b: u64) -> Option<u64> {
+/// The result of an operation on two known values.
+pub fn fold(op: Bin, size: u8, a: u64, b: u64) -> Option<u64> {
     let (sa, sb) = (sign_extend(a, size), sign_extend(b, size));
     let bits = u32::from(size) * 8;
     let shift = b as u32;

@@ -1,6 +1,8 @@
 //! Map of what a program does: its functions grouped by feature, with the
 //! evidence for each one. `rules.txt` says what tells a feature.
 
+pub mod behaviours;
+pub mod traces;
 pub mod triggers;
 
 use crate::decompile::Output;

@@ -27,6 +27,8 @@ pub struct Called {
     pub name: String,
     /// Address of a function of the program.
     pub to: Option<u64>,
+    /// Numbers and addresses given to it, `None` when unknown.
+    pub arguments: Vec<Option<u64>>,
 }
 
 /// A function of the program given to a function of a library.
@@ -112,7 +114,7 @@ pub fn references(program: &Program, func: &Func, calls: &mut BTreeSet<Called>, 
                     Callee::Import(name) => (name.clone(), None),
                     Callee::Pointer(_) => return,
                 };
-                calls.insert(Called { from: func.addr, site: c.site, name, to });
+                calls.insert(Called { from: func.addr, site: c.site, name, to, arguments: arguments(c) });
             }
             _ => {}
         })
