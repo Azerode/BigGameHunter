@@ -269,7 +269,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
             return Ok(*v);
         }
         let name = source_name(&self.a.fields[i].name);
-        self.vars.push(Var { origin: Origin::Local(usize::MAX), ty: f.ty.clone(), shared: true, pinned: false, captured: true, temporary: false, name });
+        self.vars.push(Var { origin: Origin::Local(usize::MAX), ty: f.ty.clone(), shared: true, pinned: false, captured: true, temporary: false, name, names: Vec::new() });
         self.fields.insert(i, self.vars.len() - 1);
         Ok(self.vars.len() - 1)
     }

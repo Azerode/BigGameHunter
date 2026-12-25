@@ -52,6 +52,12 @@ pub const NESTED: u8 = 0x29;
 pub const GENERIC_PARAM: u8 = 0x2a;
 pub const METHOD_SPEC: u8 = 0x2b;
 pub const CONSTRAINT: u8 = 0x2c;
+// Those of symbols.
+const DOCUMENT: u8 = 0x30;
+pub const LOCAL_SCOPE: u8 = 0x32;
+pub const LOCAL_VARIABLE: u8 = 0x33;
+const LOCAL_CONSTANT: u8 = 0x34;
+const IMPORT_SCOPE: u8 = 0x35;
 
 pub static TYPE: Coded = Coded(2, &[TYPE_DEF, TYPE_REF, TYPE_SPEC]);
 pub static HAS_CONSTANT: Coded = Coded(2, &[FIELD, PARAM, PROPERTY]);
@@ -73,7 +79,8 @@ pub static ATTRIBUTE_TYPE: Coded = Coded(3, &[0xff, 0xff, METHOD, MEMBER_REF]);
 pub static SCOPE: Coded = Coded(2, &[MODULE, MODULE_REF, ASSEMBLY_REF, TYPE_REF]);
 pub static OWNER: Coded = Coded(1, &[TYPE_DEF, METHOD]);
 
-const SCHEMA: [&[Col]; 0x2d] = {
+/// The tables of programs, and those that only symbols have.
+const SCHEMA: [&[Col]; 0x36] = {
     use Col::*;
     [
         /* 00 Module */ &[Two, Text, Guid, Guid, Guid],
@@ -121,6 +128,15 @@ const SCHEMA: [&[Col]; 0x2d] = {
         /* 2a GenericParam */ &[Two, Two, Coded(&OWNER), Text],
         /* 2b MethodSpec */ &[Coded(&METHOD_ANY), Blob],
         /* 2c GenericParamConstraint */ &[Row(GENERIC_PARAM), Coded(&TYPE)],
+        /* 2d to 2f */ &[],
+        &[],
+        &[],
+        /* 30 Document */ &[Blob, Guid, Blob, Guid],
+        /* 31 MethodDebugInformation */ &[Row(DOCUMENT), Blob],
+        /* 32 LocalScope */ &[Row(METHOD), Row(IMPORT_SCOPE), Row(LOCAL_VARIABLE), Row(LOCAL_CONSTANT), Four, Four],
+        /* 33 LocalVariable */ &[Two, Two, Text],
+        /* 34 LocalConstant */ &[Text, Blob],
+        /* 35 ImportScope */ &[Row(IMPORT_SCOPE), Blob],
     ]
 };
 
@@ -154,6 +170,8 @@ impl Row {
 pub struct Tables {
     /// Version of the runtime that the program was made for.
     pub version: String,
+    /// The number of the program that symbols are for.
+    pub id: Vec<u8>,
     tables: Vec<Table>,
     data: Vec<u8>,
     texts: Vec<u8>,
@@ -196,7 +214,8 @@ impl Tables {
         let mut at = 16 + length;
         let count = number(metadata, at + 2, 2);
         at += 4;
-        let mut out = Tables { version, tables: vec![Table::default(); SCHEMA.len()], data: Vec::new(), texts: Vec::new(), blobs: Vec::new(), user: Vec::new() };
+        let mut outside = [0; 64];
+        let mut out = Tables { version, id: Vec::new(), tables: vec![Table::default(); SCHEMA.len()], data: Vec::new(), texts: Vec::new(), blobs: Vec::new(), user: Vec::new() };
         for _ in 0..count.min(64) {
             let (start, size) = (number(metadata, at, 4) as usize, number(metadata, at + 4, 4) as usize);
             let name: Vec<u8> = metadata.get(at + 8..)?.iter().take(32).take_while(|b| **b != 0).copied().collect();
@@ -209,15 +228,19 @@ impl Tables {
                 b"#Strings" if out.texts.is_empty() => out.texts = bytes,
                 b"#Blob" if out.blobs.is_empty() => out.blobs = bytes,
                 b"#US" if out.user.is_empty() => out.user = bytes,
+                b"#Pdb" => {
+                    outside = rows_outside(&bytes);
+                    out.id = bytes.into_iter().take(20).collect();
+                }
                 _ => {}
             }
         }
-        out.lay_out()?;
+        out.lay_out(&outside)?;
         Some(out)
     }
 
     /// Finds the place of every table and column.
-    fn lay_out(&mut self) -> Option<()> {
+    fn lay_out(&mut self, outside: &[u32; 64]) -> Option<()> {
         let sizes = *self.data.get(6)?;
         let present = number(&self.data, 8, 8);
         let mut at = 24;
@@ -225,10 +248,12 @@ impl Tables {
         for (i, r) in rows.iter_mut().enumerate().filter(|(i, _)| present >> i & 1 == 1) {
             *r = number(&self.data, at, 4) as u32;
             at += 4;
-            if i >= SCHEMA.len() {
+            // Without the size of its rows, those after it cannot be found.
+            if i >= SCHEMA.len() && outside.iter().all(|r| *r == 0) {
                 return None;
             }
         }
+        rows.iter_mut().zip(outside).filter(|(r, _)| **r == 0).for_each(|(r, o)| *r = *o);
         if sizes & 0x40 != 0 {
             at += 4;
         }
@@ -246,13 +271,14 @@ impl Tables {
             }
         };
         for (i, schema) in SCHEMA.iter().enumerate() {
-            let mut table = Table { rows: rows[i], start: at, ..Table::default() };
+            let here = if present >> i & 1 == 1 { rows[i] } else { 0 };
+            let mut table = Table { rows: here, start: at, ..Table::default() };
             for c in *schema {
                 table.columns.push((table.width, width(c)));
                 table.width += width(c);
             }
             // A table cannot have more rows than the file has room for.
-            let room = self.data.len().saturating_sub(at) / table.width;
+            let room = self.data.len().saturating_sub(at) / table.width.max(1);
             table.rows = table.rows.min(room as u32);
             at += table.rows as usize * table.width;
             self.tables[i] = table;
@@ -300,6 +326,19 @@ impl Tables {
         let end = if row < self.count(table) { self.cell(table, row + 1, column).clamp(1, last) } else { last };
         start..end.max(start)
     }
+}
+
+/// Number of rows of the tables that symbols name but that are in the program.
+fn rows_outside(bytes: &[u8]) -> [u32; 64] {
+    let named = number(bytes, 24, 8);
+    let mut at = 32;
+    std::array::from_fn(|i| {
+        if named >> i & 1 == 0 {
+            return 0;
+        }
+        at += 4;
+        number(bytes, at - 4, 4) as u32
+    })
 }
 
 pub fn decode(value: u32, Coded(bits, tables): &Coded) -> Option<Row> {

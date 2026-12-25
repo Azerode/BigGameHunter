@@ -368,7 +368,7 @@ impl Printer<'_> {
                 }
                 _ => self.expr(a),
             },
-            Kind::Cast(a) if matches!(e.ty, Type::Var(_) | Type::MethodVar(_)) && a.ty != Type::Object && !self.is_interface(&a.ty) => {
+            Kind::Cast(a) if self.is_far(&a.ty, &e.ty) => {
                 (cast(&self.ty(&e.ty), cast("object", self.at(a, UNARY), false), false), UNARY)
             }
             Kind::Cast(a) => (cast(&self.ty(&e.ty), self.at(a, UNARY), self.at(a, UNARY).starts_with('-')), UNARY),
@@ -636,6 +636,18 @@ impl Printer<'_> {
         };
         let (Type::Var(n) | Type::MethodVar(n)) = t else { return false };
         list.and_then(|g| g.get(*n as usize)).is_some_and(|g| g.flags & CLASS != 0 || g.constraints.iter().any(|c| self.a.is_value(c) == Some(false) && !self.is_interface(c)))
+    }
+
+    /// Whether C# only converts between these types through `object`.
+    fn is_far(&self, from: &Type, to: &Type) -> bool {
+        let generic = |t: &Type| matches!(t, Type::Var(_) | Type::MethodVar(_));
+        match (from, to) {
+            (Type::Object, _) => false,
+            (_, to) if generic(to) => !self.is_interface(from),
+            (Type::Array(a, _), Type::Array(b, _)) => a != b && (generic(a) || self.is_far(a, b)),
+            (Type::Named(a, one), Type::Named(b, two)) => a == b && one != two && !self.is_interface(from),
+            _ => false,
+        }
     }
 
     fn is_interface(&self, t: &Type) -> bool {

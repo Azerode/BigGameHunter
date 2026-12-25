@@ -1,6 +1,7 @@
 //! Expressions and statements rebuilt from the intermediate code. They follow
 //! the rules of .NET, not yet those of a language.
 
+use super::names::LocalName;
 use super::signature::{Signature, Type};
 use super::{FieldRef, Member, MethodRef};
 use std::collections::BTreeSet;
@@ -30,6 +31,8 @@ pub struct Var {
     pub temporary: bool,
     /// The name that something says it had.
     pub name: Option<String>,
+    /// The names that symbols give to it, in parts of the method.
+    pub names: Vec<LocalName>,
 }
 
 /// A method written inside another one. Its variables are in the list of the

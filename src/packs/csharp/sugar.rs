@@ -282,7 +282,7 @@ impl Sugar<'_, '_, '_> {
     }
 
     fn add(&mut self, ty: Type, times: usize) {
-        self.vars.push(Var { origin: Origin::Slot, ty, shared: false, pinned: false, captured: false, temporary: false, name: None });
+        self.vars.push(Var { origin: Origin::Slot, ty, shared: false, pinned: false, captured: false, temporary: false, name: None, names: Vec::new() });
         self.times.push(times);
     }
 

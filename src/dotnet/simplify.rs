@@ -67,6 +67,7 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
     s.alone(lifted);
     let regions: BTreeMap<u32, Vec<usize>> = lifted.blocks.keys().map(|at| (*at, regions(body, *at))).collect();
     s.split(body, lifted, &regions);
+    s.named(lifted);
     s.temporaries();
     s.empty(lifted);
     s.numbers(lifted);
@@ -347,7 +348,7 @@ impl Simplifier<'_, '_> {
     fn empty(&mut self, lifted: &Lifted) {
         for (v, value) in lifted.blocks.values().flat_map(|b| &b.stmts).filter_map(filled) {
             let var = &mut self.vars[v];
-            if value.kind == Kind::Default && !var.shared && !var.captured && self.defs[v] == 1 && self.uses[v] == 1 && matches!(var.origin, Origin::Local(_)) {
+            if value.kind == Kind::Default && !var.shared && !var.captured && self.defs[v] == 1 && self.uses[v] == 1 && matches!(var.origin, Origin::Local(_)) && var.name.is_none() {
                 var.origin = Origin::Slot;
             }
         }
@@ -518,6 +519,31 @@ impl Simplifier<'_, '_> {
         self.recount(lifted);
     }
 
+    /// Gives to each variable the name that symbols say it has where the code
+    /// uses it.
+    fn named(&mut self, lifted: &Lifted) {
+        let mut times: BTreeMap<VarId, BTreeMap<usize, usize>> = BTreeMap::new();
+        for e in lifted.blocks.values().flat_map(|b| b.stmts.iter().chain(b.end.expr())) {
+            e.walk(&mut |e| {
+                let Kind::Var(v) = e.kind else { return };
+                // The smallest part around it is the one that counts.
+                let around = self.vars[v].names.iter().enumerate().filter(|(_, n)| (n.start..n.end).contains(&e.at));
+                if let Some((n, _)) = around.min_by_key(|(_, n)| n.end - n.start) {
+                    *times.entry(v).or_default().entry(n).or_default() += 1;
+                }
+            });
+        }
+        for (v, times) in times {
+            let most = times.iter().max_by_key(|(n, count)| (**count, std::cmp::Reverse(**n))).map(|(n, _)| *n);
+            self.vars[v].name = most.map(|n| self.vars[v].names[n].name.clone());
+        }
+    }
+
+    /// A local variable that nobody named: the compiler may have added it.
+    fn is_nameless(&self, v: VarId) -> bool {
+        matches!(self.vars[v].origin, Origin::Local(_)) && self.vars[v].name.is_none()
+    }
+
     /// Variables that the compiler added are like the values on its stack.
     fn temporaries(&mut self) {
         for (v, var) in self.vars.iter_mut().enumerate() {
@@ -531,7 +557,7 @@ impl Simplifier<'_, '_> {
     /// only keeps the first value because the second one takes time.
     fn awaited(&mut self, out: &[Expr], last: &Expr) {
         let Some((v, Expr { kind: Kind::Await(_), .. })) = out.last().and_then(filled) else { return };
-        let once = !self.vars[v].shared && self.defs[v] == 1 && self.uses[v] == 1 && matches!(self.vars[v].origin, Origin::Local(_));
+        let once = !self.vars[v].shared && self.defs[v] == 1 && self.uses[v] == 1 && self.is_nameless(v);
         let mut all = Vec::new();
         count_into(last, &mut all);
         if once && all.iter().any(|(w, _)| *w == v) && all.iter().any(|(w, _)| self.vars[*w].temporary && *w != v) {
@@ -556,7 +582,7 @@ impl Simplifier<'_, '_> {
         }
         objects.retain(|v| {
             let var = &self.vars[*v];
-            var.shared && !var.captured && matches!(var.origin, Origin::Local(_)) && self.uses[*v] == 1 && self.defs[*v] == 1 && self.a.is_value(&var.ty) != Some(false)
+            var.shared && !var.captured && self.is_nameless(*v) && self.uses[*v] == 1 && self.defs[*v] == 1 && self.a.is_value(&var.ty) != Some(false)
         });
         for e in lifted.blocks.values_mut().flat_map(|b| &mut b.stmts) {
             let Kind::Assign(place, value) = &mut e.kind else { continue };
@@ -808,7 +834,7 @@ impl Simplifier<'_, '_> {
     /// when they do not optimise.
     fn bring_condition(&mut self, out: &mut Vec<Expr>, target: &mut Expr) -> bool {
         let Some((v, _)) = out.last().and_then(filled) else { return false };
-        let once = matches!(self.vars[v].origin, Origin::Local(_)) && !self.vars[v].shared && self.defs[v] == 1 && self.uses[v] == 1;
+        let once = self.is_nameless(v) && !self.vars[v].shared && self.defs[v] == 1 && self.uses[v] == 1;
         let bare = match &target.kind {
             Kind::Truth(e) | Kind::Not(e) => &e.kind,
             kind => kind,
@@ -855,7 +881,7 @@ impl Simplifier<'_, '_> {
     fn step(&mut self, out: &mut [Expr], last: &mut Expr) -> bool {
         let Some(before) = out.last_mut() else { return false };
         let (Some((v, first)), Kind::Assign(place, second)) = (filled(before), &last.kind) else { return false };
-        let temporary = !self.vars[v].shared && self.defs[v] == 1 && matches!(self.uses[v], 1 | 2) && matches!(self.vars[v].origin, Origin::Slot | Origin::Local(_));
+        let temporary = !self.vars[v].shared && self.defs[v] == 1 && matches!(self.uses[v], 1 | 2) && (self.is_slot(v) || self.is_nameless(v));
         if !temporary || !place.ty.is_primitive() || !place.parts().iter().all(|p| self.effects(p).changes_nothing()) {
             return false;
         }
@@ -1264,7 +1290,7 @@ impl Simplifier<'_, '_> {
         for b in lifted.blocks.values_mut() {
             let End::Return(Some(e), _) = &mut b.end else { continue };
             let Kind::Var(v) = e.kind else { continue };
-            let only = !self.vars[v].shared && returns.get(&v) == Some(&self.uses[v]) && matches!(self.vars[v].origin, Origin::Local(_) | Origin::Slot);
+            let only = !self.vars[v].shared && returns.get(&v) == Some(&self.uses[v]) && (self.is_slot(v) || self.is_nameless(v));
             if only && b.stmts.last().and_then(filled).is_some_and(|(w, value)| w == v && !matches!(value.kind, Kind::StackAlloc(_))) {
                 *e = into_value(b.stmts.pop().unwrap());
                 *returns.get_mut(&v).unwrap() -= 1;

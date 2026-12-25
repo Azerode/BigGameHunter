@@ -176,6 +176,7 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
             ("evidence", Json::list(found.evidence, Json::text)),
             ("types", Json::Number(types as u64)),
             ("methods", Json::Number(methods as u64)),
+            ("symbols", Json::Bool(bgh::dotnet::names::known(a.image))),
             ("libraries", Json::list(&a.libraries, Json::text)),
         ]));
     }
@@ -191,6 +192,7 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
         let _ = writeln!(out, "              {e}");
     }
     let _ = writeln!(out, "Contents      {types} types, {methods} methods with code");
+    let _ = writeln!(out, "Symbols       {}", if bgh::dotnet::names::known(a.image) { "names of the local variables" } else { "none" });
     let _ = writeln!(out, "Libraries     {}", if a.libraries.is_empty() { "none".into() } else { a.libraries.join(", ") });
     text(out)
 }

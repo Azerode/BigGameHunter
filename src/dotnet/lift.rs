@@ -106,7 +106,7 @@ struct Lifter<'a, 'b> {
 pub fn lift(a: &Assembly, method: usize, body: &Body) -> Lifted {
     let m = &a.methods[method];
     let mut vars = Vec::new();
-    let var = |origin, ty| Var { origin, ty, shared: false, pinned: false, captured: false, temporary: false, name: None };
+    let var = |origin, ty| Var { origin, ty, shared: false, pinned: false, captured: false, temporary: false, name: None, names: Vec::new() };
     if m.signature.instance {
         let own = a.itself(m.owner);
         let by_address = a.is_value(&own) == Some(true);
@@ -114,7 +114,7 @@ pub fn lift(a: &Assembly, method: usize, body: &Body) -> Lifted {
     }
     vars.extend(m.signature.params.iter().enumerate().map(|(i, t)| var(Origin::Param(i), t.clone())));
     let locals = vars.len();
-    vars.extend(a.locals(body).into_iter().enumerate().map(|(i, (ty, pinned))| Var { pinned, ..var(Origin::Local(i), ty) }));
+    vars.extend(a.locals(body).into_iter().enumerate().map(|(i, (ty, pinned))| Var { pinned, names: a.names_of_local(method, i), ..var(Origin::Local(i), ty) }));
     let returns = m.signature.returns != Type::Void;
     let l = Lifter { a, vars, params: 0, locals, stack: Vec::new(), out: Vec::new(), at: 0, constrained: None, returns, notes: BTreeSet::new() };
     l.run(body)
@@ -273,7 +273,7 @@ impl Lifter<'_, '_> {
     }
 
     fn slot(&mut self, ty: Type) -> VarId {
-        self.vars.push(Var { origin: Origin::Slot, ty, shared: false, pinned: false, captured: false, temporary: false, name: None });
+        self.vars.push(Var { origin: Origin::Slot, ty, shared: false, pinned: false, captured: false, temporary: false, name: None, names: Vec::new() });
         self.vars.len() - 1
     }
 

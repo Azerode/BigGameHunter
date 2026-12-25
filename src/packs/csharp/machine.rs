@@ -618,7 +618,7 @@ impl Machine<'_, '_, '_> {
         if !found {
             return None;
         }
-        self.h.vars.push(Var { origin: Origin::Slot, ty: task.ty.clone(), shared: false, pinned: false, captured: false, temporary: false, name: None });
+        self.h.vars.push(Var { origin: Origin::Slot, ty: task.ty.clone(), shared: false, pinned: false, captured: false, temporary: false, name: None, names: Vec::new() });
         self.own.insert(w);
         let b = self.lifted.blocks.get_mut(&at)?;
         let place = b.stmts[made].at;
@@ -722,7 +722,7 @@ impl Machine<'_, '_, '_> {
                 let v = match self.h.fields.get(&own) {
                     Some(v) => *v,
                     None => {
-                        self.h.vars.push(Var { origin: Origin::Local(own), ty: f.ty.clone(), shared: false, pinned: false, captured: false, temporary: false, name: source_name(&f.name) });
+                        self.h.vars.push(Var { origin: Origin::Local(own), ty: f.ty.clone(), shared: false, pinned: false, captured: false, temporary: false, name: source_name(&f.name), names: Vec::new() });
                         self.h.fields.insert(own, self.h.vars.len() - 1);
                         self.own.insert(self.h.vars.len() - 1);
                         self.h.vars.len() - 1

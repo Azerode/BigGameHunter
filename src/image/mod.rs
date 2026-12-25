@@ -185,6 +185,13 @@ impl Image {
             self.debug = BTreeMap::from([(crate::symbols::PDB.to_string(), bytes.to_vec())]);
             return Ok(());
         }
+        if let Some(build) = crate::dotnet::names::build(bytes) {
+            if build != self.build {
+                return mismatch();
+            }
+            self.debug = BTreeMap::from([(crate::dotnet::names::PORTABLE.to_string(), bytes.to_vec())]);
+            return Ok(());
+        }
         let other = Image::load(bytes)?;
         if self.build.is_empty() || other.build != self.build {
             return mismatch();

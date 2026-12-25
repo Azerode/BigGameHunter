@@ -8,6 +8,7 @@ pub mod disasm;
 pub mod flow;
 pub mod lift;
 pub mod made;
+pub mod names;
 pub mod shape;
 pub mod signature;
 pub mod simplify;
@@ -17,6 +18,7 @@ mod unless;
 
 use crate::image::{Arch, Image};
 use code::Body;
+use names::LocalName;
 use signature::{Names, Reader, Signature, Type, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tables::{Header, Row, Tables};
@@ -171,6 +173,8 @@ pub struct Assembly<'a> {
     attributes: BTreeMap<Row, Vec<u32>>,
     /// Constants of fields, parameters and properties.
     constants: BTreeMap<Row, u32>,
+    /// Names of local variables, by the row of their method.
+    local_names: BTreeMap<u32, Vec<LocalName>>,
     /// The method where the program starts.
     pub entry: Option<usize>,
 }
@@ -222,6 +226,7 @@ impl<'a> Assembly<'a> {
             values: BTreeSet::new(),
             attributes: BTreeMap::new(),
             constants: BTreeMap::new(),
+            local_names: names::load(image),
             entry: None,
             tables,
         };
@@ -645,6 +650,11 @@ impl<'a> Assembly<'a> {
     /// Types of the local variables of a method, and whether they are pinned.
     pub fn locals(&self, body: &Body) -> Vec<(Type, bool)> {
         self.read(self.tables.blob(tables::STANDALONE, Row::of_token(body.locals).row, 0), |s| s.locals()).unwrap_or_default()
+    }
+
+    /// The names that the symbols give to a local variable of a method.
+    pub fn names_of_local(&self, method: usize, slot: usize) -> Vec<LocalName> {
+        self.local_names.get(&(method as u32 + 1)).into_iter().flatten().filter(|n| n.slot == slot).cloned().collect()
     }
 
     /// Type and bytes of a constant.

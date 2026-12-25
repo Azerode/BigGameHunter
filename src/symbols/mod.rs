@@ -6,8 +6,8 @@ mod dwarf;
 mod inflate;
 mod pdb;
 
-pub use inflate::zlib;
-pub use pdb::build as pdb_build;
+pub use inflate::{inflate, zlib};
+pub use pdb::{build as pdb_build, managed_locals, ManagedLocal};
 
 use crate::ctype::CType;
 use crate::image::{Image, Reader};

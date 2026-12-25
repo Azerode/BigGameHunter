@@ -177,7 +177,7 @@ impl Simplifier<'_, '_> {
         let b = lifted.blocks.get_mut(&at).unwrap();
         let slot = self.vars.len();
         let (ty, from) = (g.value.ty.clone(), g.value.at);
-        self.vars.push(Var { origin: Origin::Slot, ty: ty.clone(), shared: false, pinned: false, captured: false, temporary: true, name: None });
+        self.vars.push(Var { origin: Origin::Slot, ty: ty.clone(), shared: false, pinned: false, captured: false, temporary: true, name: None, names: Vec::new() });
         self.uses.push(1);
         self.defs.push(1);
         let by = Expr::new(Kind::Var(slot), ty.clone(), from);
