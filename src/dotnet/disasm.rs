@@ -44,8 +44,13 @@ impl Assembly<'_> {
     }
 
     fn show_signature(&self, name: &str, s: &Signature) -> String {
+        format!("{} {name}{}", self.show_type(&s.returns), self.show_params(s))
+    }
+
+    /// `(string, int32)`.
+    pub fn show_params(&self, s: &Signature) -> String {
         let params: Vec<String> = s.params.iter().map(|p| self.show_type(p)).collect();
-        format!("{} {name}({})", self.show_type(&s.returns), params.join(", "))
+        format!("({})", params.join(", "))
     }
 
     pub fn show_member(&self, member: &Member) -> String {

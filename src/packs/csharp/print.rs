@@ -51,8 +51,9 @@ pub struct Printer<'a> {
     pub in_for: Option<&'a BTreeSet<VarId>>,
     /// Names of the functions inside the method.
     pub local_names: Option<&'a HashMap<usize, String>>,
-    /// Methods that the code calls, with the place of the call.
-    pub calls: RefCell<Vec<(u64, MethodRef)>>,
+    /// Methods that the code calls, with the place of the call and what is
+    /// given: numbers, and the places of texts.
+    pub calls: RefCell<Vec<(u64, MethodRef, Vec<Option<u64>>)>>,
 }
 
 /// Functions of .NET that exist for many types under the same name.

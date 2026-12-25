@@ -4,6 +4,8 @@
 #   call NAME...       a library function. A star at the end stands for any end.
 #                      `A`, `W`, `64` and `_chk` at the end are ignored
 #   except NAME...     functions that these names cover, but that say nothing
+#                      Methods of .NET have their whole name, and can be
+#                      followed by the types of their parameters
 #   library NAME...    any function of this library
 #   text TEXT          a string that contains this text, in any case. `^` in
 #                      front: that starts with it
@@ -22,6 +24,8 @@ call FindFirstFile FindFirstFileEx FindNextFile FindClose GetFileAttributes GetF
 call GetTempPath GetTempFileName GetCurrentDirectory SetCurrentDirectory GetFullPathName GetDriveType GetLogicalDrives GetDiskFreeSpace GetDiskFreeSpaceEx GetVolumeInformation
 call SHGetFolderPath SHGetKnownFolderPath SHGetSpecialFolderPath SHFileOperation PathFileExists ReadDirectoryChangesW NtCreateFile NtReadFile NtWriteFile
 call _wfopen wfopen wfopen_s fopen_s sopen wsopen wopen findfirst* findnext* wfindfirst* wfindnext* _wstat* wstat* stat32 stat32i64 stat64i32 wunlink wremove wrename wmkdir
+call System.IO.File.* System.IO.FileInfo.* System.IO.FileStream..ctor System.IO.Directory.* System.IO.DirectoryInfo.* System.IO.DriveInfo.* System.IO.FileSystemWatcher.* System.IO.FileSystemInfo.* System.IO.RandomAccess.*
+call System.IO.StreamReader..ctor(string* System.IO.StreamWriter..ctor(string* System.IO.Path.GetTempFileName System.IO.Path.GetTempPath System.IO.IsolatedStorage.* System.Environment.GetFolderPath Microsoft.VisualBasic.FileIO.*
 
 feature network Network
 call socket connect bind listen accept accept4 send sendto sendmsg recv recvfrom recvmsg shutdown getpeername getsockname setsockopt getsockopt socketpair
@@ -29,6 +33,8 @@ call getaddrinfo getnameinfo gethostbyname gethostbyname_r gethostbyaddr getserv
 call WSAStartup WSASocket WSAConnect WSASend WSARecv WSASendTo WSARecvFrom WSAIoctl WSAEventSelect WSAAsyncSelect closesocket ioctlsocket GetAddrInfoEx
 call Internet* Http* Ftp* WinHttp* URLDownloadToFile URLDownloadToCacheFile URLOpenStream URLOpenBlockingStream DnsQuery* GetAdaptersInfo GetAdaptersAddresses GetTcpTable* IcmpSendEcho
 call curl_easy_* curl_multi_* curl_global_* ldap_* nghttp2_* evhttp_* mosquitto_*
+call System.Net.* System.Web.HttpClient* System.ServiceModel.* RestSharp.* Grpc.* Refit.* MailKit.* Renci.SshNet.* MQTTnet.* System.IO.Ports.* Microsoft.AspNetCore.SignalR.*
+except System.Net.WebUtility.*
 library ws2_32.dll wsock32.dll wininet.dll winhttp.dll urlmon.dll dnsapi.dll iphlpapi.dll libcurl.dll
 text ^http://
 text ^https://
@@ -49,6 +55,7 @@ call EVP_* AES_* DES_* RSA_* SHA1* SHA224* SHA256* SHA384* SHA512* MD5* HMAC* BF
 call crypt crypt_r getrandom getentropy arc4random* gcry_* gnutls_* crypto_* mbedtls_* nettle_* sodium_* randombytes*
 call CryptAcquireContext CryptCreateHash CryptHashData CryptDeriveKey CryptEncrypt CryptDecrypt CryptGenKey CryptGenRandom CryptImportKey CryptExportKey CryptSignHash CryptVerifySignature
 call CryptProtectData CryptUnprotectData CryptStringToBinary CryptBinaryToString BCrypt* NCrypt* CertOpenStore CertFindCertificateInStore CertVerifyCertificateChainPolicy WinVerifyTrust SystemFunction036 RtlGenRandom
+call System.Security.Cryptography.* Org.BouncyCastle.* BCrypt.Net.* NSec.* Sodium.* System.IdentityModel.Tokens.Jwt.*
 except gcry_free gcry_xfree gcry_malloc* gcry_xmalloc* gcry_calloc* gcry_xcalloc* gcry_realloc gcry_xrealloc gcry_strerror gcry_strsource gcry_err* crypto_free
 library bcrypt.dll ncrypt.dll crypt32.dll wintrust.dll libssl.so* libcrypto.so* libssl-1_1.dll libcrypto-1_1.dll libssl-3.dll libcrypto-3.dll libeay32.dll ssleay32.dll
 text -----BEGIN
@@ -74,6 +81,7 @@ number ChaCha20/Salsa20 61707865 3320646e 79622d32 6b206574
 feature compression Compression and archives
 call deflate* inflate* compress compress2 uncompress uncompress2 gzopen gzread gzwrite gzclose gzgets gzdopen BZ2_* lzma_* LZ4_* LZ4F_* ZSTD_* Brotli* archive_* zip_* unz* lzo1*
 call RtlCompressBuffer RtlDecompressBuffer FDICreate FDICopy FCICreate LZOpenFile LZCopy
+call System.IO.Compression.* ICSharpCode.SharpZipLib.* Ionic.Zip.* Ionic.Zlib.* SharpCompress.* SevenZip.* K4os.Compression.* ZstdSharp.* ZstdNet.*
 library cabinet.dll zlib1.dll zlib.dll zlibwapi.dll
 text incorrect data check
 text incorrect header check
@@ -86,6 +94,8 @@ table deflate 030000000400000005000000060000000700000008000000090000000a0000000b
 
 feature database Databases
 call sqlite3_* mysql_* PQ* OCI* SQLAllocHandle SQLConnect* SQLDriverConnect* SQLExecDirect* SQLPrepare* SQLExecute SQLFetch SQLGetData SQLBindCol dbm_* gdbm_* db_create mdb_* leveldb_* redis*
+call System.Data.* Microsoft.Data.* Microsoft.EntityFrameworkCore.* Dapper.* MySql.* MySqlConnector.* Npgsql.* MongoDB.* LiteDB.* SQLite.* StackExchange.Redis.* NHibernate.* Oracle.*
+except System.Data.DataException*
 library odbc32.dll sqlite3.dll winsqlite3.dll libmysql.dll libpq.dll oci.dll
 text ^SELECT 
 text ^INSERT INTO
@@ -102,26 +112,33 @@ call MessageBox MessageBoxEx MessageBoxIndirect TaskDialog* SetWindowText GetWin
 call LoadMenu CreateMenu CreatePopupMenu AppendMenu InsertMenu InsertMenuItem SetMenu TrackPopupMenu TrackPopupMenuEx EnableMenuItem CheckMenuItem LoadAccelerators LoadIcon LoadCursor LoadString Shell_NotifyIcon
 call GetOpenFileName GetSaveFileName ChooseColor ChooseFont InitCommonControls* ImageList_* PropertySheet CreateStatusWindow CreateToolbarEx SHBrowseForFolder
 call gtk_* gdk_* XOpenDisplay XCreateWindow XCreateSimpleWindow XMapWindow XNextEvent xcb_* wl_display_* glfw* SDL_CreateWindow* SDL_PollEvent glut*
+call System.Windows.Forms.* System.Windows.* Microsoft.UI.Xaml.* Windows.UI.Xaml.* Microsoft.Win32.OpenFileDialog.* Microsoft.Win32.SaveFileDialog.* Avalonia.* Gtk.* Eto.Forms.* Microsoft.Maui.Controls.* Xamarin.Forms.*
+except System.Windows.Forms.Clipboard.* System.Windows.Clipboard.* System.Windows.Media.DrawingContext.* System.Windows.Forms.PrintDialog.*
 library comctl32.dll comdlg32.dll
 
 feature drawing Drawing and images
 call BeginPaint EndPaint BitBlt StretchBlt CreateCompatibleDC CreateCompatibleBitmap CreateDIBSection TextOut ExtTextOut DrawText DrawTextEx CreateFont CreateFontIndirect Rectangle Ellipse LineTo MoveToEx Polygon FillRect CreatePen CreateSolidBrush SelectObject SetPixel GetPixel LoadBitmap LoadImage
 call Gdip* glBegin glClear glDraw* glCreateShader glViewport wglCreateContext Direct3DCreate9* D3D11CreateDevice* D3D12CreateDevice CreateDXGIFactory* D2D1CreateFactory
 call XDraw* XFillRectangle* cairo_* pango_* png_* jpeg_* TIFF* FT_* SDL_Render*
+call System.Drawing.Graphics.* System.Drawing.Bitmap.* System.Drawing.Image.* System.Drawing.Icon.* System.Drawing.Pen.* System.Drawing.SolidBrush.* System.Drawing.TextureBrush.* System.Drawing.Region.* System.Drawing.Drawing2D.* System.Drawing.Imaging.* System.Drawing.BufferedGraphics*
+call System.Windows.Media.DrawingContext.* System.Windows.Media.DrawingVisual.* System.Windows.Media.Imaging.* SkiaSharp.* SixLabors.* Microsoft.Xna.Framework.Graphics.* OpenTK.Graphics.* SharpDX.* Vortice.* ImageMagick.*
 library gdiplus.dll opengl32.dll d3d9.dll d3d11.dll d3d12.dll dxgi.dll d2d1.dll dwrite.dll
 
 feature printing Printing
 call StartDoc StartPage EndPage EndDoc AbortDoc PrintDlg PrintDlgEx OpenPrinter ClosePrinter WritePrinter StartDocPrinter EndDocPrinter EnumPrinters GetDefaultPrinter DocumentProperties cups* ippNew*
+call System.Drawing.Printing.* System.Printing.* System.Windows.Forms.PrintDialog.* System.Windows.Forms.PrintPreviewDialog.* System.Windows.Controls.PrintDialog.*
 library winspool.drv libcups.so*
 
 feature sound Sound and video
 call PlaySound sndPlaySound waveOut* waveIn* midiOut* midiIn* mciSendString mciSendCommand mixer* DirectSoundCreate* XAudio2Create snd_pcm_* snd_mixer_* pa_* SDL_OpenAudio* alcOpenDevice alSource* av_* avcodec_* avformat_*
+call System.Media.* System.Windows.Media.MediaPlayer.* System.Windows.Controls.MediaElement.* System.Speech.* NAudio.* Microsoft.Xna.Framework.Audio.* Microsoft.Xna.Framework.Media.* LibVLCSharp.* CSCore.* ManagedBass.*
 library dsound.dll
 
 feature settings Settings and registry
 call RegOpenKey RegOpenKeyEx RegCreateKey RegCreateKeyEx RegQueryValue RegQueryValueEx RegSetValue RegSetValueEx RegGetValue RegDeleteKey RegDeleteKeyEx RegDeleteValue RegEnumKey RegEnumKeyEx RegEnumValue RegQueryInfoKey RegNotifyChangeKeyValue
 call SHGetValue SHSetValue SHDeleteKey GetPrivateProfileString GetPrivateProfileInt GetPrivateProfileSection WritePrivateProfileString GetProfileString WriteProfileString g_settings_* g_key_file_* config_read_file
 call getenv secure_getenv setenv putenv unsetenv GetEnvironmentVariable SetEnvironmentVariable ExpandEnvironmentStrings GetEnvironmentStrings
+call Microsoft.Win32.Registry.* Microsoft.Win32.RegistryKey.* System.Configuration.* Microsoft.Extensions.Configuration.* System.Environment.GetEnvironmentVariable* System.Environment.SetEnvironmentVariable System.Environment.ExpandEnvironmentVariables
 text ^SOFTWARE\
 text ^HKEY_
 
@@ -129,34 +146,48 @@ feature processes Processes
 call fork vfork execl execlp execle execv execvp execvpe execve posix_spawn* system popen pclose wait waitpid wait3 wait4 waitid kill killpg setsid setpgid getpgrp getpgid tcsetpgrp daemon ptrace prctl clone nice setpriority
 call CreateProcess CreateProcessAsUser CreateProcessWithLogonW ShellExecute ShellExecuteEx WinExec OpenProcess TerminateProcess GetExitCodeProcess CreateToolhelp32Snapshot Process32First Process32Next EnumProcesses CreateJobObject AssignProcessToJobObject
 call ReadProcessMemory WriteProcessMemory CreateRemoteThread VirtualAllocEx NtCreateThreadEx QueueUserAPC DebugActiveProcess spawn* wspawn* wsystem wpopen
+call System.Diagnostics.Process.* System.Diagnostics.ProcessStartInfo.* System.Management.Automation.*
 
 feature threads Threads and waiting
 call pthread_create pthread_join pthread_detach pthread_cancel pthread_cond_* pthread_rwlock_* pthread_barrier_* thrd_* sem_wait sem_post sem_init sem_open epoll_* poll ppoll select pselect eventfd timerfd_*
 call CreateThread beginthread beginthreadex ExitThread SuspendThread ResumeThread TerminateThread CreateMutex CreateMutexEx CreateEvent CreateEventEx CreateSemaphore CreateSemaphoreEx WaitForSingleObject WaitForSingleObjectEx WaitForMultipleObjects WaitForMultipleObjectsEx
 call CreateThreadpool* QueueUserWorkItem SetTimer KillTimer CreateWaitableTimer SetWaitableTimer CreateTimerQueueTimer
+call System.Threading.Thread.* System.Threading.ThreadPool.* System.Threading.Timer.* System.Threading.PeriodicTimer.* System.Threading.Tasks.Task.Run* System.Threading.Tasks.Task.Delay System.Threading.Tasks.Task.When* System.Threading.Tasks.Task.Wait* System.Threading.Tasks.TaskFactory* System.Threading.Tasks.Parallel.* System.Threading.Tasks.Dataflow.* System.Threading.Channels.*
+call System.Threading.Mutex.* System.Threading.Monitor.* System.Threading.Semaphore* System.Threading.ManualResetEvent* System.Threading.AutoResetEvent.* System.Threading.EventWaitHandle.* System.Threading.WaitHandle.* System.Threading.ReaderWriterLock* System.Threading.CountdownEvent.* System.Threading.Barrier.* System.Timers.* System.ComponentModel.BackgroundWorker.*
 
 feature messages Messages between programs
 call pipe pipe2 mkfifo mkfifoat shmget shmat shm_open msgget msgsnd msgrcv mq_open semget semop dbus_* g_dbus_* g_bus_*
 call CreatePipe CreateNamedPipe ConnectNamedPipe CallNamedPipe TransactNamedPipe PeekNamedPipe WaitNamedPipe CreateFileMapping OpenFileMapping MapViewOfFile MapViewOfFileEx OpenClipboard GetClipboardData SetClipboardData DdeInitialize RpcServer* RpcString* CoCreateInstance CoCreateInstanceEx CoInitialize CoInitializeEx CoRegisterClassObject
+call System.IO.Pipes.* System.IO.MemoryMappedFiles.* System.Messaging.* System.Runtime.Remoting.* System.Windows.Forms.Clipboard.* System.Windows.Clipboard.* System.Runtime.InteropServices.Marshal.GetActiveObject System.Type.GetTypeFromProgID System.Type.GetTypeFromCLSID RabbitMQ.* Confluent.Kafka.*
 text ^\\.\pipe\
 
 feature terminal Terminal and command line
 call getopt getopt_long getopt_long_only argp_parse popt* isatty ttyname ttyname_r tcgetattr tcsetattr tcflush cfsetispeed cfsetospeed openpty forkpty posix_openpt initscr endwin newterm wgetch wprintw mvprintw tgetent tgetstr tgetnum tgetflag tputs tgoto setupterm tigetstr readline add_history
 call GetCommandLine CommandLineToArgvW AllocConsole AttachConsole FreeConsole GetConsoleMode SetConsoleMode ReadConsole ReadConsoleInput WriteConsole WriteConsoleOutput SetConsoleTextAttribute SetConsoleCursorPosition GetConsoleScreenBufferInfo SetConsoleTitle SetConsoleCtrlHandler getch getche kbhit
+call System.Console.Read* System.Console.get_KeyAvailable System.Console.SetCursorPosition System.Console.set_* System.Console.add_CancelKeyPress System.Console.Clear System.Environment.GetCommandLineArgs System.CommandLine.* CommandLine.* Mono.Options.* Spectre.Console.*
 
 feature modules Modules loaded while running
 call dlopen dlsym dlvsym dlclose dladdr LoadLibrary LoadLibraryEx GetProcAddress FreeLibrary LdrLoadDll LdrGetProcedureAddress GetModuleHandleEx LoadModule
+call System.Reflection.Assembly.Load* System.Reflection.Assembly.UnsafeLoadFrom System.Runtime.Loader.AssemblyLoadContext.* System.AppDomain.Load System.AppDomain.CreateDomain System.AppDomain.add_AssemblyResolve System.Runtime.InteropServices.NativeLibrary.* System.Reflection.Emit.* System.CodeDom.Compiler.* Microsoft.CodeAnalysis.* Microsoft.CSharp.CSharpCodeProvider.*
 
 feature users Users and rights
 call getpwnam getpwnam_r getpwuid getpwuid_r getpwent getgrnam getgrnam_r getgrgid getgrgid_r getgrent getspnam getgroups setgroups initgroups setuid seteuid setreuid setresuid setgid setegid setregid setresgid getlogin getlogin_r pam_* cap_* chroot
 call GetUserName GetUserNameEx LogonUser ImpersonateLoggedOnUser OpenProcessToken OpenThreadToken AdjustTokenPrivileges LookupPrivilegeValue GetTokenInformation LookupAccountName LookupAccountSid CheckTokenMembership AllocateAndInitializeSid SetSecurityInfo SetNamedSecurityInfo SetEntriesInAcl NetUser* NetLocalGroup* CredRead CredWrite CredUI*
+call System.Security.Principal.* System.Security.AccessControl.* System.DirectoryServices.* System.Environment.get_UserName System.Environment.get_UserDomainName Microsoft.AspNetCore.Identity.* Microsoft.AspNetCore.Authorization.*
 
 feature services Services and system log
 call syslog openlog vsyslog sd_notify sd_journal_* OpenSCManager CreateService OpenService StartService ControlService DeleteService QueryServiceStatus QueryServiceStatusEx ChangeServiceConfig ChangeServiceConfig2 StartServiceCtrlDispatcher RegisterServiceCtrlHandler RegisterServiceCtrlHandlerEx SetServiceStatus RegisterEventSource ReportEvent OpenEventLog ReadEventLog ExitWindowsEx InitiateSystemShutdown reboot
+call System.ServiceProcess.* System.Diagnostics.EventLog.* Microsoft.Win32.TaskScheduler.* Topshelf.* Serilog.* NLog.* log4net.* Microsoft.Extensions.Logging.*
 
 feature time Dates and time
 call localtime localtime_r localtime64 localtime32 gmtime gmtime_r gmtime64 mktime mktime64 timegm strftime wcsftime strptime ctime ctime_r asctime tzset clock_settime settimeofday adjtime
 call GetLocalTime GetSystemTime SetLocalTime SetSystemTime FileTimeToSystemTime SystemTimeToFileTime FileTimeToLocalFileTime GetTimeZoneInformation GetDateFormat GetTimeFormat SystemTimeToTzSpecificLocalTime
+call System.DateTime.get_Now System.DateTime.get_UtcNow System.DateTime.get_Today System.DateTime.Parse* System.DateTime.TryParse* System.DateTime.ToString System.DateTimeOffset.get_Now System.DateTimeOffset.get_UtcNow System.DateTimeOffset.Parse* System.TimeZoneInfo.* System.Globalization.Calendar.* System.Globalization.GregorianCalendar.*
 
 feature regular Search by pattern
 call regcomp regexec regerror regfree re_compile_pattern re_search re_match pcre_* pcre2_* fnmatch PathMatchSpec
+call System.Text.RegularExpressions.*
+
+feature data Data in XML, JSON and other formats
+call xmlRead* xmlParse* xmlNewDoc xmlSave* xmlTextReader* xmlTextWriter* XML_Parse* XML_SetElementHandler json_* cJSON_* yaml_parser_* yaml_emitter_* toml_*
+call System.Xml.* System.Text.Json.* Newtonsoft.Json.* System.Web.Script.Serialization.* System.Runtime.Serialization.* YamlDotNet.* CsvHelper.* ProtoBuf.* Google.Protobuf.* MessagePack.* System.Formats.*

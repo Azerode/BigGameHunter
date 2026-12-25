@@ -699,14 +699,14 @@ impl<'a> Declarer<'a> {
         out.append(inside);
         out.close("");
         let from = self.a.address(code.method).unwrap_or(code.addr);
-        for (at, m) in p.calls.take() {
+        for (at, m, arguments) in p.calls.take() {
             let to = m.own.and_then(|i| self.a.address(i));
             let name = match (m.own, &m.owner) {
                 (Some(i), _) => self.a.title(i),
                 (None, Type::Unknown) => m.name.clone(),
                 (None, t) => format!("{}.{}", self.a.show_type(t), m.name),
             };
-            self.out.calls.push(Called { from, site: at, name, to, arguments: Default::default() });
+            self.out.calls.push(Called { from, site: at, name, to, arguments, takes: self.a.show_params(&m.signature) });
         }
         p.is_unsafe.get()
     }

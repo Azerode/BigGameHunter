@@ -15,6 +15,7 @@ pub mod simplify;
 pub mod tables;
 pub mod tree;
 mod unless;
+pub mod whole;
 
 use crate::image::{Arch, Image};
 use code::Body;
@@ -159,6 +160,8 @@ pub struct Assembly<'a> {
     pub image: &'a Image,
     pub flags: u32,
     pub tables: Tables,
+    /// Address of the tables in the program.
+    metadata: u64,
     pub name: String,
     pub libraries: Vec<String>,
     pub types: Vec<TypeDef>,
@@ -232,6 +235,7 @@ impl<'a> Assembly<'a> {
             local_names: names::load(image),
             entry: None,
             tables,
+            metadata,
         };
         if out.name.is_empty() {
             out.name = out.tables.text(tables::MODULE, 1, 1).trim_end_matches(".dll").trim_end_matches(".exe").to_string();
@@ -239,7 +243,7 @@ impl<'a> Assembly<'a> {
         out.index();
         out.load_fields();
         out.load_methods();
-        out.find_addresses(metadata);
+        out.find_addresses();
         out.load_types();
         out.load_members();
         out.find_values();
@@ -650,10 +654,14 @@ impl<'a> Assembly<'a> {
         *self.addresses.get(method)?
     }
 
-    fn find_addresses(&mut self, metadata: u64) {
+    /// Address of a row of a table in the file.
+    pub fn row_address(&self, table: u8, index: usize) -> u64 {
+        self.metadata.wrapping_add(self.tables.place(table, index as u32 + 1) as u64)
+    }
+
+    fn find_addresses(&mut self) {
         let mut seen = BTreeSet::new();
-        let row = |m: usize| metadata.wrapping_add(self.tables.place(tables::METHOD, m as u32 + 1) as u64);
-        let all = (0..self.methods.len()).map(|m| self.start(m).map(|at| if seen.insert(at) { at } else { row(m) }));
+        let all = (0..self.methods.len()).map(|m| self.start(m).map(|at| if seen.insert(at) { at } else { self.row_address(tables::METHOD, m) }));
         self.addresses = all.collect();
     }
 

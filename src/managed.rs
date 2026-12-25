@@ -6,24 +6,13 @@ use crate::json::Json;
 use crate::links::{list_calls, shorten, show_found, Found};
 use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, View};
 use bgh::decompile::{Output, SourceFile};
+use bgh::dotnet::whole::{listed, Listed, Whole};
 use bgh::dotnet::Assembly;
 use bgh::image::Image;
 use bgh::packs;
+use bgh::project::Project;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-
-/// A method with code.
-struct Listed {
-    index: usize,
-    addr: u64,
-    name: String,
-}
-
-fn listed(a: &Assembly) -> Vec<Listed> {
-    let mut out: Vec<Listed> = (0..a.methods.len()).filter_map(|index| Some(Listed { index, addr: a.address(index)?, name: a.title(index) })).collect();
-    out.sort_by_key(|m| m.addr);
-    out
-}
 
 pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Request) -> Result<Answer, String> {
     let a = Assembly::load(image)?;
@@ -39,54 +28,37 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
         "decompile" => source(&a, packs::managed(&a).0.write(&a, chosen.as_ref()), options),
         "calls" => {
             // Any method can call the chosen one, so the whole program is needed.
-            let (output, _) = written(&a, &all, None);
+            let output = Whole::new(&a, None).output;
             let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
             let shown: Vec<(u64, &str)> = shown.iter().map(|m| (m.addr, m.name.as_str())).collect();
             list_calls(&output, &shown, &|at| names.get(&at).map_or(String::new(), |n| n.to_string()), options)
         }
-        "search" => search(&a, &all, chosen.as_ref(), options)?,
-        "view" => Answer { data: View { program, ..view(&a, &all, options) }.encode(), ..Answer::default() },
-        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls` and `search` do")),
-    })
-}
-
-/// Compilers cut some methods into several. The source shows the pieces inside
-/// one of them: its address, for each of the others.
-fn homes(all: &[Listed], output: &Output) -> BTreeMap<u64, u64> {
-    let shown: BTreeMap<usize, (usize, u64)> = output.places.iter().map(|(at, (first, count))| (*first, (first + count, *at))).collect();
-    let mut out = BTreeMap::new();
-    for l in output.files.iter().flat_map(|f| &f.links) {
-        let Some((_, &(end, home))) = shown.range(..l.line).next_back() else { continue };
-        for address in l.addresses.iter().filter(|_| l.line <= end) {
-            let method = all.partition_point(|m| m.addr <= *address).checked_sub(1).map(|i| all[i].addr);
-            if let Some(m) = method.filter(|m| !output.places.contains_key(m)) {
-                out.entry(m).or_insert(home);
+        "features" | "behaviours" => {
+            let (whole, project) = (Whole::new(&a, None), Project::default());
+            let subject = whole.subject(&a, &project);
+            if command == "behaviours" {
+                return Ok(crate::links::behaviours(&subject, options));
             }
+            // A method that others show has no feature of its own.
+            let method = chosen.iter().flatten().find_map(|m| a.address(*m)).map(|m| whole.home(m));
+            crate::links::features(&subject, method, options)
         }
-    }
-    out
-}
-
-/// Writes the source, where every call is made by a method that it shows.
-fn written(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>) -> (Output, BTreeMap<u64, u64>) {
-    let mut output = packs::managed(a).0.write(a, chosen);
-    let homes = homes(all, &output);
-    for c in &mut output.calls {
-        c.from = homes.get(&c.from).copied().unwrap_or(c.from);
-    }
-    (output, homes)
+        "search" => search(&a, chosen.as_ref(), options)?,
+        "view" => Answer { data: View { program, ..view(&a, options) }.encode(), ..Answer::default() },
+        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features` and `behaviours` do")),
+    })
 }
 
 /// The texts of the source, with the place where the code first uses each, and
 /// the methods that do.
-fn strings(a: &Assembly, all: &[Listed], homes: &BTreeMap<u64, u64>) -> Vec<ShownData> {
+fn strings(a: &Assembly, whole: &Whole) -> Vec<ShownData> {
     let mut found: BTreeMap<String, ShownData> = BTreeMap::new();
-    for m in all {
+    for m in &whole.methods {
         let Some(body) = a.body(m.index) else { continue };
         for (at, value) in body.code.iter().filter_map(|i| Some((body.addr + u64::from(i.at), a.string_of(i)?))) {
             let text = shorten(&format!("{:?}", String::from_utf16_lossy(&value)));
             let data = found.entry(text.clone()).or_insert(ShownData { addr: at, text, users: Vec::new() });
-            let user = homes.get(&m.addr).copied().unwrap_or(m.addr);
+            let user = whole.home(m.addr);
             if !data.users.contains(&user) {
                 data.users.push(user);
             }
@@ -97,13 +69,14 @@ fn strings(a: &Assembly, all: &[Listed], homes: &BTreeMap<u64, u64>) -> Vec<Show
     out
 }
 
-fn search(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>, options: &Request) -> Result<Answer, String> {
+fn search(a: &Assembly, chosen: Option<&BTreeSet<usize>>, options: &Request) -> Result<Answer, String> {
     let wanted = options.text.to_lowercase();
     if wanted.is_empty() {
         return Err("which text?".into());
     }
     let matches = |t: &str| t.to_lowercase().contains(&wanted);
-    let (output, homes) = written(a, all, chosen);
+    let whole = Whole::new(a, chosen);
+    let Whole { methods: all, output, .. } = &whole;
     let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
     let mut found = Vec::new();
     if chosen.is_none() {
@@ -123,7 +96,7 @@ fn search(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>, option
         for (name, functions) in callers {
             found.push(Found { kind: "library", text: name.into(), functions: functions.into_iter().collect(), ..Found::default() });
         }
-        for s in strings(a, all, &homes).into_iter().filter(|s| matches(&s.text)) {
+        for s in strings(a, &whole).into_iter().filter(|s| matches(&s.text)) {
             let functions = s.users.iter().filter_map(|u| names.get(u)).map(|n| n.to_string()).collect();
             found.push(Found { kind: "string", address: Some(s.addr), text: s.text, functions, ..Found::default() });
         }
@@ -147,13 +120,14 @@ fn search(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>, option
 }
 
 /// Everything the window shows.
-fn view(a: &Assembly, all: &[Listed], options: &Request) -> View {
+fn view(a: &Assembly, options: &Request) -> View {
     let summary = identify(a, options).text;
-    let (mut output, homes) = written(a, all, None);
+    let mut whole = Whole::new(a, None);
+    let strings = strings(a, &whole);
     let entry = a.entry.and_then(|e| a.address(e));
     let mut pieces: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for m in all {
-        pieces.entry(homes.get(&m.addr).copied().unwrap_or(m.addr)).or_default().push(m.index);
+    for m in &whole.methods {
+        pieces.entry(whole.home(m.addr)).or_default().push(m.index);
     }
     let instructions = |addr: u64| {
         let all = pieces.get(&addr).into_iter().flatten().flat_map(|i| code(a, *i));
@@ -161,18 +135,18 @@ fn view(a: &Assembly, all: &[Listed], options: &Request) -> View {
         let all: BTreeMap<u64, ShownInsn> = all.map(|(addr, text, target)| (addr, ShownInsn { addr, text, target })).collect();
         all.into_values().collect()
     };
-    let functions = all.iter().map(|m| ShownFunction {
+    let functions = whole.methods.iter().map(|m| ShownFunction {
         addr: m.addr,
         name: m.name.clone(),
         found: if entry == Some(m.addr) { "entry point" } else { FOUND }.into(),
         // The source has nothing for those that only the compiler wrote.
-        own: output.places.contains_key(&m.addr),
-        lines: output.places.get(&m.addr).copied().unwrap_or_default(),
+        own: whole.output.places.contains_key(&m.addr),
+        lines: whole.output.places.get(&m.addr).copied().unwrap_or_default(),
         code: instructions(m.addr),
     });
     let mut functions: Vec<ShownFunction> = functions.collect();
     functions.dedup_by_key(|f| f.addr);
-    let source = output.files.pop();
+    let source = whole.output.files.pop();
     let (source, links) = source.map(|f| (f.text, f.links)).unwrap_or_default();
     View {
         managed: true,
@@ -180,8 +154,8 @@ fn view(a: &Assembly, all: &[Listed], options: &Request) -> View {
         functions,
         source,
         links: links.into_iter().map(|l| (l.line - 1, l.addresses)).collect(),
-        strings: strings(a, all, &homes),
-        calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
+        strings,
+        calls: whole.output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
         ..View::default()
     }
 }

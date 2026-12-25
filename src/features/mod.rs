@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use subject::{Subject, Text};
 
 /// Shortest string worth showing.
-pub const SHORTEST: usize = 4;
+pub(crate) const SHORTEST: usize = 4;
 
 /// Shows a feature on its own. One string does not.
 const ENOUGH: u32 = 2;
@@ -146,7 +146,7 @@ pub fn users(uses: &[(u64, u64)], start: u64, end: u64) -> Vec<u64> {
 }
 
 /// The numbers that the rules look for in the code.
-fn numbers() -> &'static BTreeSet<u32> {
+pub(crate) fn numbers() -> &'static BTreeSet<u32> {
     static NUMBERS: OnceLock<BTreeSet<u32>> = OnceLock::new();
     NUMBERS.get_or_init(|| rules().iter().flat_map(|r| r.numbers.iter().flat_map(|n| n.1.iter().copied())).collect())
 }
@@ -178,12 +178,14 @@ struct Map<'a> {
 
 impl Map<'_> {
     fn calls(&self, direct: &mut Direct) {
-        let mut known: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut known: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
         let mut places: BTreeMap<(u64, usize, &str), Vec<String>> = BTreeMap::new();
         // A function of the program can have the name of one of a library.
         for c in self.subject.outside() {
-            let features = known.entry(&c.name).or_insert_with(|| {
-                let names = variants(&c.name);
+            let features = known.entry((&c.name, &c.takes)).or_insert_with(|| {
+                let full = c.full_name();
+                let mut names = variants(&c.name);
+                names.push(&full);
                 let library = self.subject.libraries.get(&c.name);
                 let named = |all: &[&str]| all.iter().any(|p| names.iter().any(|n| fits(p, n)));
                 let shows = |r: &Rule| named(&r.calls) && !named(&r.except) || library.is_some_and(|l| r.libraries.iter().any(|p| fits(p, l)));

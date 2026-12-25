@@ -10,6 +10,8 @@
 #                      star at the end stands for any end. `A`, `W`, `64` and
 #                      `_chk` at the end are ignored. `NAME#1=0x40` wants this
 #                      value for the second argument, and `NAME#1&0x40` these bits
+#                      Methods of .NET have their whole name, and can be
+#                      followed by the types of their parameters
 #     text TEXT        a string that contains this text, in any case. `^` in
 #                      front: that starts with it
 #   here               the needs must be met by the function itself
@@ -26,6 +28,7 @@ text Image File Execution Options
 text Active Setup\Installed Components
 need writes it
 call RegSetValue RegSetValueEx RegSetKeyValue SHSetValue SHRegSetUSValue RegCreateKey RegCreateKeyEx NtSetValueKey ZwSetValueKey RtlWriteRegistryValue
+call Microsoft.Win32.RegistryKey.SetValue Microsoft.Win32.Registry.SetValue Microsoft.Win32.RegistryKey.CreateSubKey
 or
 need service
 call CreateService
@@ -55,6 +58,16 @@ text /etc/ld.so.preload
 text /etc/profile.d/
 need writes or runs it
 call fopen open openat creat fwrite write rename symlink copy_file_range system popen exec* posix_spawn* fputs fprintf
+call System.IO.File.Write* System.IO.File.Create* System.IO.File.Append* System.IO.File.Copy System.IO.File.Move System.IO.FileStream..ctor System.IO.StreamWriter..ctor System.Diagnostics.Process.Start
+or
+need task
+call Microsoft.Win32.TaskScheduler.TaskService.* Microsoft.Win32.TaskScheduler.TaskFolder.RegisterTaskDefinition
+or
+need folder
+call System.Environment.GetFolderPath#0=7 System.Environment.GetFolderPath#0=0x18
+or
+need service
+call System.Configuration.Install.ManagedInstallerClass.InstallHelper
 
 behaviour injection Enters other programs
 why Runs its code inside another program, to hide or to have its rights. Debuggers, antivirus and accessibility tools do it too.
@@ -70,6 +83,7 @@ need every program that loads the desktop
 text \AppInit_DLLs
 need writes it
 call RegSetValue RegSetValueEx
+call Microsoft.Win32.RegistryKey.SetValue Microsoft.Win32.Registry.SetValue
 
 behaviour hollowing Replaces the content of a program that it starts
 why Starts an ordinary program stopped, and puts its own code in place. Very few honest programs do it.
@@ -84,10 +98,13 @@ behaviour download Downloads and runs
 why Gets a program from the network and starts it. Installers and updaters do it too.
 need downloads
 call URLDownloadToFile URLDownloadToCacheFile InternetReadFile InternetReadFileEx WinHttpReadData curl_easy_perform recv
+call System.Net.WebClient.Download* System.Net.Http.HttpClient.Get* System.Net.Http.HttpClient.Send* System.Net.WebRequest.Create System.Net.HttpWebRequest.GetResponse System.Net.WebRequest.GetResponse
 need writes
 call URLDownloadToFile URLDownloadToCacheFile WriteFile fwrite fopen write
+call System.Net.WebClient.DownloadFile* System.IO.File.Write* System.IO.File.Create System.IO.FileStream..ctor System.IO.Stream.CopyTo*
 need runs
 call ShellExecute ShellExecuteEx CreateProcess WinExec system popen _wsystem wsystem execl execv execve execvp execlp posix_spawn posix_spawnp
+call System.Diagnostics.Process.Start System.Reflection.Assembly.Load(uint8[]) System.Reflection.Assembly.LoadFrom System.Reflection.Assembly.LoadFile
 or
 need command
 text DownloadString(
@@ -120,6 +137,14 @@ need program without a file
 call memfd_create
 need runs it
 call fexecve execve execveat
+or
+need library made in memory
+call System.Reflection.Assembly.Load(uint8[]) System.Reflection.Assembly.Load(uint8[],* System.AppDomain.Load(uint8[]) System.Runtime.Loader.AssemblyLoadContext.LoadFromStream
+need runs it
+call System.Reflection.MethodInfo.Invoke System.Reflection.MethodBase.Invoke System.Reflection.Assembly.CreateInstance System.Activator.CreateInstance System.Type.InvokeMember System.Reflection.Assembly.get_EntryPoint
+or
+need code that it compiles
+call System.CodeDom.Compiler.CodeDomProvider.CompileAssemblyFromSource Microsoft.CSharp.CSharpCodeProvider.CompileAssemblyFromSource Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create Microsoft.CodeAnalysis.CSharp.Scripting.CSharpScript.*
 
 behaviour keyboard Watches the keyboard
 why Reads what is typed in other programs. Tools for shortcuts and games do it too.
@@ -137,6 +162,9 @@ need whole screen
 call GetDC#0=0 GetWindowDC#0=0 GetDesktopWindow CreateDC XDefaultRootWindow XRootWindow
 need copies it
 call BitBlt StretchBlt PrintWindow XGetImage XShmGetImage
+or
+need copies it
+call System.Drawing.Graphics.CopyFromScreen
 
 behaviour clipboard Watches the clipboard
 why Reads what the user copies, such as passwords. Any program where one can paste reads it too; what counts is watching or replacing it.
@@ -145,8 +173,10 @@ call AddClipboardFormatListener SetClipboardViewer
 or
 need reads
 call GetClipboardData
+call System.Windows.Forms.Clipboard.Get* System.Windows.Clipboard.Get*
 need replaces
 call SetClipboardData
+call System.Windows.Forms.Clipboard.Set* System.Windows.Clipboard.Set*
 
 behaviour recording Records sound or pictures
 why Uses the microphone or the camera. Programs for calls and recordings do it too.
@@ -157,11 +187,15 @@ need device
 text /dev/video
 need opens it
 call open open64 ioctl
+or
+need device
+call NAudio.Wave.WaveInEvent.StartRecording NAudio.Wave.WaveIn.StartRecording NAudio.Wave.WasapiCapture.StartRecording AForge.Video.DirectShow.VideoCaptureDevice.* Microsoft.Xna.Framework.Audio.Microphone.Start
 
 behaviour debugger Looks for a debugger
 why Behaves in another way, or stops, when it is being studied. Games and protected software do it too.
 need looks
 call IsDebuggerPresent CheckRemoteDebuggerPresent NtQueryInformationProcess#1=7 NtQueryInformationProcess#1=0x1e NtQueryInformationProcess#1=0x1f NtSetInformationThread#1=0x11 ZwSetInformationThread#1=0x11 ptrace#0=0
+call System.Diagnostics.Debugger.get_IsAttached System.Diagnostics.Debugger.IsLogging
 or
 need looks
 text TracerPid
@@ -179,6 +213,7 @@ text wireshark.exe
 text ida64.exe
 need looks
 call FindWindow Process32First Process32Next CreateToolhelp32Snapshot strcmp stricmp lstrcmpi wcsicmp EnumWindows
+call System.Diagnostics.Process.GetProcesses* System.String.Equals System.String.Contains System.String.op_Equality
 
 behaviour machine Looks for a virtual machine
 why Researchers study programs in virtual machines. Drivers and tools for systems look for them too.
@@ -199,6 +234,16 @@ text cuckoomon
 text /sys/class/dmi/id/product_name
 text /sys/class/dmi/id/sys_vendor
 text hypervisor
+or
+need asks for the maker of the computer
+text Win32_ComputerSystem
+text Win32_BIOS
+text Win32_BaseBoard
+need sign
+text vmware
+text virtualbox
+text vbox
+text qemu
 
 behaviour protection Turns off protections
 why Weakens the antivirus, the firewall or the control of rights. Tools for administrators do it too.
@@ -236,10 +281,13 @@ behaviour ransom Encrypts many files
 why Goes through folders and encrypts what it finds. Tools for backups do it too.
 need goes through folders
 call FindFirstFile FindFirstFileEx FindNextFile opendir readdir nftw ftw fts_read
+call System.IO.Directory.GetFiles System.IO.Directory.EnumerateFiles System.IO.DirectoryInfo.GetFiles System.IO.DirectoryInfo.EnumerateFiles System.IO.DriveInfo.GetDrives
 need encrypts
 call CryptEncrypt BCryptEncrypt EVP_EncryptInit EVP_EncryptInit_ex EVP_EncryptUpdate AES_encrypt AES_cbc_encrypt AES_set_encrypt_key
+call System.Security.Cryptography.SymmetricAlgorithm.CreateEncryptor System.Security.Cryptography.RijndaelManaged.CreateEncryptor System.Security.Cryptography.Aes.CreateEncryptor System.Security.Cryptography.AesManaged.CreateEncryptor System.Security.Cryptography.AesCryptoServiceProvider.CreateEncryptor System.Security.Cryptography.SymmetricAlgorithm.Encrypt* System.Security.Cryptography.AesGcm.Encrypt System.Security.Cryptography.RSA.Encrypt System.Security.Cryptography.RSACryptoServiceProvider.Encrypt
 need writes
 call WriteFile fwrite write MoveFile MoveFileEx rename
+call System.IO.File.WriteAll* System.IO.File.Move System.IO.File.Create System.IO.File.Replace System.IO.FileStream..ctor System.IO.File.Open*
 
 behaviour erase Deletes itself
 why Leaves no file behind. Programs that uninstall do it too.
@@ -253,6 +301,7 @@ text && del
 text /c del 
 need own file
 call GetModuleFileName
+call System.Reflection.Assembly.get_Location System.Windows.Forms.Application.get_ExecutablePath System.Diagnostics.ProcessModule.get_FileName System.Environment.get_ProcessPath System.Environment.GetCommandLineArgs
 or
 here
 need own file
@@ -281,6 +330,14 @@ text WinSCP 2\Sessions
 or
 need asks the system
 call CredEnumerate LsaRetrievePrivateData VaultEnumerateItems MiniDumpWriteDump SamIConnect
+or
+need what the system protected for the user
+call System.Security.Cryptography.ProtectedData.Unprotect
+need place
+text Login Data
+text Local State
+text Cookies
+text encrypted_key
 
 behaviour rights Raises its rights
 why Gets the rights of an administrator, of another user or of the system. Installers and tools for administrators do it too.
@@ -300,6 +357,7 @@ need asks for an administrator
 text ^runas
 need starts
 call ShellExecute ShellExecuteEx
+call System.Diagnostics.Process.Start
 or
 need becomes root
 call setuid#0=0 seteuid#0=0 setresuid#0=0 setreuid#0=0
@@ -316,16 +374,30 @@ text ^cmd
 text /bin/sh
 text /bin/bash
 text powershell
+or
+need network
+call System.Net.Sockets.TcpClient.* System.Net.Sockets.Socket.* System.Net.Sockets.TcpListener.* System.Net.Sockets.NetworkStream.*
+need joins them
+call System.Diagnostics.ProcessStartInfo.set_RedirectStandardInput#0=1 System.Diagnostics.ProcessStartInfo.set_RedirectStandardOutput#0=1
+need command line
+text cmd.exe
+text ^cmd
+text /bin/sh
+text /bin/bash
+text powershell
 
 behaviour programs Watches the other programs
 why Lists what is running. Monitors of the system do it too.
 need lists
 call CreateToolhelp32Snapshot EnumProcesses NtQuerySystemInformation#0=5 WTSEnumerateProcesses
+call System.Diagnostics.Process.GetProcesses*
 or
 need stops them
 call TerminateProcess
+call System.Diagnostics.Process.Kill
 need opens them
 call OpenProcess
+call System.Diagnostics.Process.GetProcessesByName System.Diagnostics.Process.GetProcessById System.Diagnostics.Process.GetProcesses
 or
 need command
 text taskkill /f
@@ -342,6 +414,17 @@ need changes the dates of files
 call SetFileTime
 need reads those of another
 call GetFileTime
+or
+need hides
+call System.IO.File.SetAttributes#1&2 System.IO.FileSystemInfo.set_Attributes#0&2
+or
+need starts a program without a window
+call System.Diagnostics.ProcessStartInfo.set_WindowStyle#0=1
+or
+need changes the dates of files
+call System.IO.File.SetCreationTime* System.IO.File.SetLastWriteTime* System.IO.FileSystemInfo.set_CreationTime* System.IO.FileSystemInfo.set_LastWriteTime*
+need reads those of another
+call System.IO.File.GetCreationTime* System.IO.File.GetLastWriteTime* System.IO.FileSystemInfo.get_CreationTime* System.IO.FileSystemInfo.get_LastWriteTime*
 
 behaviour names Asks for functions by names that it hides
 why The list of functions in the file no longer says what the program does. Protected software does it too.

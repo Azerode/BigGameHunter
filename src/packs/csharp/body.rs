@@ -727,18 +727,35 @@ impl<'p, 'a> Writer<'p, 'a> {
         Writer { p, addr }
     }
 
+    /// A number, or the place of a text.
+    fn constant(&self, e: &Expr) -> Option<u64> {
+        match &e.kind {
+            Kind::Int(n) => Some(*n as u64),
+            Kind::Null => Some(0),
+            Kind::Text(_) => Some(self.addr + u64::from(e.at)),
+            Kind::Convert { from, .. } | Kind::Cast(from) | Kind::Boxed(from) => self.constant(from),
+            _ => None,
+        }
+    }
+
     /// Addresses of the instructions behind some expressions.
-    pub fn places<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
+    pub fn places<'e>(&self, exprs: impl IntoIterator<Item = &'e Expr>) -> Vec<u64> {
         let mut out = Vec::new();
+        let given = |all: &[Expr]| all.iter().map(|e| self.constant(e)).collect::<Vec<_>>();
         for e in exprs {
+            // What the place that comes next receives.
+            let mut received = None;
             e.walk(&mut |e| {
+                let value = received.take();
                 let at = self.addr + u64::from(e.at);
                 out.push(at);
                 let mut calls = self.p.calls.borrow_mut();
                 match &e.kind {
-                    Kind::Call(c) => calls.push((at, c.method.clone())),
-                    Kind::New(m, _) | Kind::Function(_, m) => calls.push((at, (**m).clone())),
-                    Kind::Property(p) => calls.push((at, p.method.clone())),
+                    Kind::Call(c) => calls.push((at, c.method.clone(), given(&c.args))),
+                    Kind::New(m, args) => calls.push((at, (**m).clone(), given(args))),
+                    Kind::Function(_, m) => calls.push((at, (**m).clone(), Vec::new())),
+                    Kind::Property(p) => calls.push((at, p.method.clone(), given(&p.args).into_iter().chain(value).collect())),
+                    Kind::Assign(_, v) => received = Some(self.constant(v)),
                     _ => {}
                 }
             });

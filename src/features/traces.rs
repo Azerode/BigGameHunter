@@ -63,8 +63,41 @@ const GIVEN: &[(&str, usize, &str)] = &[
     ("WinExec", 0, "command"),
     ("system", 0, "command"),
     ("popen", 0, "command"),
+    ("System.Net.Dns.GetHost*", 0, "host"),
+    ("System.Net.Dns.Resolve", 0, "host"),
+    ("System.Net.Sockets.TcpClient..ctor", 0, "host"),
+    ("System.Net.Sockets.TcpClient.Connect*", 0, "host"),
+    ("System.Net.Sockets.UdpClient.Connect", 0, "host"),
+    ("System.Net.Sockets.Socket.Connect*", 0, "host"),
+    ("System.Net.NetworkInformation.Ping.Send*", 0, "host"),
+    ("System.Net.Mail.SmtpClient..ctor", 0, "host"),
+    ("System.Net.IPAddress.Parse", 0, "ip"),
+    ("System.Net.HttpWebRequest.set_UserAgent", 0, "agent"),
+    ("System.Threading.Mutex..ctor", 1, "lock"),
+    ("System.Threading.Mutex.OpenExisting", 0, "lock"),
+    ("System.Threading.EventWaitHandle..ctor", 2, "lock"),
+    ("System.IO.Pipes.NamedPipeServerStream..ctor", 0, "pipe"),
+    ("System.IO.Pipes.NamedPipeClientStream..ctor", 0, "pipe"),
+    ("System.IO.Pipes.NamedPipeClientStream..ctor", 1, "pipe"),
+    ("Microsoft.Win32.RegistryKey.OpenSubKey", 0, "registry"),
+    ("Microsoft.Win32.RegistryKey.CreateSubKey", 0, "registry"),
+    ("System.Diagnostics.Process.Start", 0, "command"),
+    ("System.Diagnostics.Process.Start", 1, "command"),
+    ("System.Diagnostics.ProcessStartInfo..ctor", 0, "command"),
+    ("System.Diagnostics.ProcessStartInfo..ctor", 1, "command"),
+    ("System.Diagnostics.ProcessStartInfo.set_FileName", 0, "command"),
+    ("System.Diagnostics.ProcessStartInfo.set_Arguments", 0, "command"),
 ];
-const PORTS: &[(&str, usize)] = &[("InternetConnect", 2), ("WinHttpConnect", 2), ("htons", 0)];
+const PORTS: &[(&str, usize)] = &[
+    ("InternetConnect", 2),
+    ("WinHttpConnect", 2),
+    ("htons", 0),
+    ("System.Net.Sockets.TcpClient..ctor", 1),
+    ("System.Net.Sockets.TcpClient.Connect*", 1),
+    ("System.Net.Sockets.Socket.Connect*", 1),
+    ("System.Net.Sockets.TcpListener..ctor", 1),
+    ("System.Net.IPEndPoint..ctor", 1),
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trace {
@@ -188,7 +221,8 @@ pub fn traces(subject: &Subject) -> Vec<Trace> {
         let value = |i: usize| c.arguments.get(i).copied().flatten();
         for (_, i, kind) in GIVEN.iter().filter(|g| names.iter().any(|n| fits(g.0, n))) {
             let text = value(*i).and_then(|a| Some(&subject.texts[subject.texts.binary_search_by_key(&a, |t| t.start).ok()?].text));
-            if let Some(text) = text {
+            // Programs also start the browser with an address.
+            if let Some(text) = text.filter(|t| !t.contains("://")) {
                 let kind = if *kind == "host" && is_ip(text) { "ip" } else { kind };
                 add(kind, text.clone(), place.clone(), false);
             }
