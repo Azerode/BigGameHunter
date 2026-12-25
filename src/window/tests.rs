@@ -42,8 +42,8 @@ fn example() -> View {
 
 /// Writes what it was asked for instead of a program.
 fn asker(open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Asker {
-    let export = |_: &Asked, part: &Part, folder: &Path, _: Arc<AtomicBool>| {
-        crate::save(folder, &[("feature.c".to_string(), format!("{} {}{}", part.option, part.value, if part.for_ai { " for an AI" } else { "" }))], true)?;
+    let export = |_: &Asked, command: Vec<String>, folder: &Path, _: Arc<AtomicBool>| {
+        crate::save(folder, &[("feature.c".to_string(), command.join(" "))], true)?;
         Ok("1 functions written.".to_string())
     };
     Asker { open: Box::new(open), export: Box::new(export) }
@@ -666,20 +666,20 @@ fn menus_lead_to_code_that_is_exported_alone() {
     };
     s.right_click("File > Count", "Count");
     export(&mut s, "Export alone…");
-    assert_eq!(written("program.exe-menu-1-2"), "--trigger menu-1-2");
+    assert_eq!(written("program.exe-menu-1-2"), "export --trigger menu-1-2");
     s.right_click("void helper(int a)", "helper");
     export(&mut s, "Export with what it needs…");
-    assert_eq!(written("program.exe-0x20"), "--function 0x20");
+    assert_eq!(written("program.exe-0x20"), "export --function 0x20");
     s.click("Features (2)", "Features");
     s.right_click("COUNT (1)", "COUNT");
     export(&mut s, "Export alone…");
-    assert_eq!(written("program.exe-count"), "--feature count");
+    assert_eq!(written("program.exe-count"), "export --feature count");
     s.right_click("COUNT (1)", "COUNT");
     export(&mut s, "Export alone for an AI…");
-    assert_eq!(written("program.exe-count-for-ai"), "--feature count for an AI");
+    assert_eq!(written("program.exe-count-for-ai"), "export --feature count --for-ai --part-size 40000");
     s.choose("File", "Export for an AI…");
     export(&mut s, "");
-    assert_eq!(written("program.exe-for-ai"), "  for an AI");
+    assert_eq!(written("program.exe-for-ai"), "export --for-ai --part-size 40000");
     // The whole program is still there.
     s.choose("File", "Export the C…");
     s.click("Save", "Save");
@@ -696,4 +696,39 @@ fn behaviours_lead_to_their_code() {
     assert!(s.sees("Watches the counter") && s.sees("not a verdict"));
     s.click("calls peek", "peek");
     assert!(s.sees("counter = a;") && s.app.insns == [0x26].into());
+}
+
+#[test]
+fn an_export_has_settings() {
+    let folder = Folder::new("settings");
+    let program = folder.0.join("program.exe");
+    std::fs::write(&program, "").unwrap();
+    let mut s = editable(&program);
+    let save = |s: &mut Screen, name: &str| {
+        s.click("Save", "Save");
+        for _ in 0..500 {
+            s.frame(Vec::new());
+            if s.app.exporting.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::read_to_string(folder.0.join(name).join("feature.c")).unwrap()
+    };
+    // Only what makes sense is shown.
+    s.choose("File", "Export for an AI…");
+    assert!(s.sees("Size of each part") && s.sees("about 13300 tokens") && !s.sees("Machine code under") && !s.sees("calls away"));
+    s.click("40000", "40000");
+    s.answer("12000");
+    assert!(s.sees("about 4000 tokens"), "{:?}", s.texts);
+    assert_eq!(save(&mut s, "program.exe-for-ai"), "export --for-ai --part-size 12000");
+    s.right_click("int main(void)", "main");
+    s.click("Export with what it needs…", "Export");
+    assert!(!s.sees("Size of each part"));
+    s.click("Machine code under each line of C", "Machine");
+    s.click("Leave out the functions", "Leave");
+    assert_eq!(save(&mut s, "program.exe-0x10"), "export --function 0x10 --depth 1 --asm");
+    // The choices stay for the next export.
+    s.choose("File", "Export the C…");
+    assert_eq!(save(&mut s, "program.exe-src"), "decompile --asm");
 }

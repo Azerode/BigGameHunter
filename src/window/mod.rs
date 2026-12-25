@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 /// Reads a program in the restricted process: what to show and warnings.
 type Opened = Result<(View, Vec<String>), String>;
 type Open = dyn Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync;
-/// Writes a part of a program into a folder, and says what was written.
-type Export = dyn Fn(&Asked, &Part, &Path, Arc<AtomicBool>) -> Result<String, String> + Send + Sync;
+/// Writes what a command gives into a folder, and says what was written.
+type Export = dyn Fn(&Asked, Vec<String>, &Path, Arc<AtomicBool>) -> Result<String, String> + Send + Sync;
 
 /// What the restricted process does for the window.
 pub struct Asker {
@@ -43,6 +43,26 @@ pub struct Part {
     pub value: String,
     /// In small parts, with explanations for an AI.
     pub for_ai: bool,
+}
+
+impl Part {
+    /// The command that exports it.
+    fn command(&self, settings: &files::Settings) -> Vec<String> {
+        let whole = self.option.is_empty();
+        let mut out = vec![if whole && !self.for_ai { "decompile" } else { "export" }.to_string()];
+        if !whole {
+            out.extend([self.option.to_string(), self.value.clone()]);
+            if settings.near {
+                out.extend(["--depth".to_string(), settings.depth.to_string()]);
+            }
+        }
+        if self.for_ai {
+            out.extend(["--for-ai".to_string(), "--part-size".to_string(), settings.size.to_string()]);
+        } else if settings.asm {
+            out.push("--asm".to_string());
+        }
+        out
+    }
 }
 
 /// What a view is made from.
@@ -378,7 +398,11 @@ impl App {
     fn export(&mut self, ctx: &egui::Context, folder: PathBuf) {
         let Some(d) = &self.document else { return };
         self.exported = None;
-        if let (Some(part), Some(program)) = (self.part.take(), self.program.clone()) {
+        let settings = &self.browser.settings;
+        // The window already has the C without machine code.
+        let whole = settings.asm.then(|| Part { option: "", value: String::new(), for_ai: false });
+        if let (Some(part), Some(program)) = (self.part.take().or(whole), self.program.clone()) {
+            let command = part.command(settings);
             self.stop_export();
             self.error = None;
             let (send, answer) = mpsc::channel();
@@ -386,7 +410,7 @@ impl App {
             let asked = Asked { program, project: Some(self.edit.project.clone()) };
             let (asker, ctx, flag) = (self.asker.clone(), ctx.clone(), stop.clone());
             std::thread::spawn(move || {
-                let done = (asker.export)(&asked, &part, &folder, flag);
+                let done = (asker.export)(&asked, command, &folder, flag);
                 let _ = send.send(done.map(|text| format!("{text}\nIn {}", folder.display())));
                 ctx.request_repaint();
             });
@@ -430,6 +454,8 @@ impl App {
             _ => format!("{name}.bgh"),
         };
         let near = self.edit.path.as_deref().filter(|_| purpose != Purpose::Program).or(program);
+        let part = self.part.as_ref();
+        self.browser.kind = files::Kind { for_ai: part.is_some_and(|p| p.for_ai), alone: part.is_some_and(|p| !p.option.is_empty()) };
         self.browser.show_near(near, purpose, name);
     }
 

@@ -1,6 +1,7 @@
 //! The list of files, to open one or to choose where to write.
 
-use eframe::egui::{self, Key};
+use crate::bundle::{PART, SMALLEST};
+use eframe::egui::{self, Key, Ui};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,7 +28,57 @@ impl Purpose {
     }
 }
 
+/// What the user chooses about an export. Kept until the window closes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    /// Characters in each part of a bundle for an AI.
+    pub size: usize,
+    /// Whether to stop at some distance from what is exported, and where.
+    pub near: bool,
+    pub depth: usize,
+    /// Machine code under each line of C.
+    pub asm: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { size: PART, near: false, depth: 1, asm: false }
+    }
+}
+
+impl Settings {
+    fn ui(&mut self, ui: &mut Ui, kind: Kind) {
+        if kind.for_ai {
+            ui.horizontal(|ui| {
+                ui.label("Size of each part");
+                let size = egui::DragValue::new(&mut self.size).range(SMALLEST..=1_000_000).speed(500).suffix(" characters");
+                ui.add(size).on_hover_text("Drag it, or click to type a number");
+                ui.weak(format!("about {} tokens", self.size / 300 * 100));
+            });
+        } else {
+            ui.checkbox(&mut self.asm, "Machine code under each line of C");
+        }
+        if kind.alone {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.near, "Leave out the functions that are more than");
+                ui.add_enabled(self.near, egui::DragValue::new(&mut self.depth).range(0..=50).speed(0.1));
+                ui.label("calls away");
+            });
+        }
+    }
+}
+
+/// What is exported, which decides the settings that make sense.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Kind {
+    pub for_ai: bool,
+    /// Only a part of the program.
+    pub alone: bool,
+}
+
 pub struct Browser {
+    pub settings: Settings,
+    pub kind: Kind,
     pub open: bool,
     purpose: Purpose,
     folder: PathBuf,
@@ -42,7 +93,7 @@ pub struct Browser {
 impl Browser {
     pub fn new() -> Browser {
         let empty = String::new();
-        Browser { open: false, purpose: Purpose::Program, folder: PathBuf::new(), entries: Vec::new(), problem: None, typed: empty.clone(), name: empty }
+        Browser { settings: Settings::default(), kind: Kind::default(), open: false, purpose: Purpose::Program, folder: PathBuf::new(), entries: Vec::new(), problem: None, typed: empty.clone(), name: empty }
     }
 
     /// Shows the list, first next to a file that is already known.
@@ -109,7 +160,7 @@ impl Browser {
         }
         let (mut open, mut chosen, mut next) = (true, None, None);
         let entries: Vec<(String, bool)> = self.entries.iter().filter(|(name, dir)| self.shows(name, *dir)).cloned().collect();
-        let window = egui::Window::new(self.purpose.title()).id(egui::Id::unique("files"));
+        let window = egui::Window::new(if self.purpose == Purpose::Export && self.kind.for_ai { "Export for an AI into a folder" } else { self.purpose.title() }).id(egui::Id::unique("files"));
         window.open(&mut open).collapsible(false).default_size([560.0, 420.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Up").clicked() {
@@ -149,6 +200,9 @@ impl Browser {
                         ui.colored_label(ui.visuals().warn_fg_color, "It already exists");
                     }
                 });
+            }
+            if self.purpose == Purpose::Export {
+                self.settings.ui(ui, self.kind);
             }
             if let Some(p) = &self.problem {
                 ui.colored_label(ui.visuals().error_fg_color, p);

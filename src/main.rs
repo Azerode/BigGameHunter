@@ -319,13 +319,8 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
                     Ok((view::View::decode(&answer.data)?, warnings))
                 }
             }),
-            export: Box::new(move |asked, part, folder, stop| {
-                let mut words = vec!["export".to_string()];
-                if !part.option.is_empty() {
-                    words.extend([part.option.to_string(), part.value.clone()]);
-                }
-                words.extend(part.for_ai.then(|| "--for-ai".to_string()));
-                let answer = request(asked, words, stop)?;
+            export: Box::new(move |asked, command, folder, stop| {
+                let answer = request(asked, command, stop)?;
                 save(folder, &answer.files, true)?;
                 Ok(printable(answer.text.trim()))
             }),

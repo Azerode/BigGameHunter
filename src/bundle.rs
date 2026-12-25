@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 
 /// Characters in a part, unless the user wants something else. About a third
 /// as many tokens.
-const PART: usize = 40_000;
-const SMALLEST: usize = 4_000;
+pub const PART: usize = 40_000;
+pub const SMALLEST: usize = 4_000;
 
 /// Files with a fixed name.
 pub const FILES: &[&str] = &["README.md", "map.md", "findings.md", "functions.tsv", "strings.tsv"];
