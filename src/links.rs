@@ -35,6 +35,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         code: f.code.iter().map(|(a, i)| insn(program, f, *a, i)).collect(),
     });
     let view = View {
+        program: program.project.program,
         summary,
         functions: functions.collect(),
         source,
@@ -316,4 +317,4 @@ fn shorten(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

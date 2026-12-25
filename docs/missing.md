@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with the window.
+Last update: 25 December 2026, with changes in the window.
 
 ## Reading programs
 
@@ -29,14 +29,15 @@ Last update: 25 December 2026, with the window.
 
 ## Using the application
 
-- [ ] Renaming, changing types and comments from the window. Projects do it from the command line
-- [ ] Window: creating and saving a project, which comes with the changes above. It can already open one
+- [ ] Types of local variables. Those of parameters come from the declaration of their function
+- [ ] A change in the window reads the whole program again, about ten seconds for one like Bash. New names appear at once
 - [ ] Window: opening symbols or signatures. For now they are options of `bgh window`
 - [ ] Window: raw bytes, sections, and the machine code that belongs to no function
 - [ ] Window: selecting and copying a part of the text. A button copies the whole function
+- [ ] Window: list of all the comments and names of the project, and several changes at once
 - [ ] Window: remembering the size, the last files and the place. Nothing is written for now
 - [ ] Window: tried on virtual screens only, never on a real Windows computer nor with Wayland
-- [ ] Projects: types of local variables, enumerations, bit fields, structures passed by value or declared inside another one
+- [ ] Projects: enumerations, bit fields, structures passed by value or declared inside another one
 - [ ] Projects: a local variable is known by the name that this version gives it, such as `v1`, and another version can number them differently
 - [ ] Calls through a pointer in the list of who calls what, and search with patterns
 - [ ] Source written as several files, by feature or module. Everything is in one `program.c` for now

@@ -91,12 +91,14 @@ pub fn colour(kind: Kind, dark: bool, plain: Color32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-pub fn job(parts: &[(Kind, &str)], font: &FontId, visuals: &egui::Visuals) -> LayoutJob {
+pub fn job(parts: &[(Kind, &str)], font: &FontId, visuals: &egui::Visuals, marked: Option<&str>) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     for (kind, text) in parts {
         let color = colour(*kind, visuals.dark_mode, visuals.text_color());
-        job.append(text, 0.0, TextFormat { font_id: font.clone(), color, ..TextFormat::default() });
+        let same = marked == Some(text) && matches!(kind, Kind::Plain | Kind::Function);
+        let background = if same { visuals.warn_fg_color.gamma_multiply(0.25) } else { Color32::TRANSPARENT };
+        job.append(text, 0.0, TextFormat { font_id: font.clone(), color, background, ..TextFormat::default() });
     }
     job
 }
@@ -112,6 +114,44 @@ pub fn word_at(parts: &[(Kind, &str)], at: usize) -> Option<String> {
         start = end;
     }
     None
+}
+
+/// A word of the C under the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Word {
+    pub text: String,
+    /// The member of a structure, or the name of one: `a.b`, `p->b`, `struct b`.
+    pub member: bool,
+}
+
+/// The name at a character of a line, if there is one.
+pub fn name_at(parts: &[(Kind, &str)], at: usize) -> Option<Word> {
+    let mut start = 0;
+    for (i, (kind, text)) in parts.iter().enumerate() {
+        let end = start + text.chars().count();
+        if (start..end).contains(&at) {
+            let name = matches!(kind, Kind::Plain | Kind::Function) && text.chars().next().is_some_and(in_word);
+            return name.then(|| Word { text: text.to_string(), member: is_member(&parts[..i]) });
+        }
+        start = end;
+    }
+    None
+}
+
+fn is_member(before: &[(Kind, &str)]) -> bool {
+    match before {
+        [.., (Kind::Plain, last)] if last.ends_with('.') || last.ends_with("->") => true,
+        [.., (_, "struct" | "union"), (_, " ")] => true,
+        _ => false,
+    }
+}
+
+/// Gives another name to what has this one in a line. Members of structures,
+/// strings and comments stay.
+pub fn renamed(line: &str, old: &str, new: &str) -> String {
+    let parts = parts(line, &|_| false);
+    let same = |i: usize| parts[i] == (Kind::Plain, old) && !is_member(&parts[..i]);
+    (0..parts.len()).map(|i| if same(i) { new } else { parts[i].1 }).collect()
 }
 
 #[cfg(test)]
@@ -131,6 +171,12 @@ mod tests {
         for odd in ["", "\"open", "/", "a/b", "é = '\\", "/* a */ int"] {
             assert_eq!(super::parts(odd, &|_| false).iter().map(|p| p.1).collect::<String>(), odd);
         }
+        let p = super::parts("a.b = p->b + b(\"b\");", &|_| false);
+        assert_eq!(name_at(&p, 2), Some(Word { text: "b".into(), member: true }));
+        assert_eq!(name_at(&p, 13), Some(Word { text: "b".into(), member: false }));
+        assert_eq!((name_at(&p, 4), name_at(&p, 16)), (None, None));
+        assert_eq!(renamed("a.b = p->b + b(\"b\"); // b", "b", "total"), "a.b = p->b + total(\"b\"); // b");
+        assert_eq!(renamed("struct b *b;", "b", "c"), "struct b *c;");
         let insn = insn_parts("call 0x1080  ; malloc");
         assert_eq!(insn.last(), Some(&(Kind::Function, "malloc")));
     }

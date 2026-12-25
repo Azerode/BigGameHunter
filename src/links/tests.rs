@@ -3,7 +3,7 @@ use bgh::image::Image;
 
 #[path = "../../tests/common/mod.rs"]
 #[allow(dead_code)]
-mod common;
+pub mod common;
 
 fn check(name: &str, bytes: &[u8]) {
     let program = Program::analyse(Image::load(bytes).unwrap());

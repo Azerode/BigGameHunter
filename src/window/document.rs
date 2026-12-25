@@ -1,5 +1,7 @@
 //! A program that is open in the window: what is found where.
 
+use super::code;
+use super::edit::Rename;
 use crate::view::View;
 use std::collections::{BTreeSet, HashMap};
 
@@ -109,6 +111,79 @@ impl Document {
             Page::Function(f) => &self.view.functions[f].name,
             Page::Data => "Data and types",
         }
+    }
+
+    /// First line of the C of a function, without its comments.
+    fn signature(&self, function: usize) -> impl Iterator<Item = &str> {
+        let page = Page::Function(function);
+        (0..self.length(page)).map(move |l| self.line(page, l)).skip_while(|l| l.starts_with("//")).take_while(|l| *l != "{")
+    }
+
+    pub fn prototype(&self, function: usize) -> Option<String> {
+        let text = self.signature(function).collect::<Vec<_>>().join(" ");
+        Some(text).filter(|t| !t.is_empty())
+    }
+
+    /// Whether a name belongs to a parameter.
+    pub fn is_parameter(&self, function: usize, name: &str) -> bool {
+        self.signature(function).any(|l| code::parts(l, &|_| false).iter().any(|p| p.1 == name))
+    }
+
+    /// The declaration of a global variable, as the header gives it.
+    pub fn global(&self, name: &str) -> Option<String> {
+        let lines = self.data.iter().filter_map(|l| l.strip_prefix("extern "));
+        let mut mine = lines.filter(|l| code::parts(l, &|_| false).iter().any(|p| p.1 == name));
+        mine.next().map(|l| l.trim_end_matches(';').to_string())
+    }
+
+    /// Where a comment about a line goes: its instruction, or the function.
+    pub fn commented(&self, page: Page, line: usize, known: impl Fn(u64) -> bool) -> Option<u64> {
+        let Page::Function(f) = page else { return None };
+        // A line without instructions, such as a comment, leads to the next one.
+        let at = (line..self.length(page)).map(|l| self.addresses(page, l)).find(|a| !a.is_empty());
+        let head = (0..=line).all(|l| self.line(page, l).starts_with("//"));
+        match at {
+            Some(a) if !head => a.iter().copied().find(|a| known(*a)).or(a.first().copied()),
+            _ => Some(self.view.functions[f].addr),
+        }
+    }
+
+    /// The same program where something has another name, until the analysis
+    /// says the same.
+    pub fn renamed(self, change: &Rename) -> Document {
+        let Document { mut view, warnings, .. } = self;
+        let (old, new) = (&change.old, &change.new);
+        let lines = change.function.map(|a| view.functions.iter().find(|f| f.addr == a).map_or((0, 0), |f| f.lines));
+        let rename = |text: &str| {
+            let mut out = String::with_capacity(text.len());
+            for line in text.lines() {
+                if line.contains(old.as_str()) { out.push_str(&code::renamed(line, old, new)) } else { out.push_str(line) }
+                out.push('\n');
+            }
+            out
+        };
+        if let Some((first, count)) = lines {
+            let mut starts = vec![0];
+            starts.extend(view.source.match_indices('\n').map(|m| m.0 + 1));
+            let at = |l: usize| starts.get(l).copied().unwrap_or(view.source.len());
+            let (from, to) = (at(first), at(first + count));
+            let middle = rename(&view.source[from..to]);
+            view.source.replace_range(from..to, &middle);
+        } else {
+            view.source = rename(&view.source);
+            view.header = rename(&view.header);
+            let note = format!("  ; {old}");
+            for f in &mut view.functions {
+                for i in f.code.iter_mut().filter(|i| i.text.ends_with(&note)) {
+                    i.text.truncate(i.text.len() - old.len());
+                    i.text.push_str(new);
+                }
+            }
+            let names = view.functions.iter_mut().map(|f| &mut f.name);
+            let names = names.chain(view.variables.iter_mut().map(|v| &mut v.text)).chain(view.calls.iter_mut().map(|c| &mut c.name));
+            names.filter(|n| *n == old).for_each(|n| n.clone_from(new));
+        }
+        Document::new(view, warnings)
     }
 
     /// Functions that call this one, then those that it calls: name, page when

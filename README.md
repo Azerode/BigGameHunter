@@ -20,7 +20,7 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, has a window that shows C and machine code side by side; changing names and types from it comes next. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, 
 | Symbols | DWARF, PDB | |
 | Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
 | Languages | C | C++, C#, VB6, and others through language packs |
-| Interface | Window to read, command line for everything | Changes from the window |
+| Interface | Window and command line | |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 
 ## Use
@@ -38,6 +38,8 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 - A click on a line selects its instructions, and a click on an instruction selects its lines.
 - A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
 - `Ctrl+F` searches in names, strings and C. `Ctrl+O` opens another program.
+- A right click on a name, an instruction or a function changes it: `N` renames, `Y` changes the declaration, `;` writes a comment. `Edit > Structures` describes structures that declarations can use.
+- `Ctrl+Z` undoes and `Ctrl+Y` does again. `Ctrl+S` saves the project, and `File > Export the C` writes the source.
 - The `File` menu opens a program, then a project with its names, types and comments. So does dropping the files on the window, or `bgh window app.exe --project app.bgh`.
 
 Everything also works from the command line:
