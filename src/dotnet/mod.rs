@@ -173,6 +173,8 @@ pub struct Assembly<'a> {
     attributes: BTreeMap<Row, Vec<u32>>,
     /// Constants of fields, parameters and properties.
     constants: BTreeMap<Row, u32>,
+    /// What each method is known by.
+    addresses: Vec<Option<u64>>,
     /// Names of local variables, by the row of their method.
     local_names: BTreeMap<u32, Vec<LocalName>>,
     /// The method where the program starts.
@@ -210,7 +212,7 @@ const RAISE: u32 = 32;
 
 impl<'a> Assembly<'a> {
     pub fn load(image: &'a Image) -> Result<Assembly<'a>, String> {
-        let Header { flags, entry, tables } = tables::load(image, image.dotnet.ok_or("this is not a .NET program")?)?;
+        let Header { flags, entry, tables, metadata } = tables::load(image, image.dotnet.ok_or("this is not a .NET program")?)?;
         let (library_types, refs) = library_types(&tables);
         let count = |t| tables.count(t);
         let mut out = Assembly {
@@ -226,6 +228,7 @@ impl<'a> Assembly<'a> {
             values: BTreeSet::new(),
             attributes: BTreeMap::new(),
             constants: BTreeMap::new(),
+            addresses: Vec::new(),
             local_names: names::load(image),
             entry: None,
             tables,
@@ -236,6 +239,7 @@ impl<'a> Assembly<'a> {
         out.index();
         out.load_fields();
         out.load_methods();
+        out.find_addresses(metadata);
         out.load_types();
         out.load_members();
         out.find_values();
@@ -639,9 +643,23 @@ impl<'a> Assembly<'a> {
         code::body(self.image, self.methods.get(method)?.body?)
     }
 
-    /// Address of the first instruction of a method, by which it is known.
+    /// The address by which a method is known: that of its first instruction.
+    /// Compilers write the same code once for several methods. Those after the
+    /// first one have the address of their row in the tables.
     pub fn address(&self, method: usize) -> Option<u64> {
-        let at = self.methods.get(method)?.body?;
+        *self.addresses.get(method)?
+    }
+
+    fn find_addresses(&mut self, metadata: u64) {
+        let mut seen = BTreeSet::new();
+        let row = |m: usize| metadata.wrapping_add(self.tables.place(tables::METHOD, m as u32 + 1) as u64);
+        let all = (0..self.methods.len()).map(|m| self.start(m).map(|at| if seen.insert(at) { at } else { row(m) }));
+        self.addresses = all.collect();
+    }
+
+    /// Address of the first instruction of a method.
+    fn start(&self, method: usize) -> Option<u64> {
+        let at = self.methods[method].body?;
         let bytes = self.image.bytes_at(at);
         let header = if bytes.first()? & 3 == 2 { 1 } else { u64::from(bytes.get(1)? >> 4) * 4 };
         Some(at + header)

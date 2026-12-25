@@ -136,7 +136,7 @@ pub struct Request<'a> {
     program: &'a str,
 }
 
-fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
+pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     let has = |flag: &str| request.iter().any(|a| a == flag);
     let value = |flag: &str| request.iter().position(|a| a == flag).and_then(|i| request.get(i + 1)).map(String::as_str);
     let options =

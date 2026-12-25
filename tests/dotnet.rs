@@ -161,6 +161,18 @@ fn sources_read_as_they_were_written() {
     }
 }
 
+/// A method that waits is in a machine that the compiler made. What it does is
+/// still said of the method.
+#[test]
+fn pieces_of_a_method_belong_to_it() {
+    let Some(file) = build("dotnet-pieces", "Machines") else { return };
+    let file = file.to_str().unwrap();
+    let (_, text, _) = bgh(&["calls", file, "--function", "Program.Endless"]);
+    assert!(text.contains("called by  Program.Main at 0x"), "{text}");
+    let (_, text, _) = bgh(&["search", file, "end"]);
+    assert!(text.lines().any(|l| l.starts_with("string") && l.ends_with("\"end\"  (used by Program.Files)")), "{text}");
+}
+
 /// Symbols give their names back to the local variables.
 #[test]
 fn symbols_name_the_variables() {

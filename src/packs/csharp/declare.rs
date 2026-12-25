@@ -666,7 +666,7 @@ impl<'a> Declarer<'a> {
     fn sum_up(&mut self, code: &Code) {
         let mut gotos = 0;
         code.stmts.iter().for_each(|s| s.walk(&mut |s| gotos += usize::from(matches!(s, Stmt::Goto(_)))));
-        self.out.summaries.push(Summary { name: self.a.title(code.method), addr: code.addr, level: "L2", notes: code.notes.clone(), gotos, size: 0 });
+        self.out.summaries.push(Summary { name: self.a.title(code.method), addr: self.a.address(code.method).unwrap_or(code.addr), level: "L2", notes: code.notes.clone(), gotos, size: 0 });
     }
 
     /// Writes the code of a method under its first line, and tells whether it
@@ -698,7 +698,7 @@ impl<'a> Declarer<'a> {
         out.open();
         out.append(inside);
         out.close("");
-        let from = code.addr;
+        let from = self.a.address(code.method).unwrap_or(code.addr);
         for (at, m) in p.calls.take() {
             let to = m.own.and_then(|i| self.a.address(i));
             let name = match (m.own, &m.owner) {

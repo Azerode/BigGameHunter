@@ -174,6 +174,8 @@ pub struct Tables {
     pub id: Vec<u8>,
     tables: Vec<Table>,
     data: Vec<u8>,
+    /// Where they are in the metadata.
+    place: usize,
     texts: Vec<u8>,
     blobs: Vec<u8>,
     user: Vec<u8>,
@@ -184,6 +186,8 @@ pub struct Header {
     pub flags: u32,
     pub entry: u32,
     pub tables: Tables,
+    /// Address of the metadata.
+    pub metadata: u64,
 }
 
 pub fn number(bytes: &[u8], at: usize, size: usize) -> u64 {
@@ -198,9 +202,9 @@ pub fn load(image: &Image, at: u64) -> Result<Header, String> {
     if header.len() < 72 {
         return Err(broken());
     }
-    let metadata = image.bytes_at(image.base.wrapping_add(number(header, 8, 4)));
-    let tables = Tables::load(metadata).ok_or_else(broken)?;
-    Ok(Header { flags: number(header, 16, 4) as u32, entry: number(header, 20, 4) as u32, tables })
+    let metadata = image.base.wrapping_add(number(header, 8, 4));
+    let tables = Tables::load(image.bytes_at(metadata)).ok_or_else(broken)?;
+    Ok(Header { flags: number(header, 16, 4) as u32, entry: number(header, 20, 4) as u32, tables, metadata })
 }
 
 impl Tables {
@@ -215,7 +219,7 @@ impl Tables {
         let count = number(metadata, at + 2, 2);
         at += 4;
         let mut outside = [0; 64];
-        let mut out = Tables { version, id: Vec::new(), tables: vec![Table::default(); SCHEMA.len()], data: Vec::new(), texts: Vec::new(), blobs: Vec::new(), user: Vec::new() };
+        let mut out = Tables { version, id: Vec::new(), tables: vec![Table::default(); SCHEMA.len()], data: Vec::new(), place: 0, texts: Vec::new(), blobs: Vec::new(), user: Vec::new() };
         for _ in 0..count.min(64) {
             let (start, size) = (number(metadata, at, 4) as usize, number(metadata, at + 4, 4) as usize);
             let name: Vec<u8> = metadata.get(at + 8..)?.iter().take(32).take_while(|b| **b != 0).copied().collect();
@@ -223,7 +227,7 @@ impl Tables {
             let rest = metadata.get(start..).unwrap_or(&[]);
             let bytes = rest[..size.min(rest.len())].to_vec();
             match &name[..] {
-                b"#~" | b"#-" => out.data = bytes,
+                b"#~" | b"#-" => (out.data, out.place) = (bytes, start),
                 // The first one counts when a file repeats a name to confuse its readers.
                 b"#Strings" if out.texts.is_empty() => out.texts = bytes,
                 b"#Blob" if out.blobs.is_empty() => out.blobs = bytes,
@@ -295,6 +299,11 @@ impl Tables {
         let Some(t) = self.tables.get(usize::from(table)).filter(|t| row > 0 && row <= t.rows) else { return 0 };
         let (offset, size) = t.columns[column];
         number(&self.data, t.start + (row as usize - 1) * t.width + offset, size) as u32
+    }
+
+    /// Where a row is, from the start of the metadata.
+    pub fn place(&self, table: u8, row: u32) -> usize {
+        self.tables.get(usize::from(table)).map_or(0, |t| self.place + t.start + (row as usize).saturating_sub(1) * t.width)
     }
 
     pub fn coded(&self, table: u8, row: u32, column: usize, kind: &Coded) -> Option<Row> {
