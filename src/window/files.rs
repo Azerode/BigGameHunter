@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 pub struct Browser {
     pub open: bool,
+    /// Looks for a project, not for a program.
+    project: bool,
     folder: PathBuf,
     /// Name, whether it is a folder.
     entries: Vec<(String, bool)>,
@@ -14,12 +16,13 @@ pub struct Browser {
 
 impl Browser {
     pub fn new() -> Browser {
-        Browser { open: false, folder: PathBuf::new(), entries: Vec::new(), problem: None, typed: String::new() }
+        Browser { open: false, project: false, folder: PathBuf::new(), entries: Vec::new(), problem: None, typed: String::new() }
     }
 
     /// Shows the list, first next to a file that is already known.
-    pub fn show_near(&mut self, file: Option<&Path>) {
+    pub fn show_near(&mut self, file: Option<&Path>, project: bool) {
         self.open = true;
+        self.project = project;
         if self.folder.as_os_str().is_empty() || file.is_some() {
             let near = file.and_then(|f| std::path::absolute(f).ok()?.parent().map(Path::to_path_buf));
             let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
@@ -45,13 +48,16 @@ impl Browser {
         self.folder = folder;
     }
 
-    /// Returns the file that was chosen.
-    pub fn ui(&mut self, ctx: &egui::Context) -> Option<PathBuf> {
+    /// Returns the file that was chosen, and whether it is a project.
+    pub fn ui(&mut self, ctx: &egui::Context) -> Option<(PathBuf, bool)> {
         if !self.open {
             return None;
         }
         let (mut open, mut chosen, mut next) = (true, None, None);
-        egui::Window::new("Open a program").open(&mut open).collapsible(false).default_size([560.0, 420.0]).show(ctx, |ui| {
+        let title = if self.project { "Open a project (.bgh)" } else { "Open a program" };
+        let kept = |e: &&(String, bool)| e.1 || !self.project || super::is_project(Path::new(&e.0));
+        let entries: Vec<(String, bool)> = self.entries.iter().filter(kept).cloned().collect();
+        egui::Window::new(title).id(egui::Id::unique("files")).open(&mut open).collapsible(false).default_size([560.0, 420.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Up").clicked() {
                     next = self.folder.parent().map(Path::to_path_buf);
@@ -82,8 +88,8 @@ impl Browser {
             }
             ui.separator();
             let height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, self.entries.len(), |ui, rows| {
-                for (name, dir) in &self.entries[rows] {
+            egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, entries.len(), |ui, rows| {
+                for (name, dir) in &entries[rows] {
                     let label = if *dir { format!("{name}/") } else { name.clone() };
                     if super::left(ui, height, egui::Button::selectable(false, label).truncate()).clicked() {
                         let path = self.folder.join(name);
@@ -96,6 +102,6 @@ impl Browser {
         if let Some(folder) = next {
             self.enter(folder);
         }
-        chosen
+        chosen.map(|file| (file, self.project))
     }
 }

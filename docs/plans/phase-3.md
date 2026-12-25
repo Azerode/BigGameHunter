@@ -126,7 +126,7 @@ Each statement remembers the instructions that it comes from, from the moment th
 ### Limits accepted in this part
 
 - The version for Linux that includes the window needs the usual C library (GNU). The one for servers, without window, still runs everywhere.
-- Projects are applied with `--project`, but changed only from the command line until part 4.
+- Projects can be opened in the window, but changed only from the command line until part 4.
 
 ### Results of part 3
 

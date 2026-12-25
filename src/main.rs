@@ -262,12 +262,14 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
 fn open_window(options: Result<Options, String>) -> ExitCode {
     let shown = options.and_then(|options| {
         let first = options.file.clone();
-        let start = first.clone();
-        let open = move |file: &Path, stop| {
-            // The project and the symbols only belong to the first program.
-            let mut options = if first.as_deref() == Some(file) { options.clone() } else { Options { symbols: None, project: None, ..options.clone() } };
+        let start = first.clone().map(|program| window::Files { program, project: options.project.clone() });
+        let open = move |files: &window::Files, stop| {
+            let mut options = options.clone();
+            // The symbols only belong to the first program.
+            options.symbols = options.symbols.filter(|_| first.as_ref() == Some(&files.program));
+            options.project = files.project.clone();
             options.request = vec!["view".to_string()];
-            options.file = Some(file.to_path_buf());
+            options.file = Some(files.program.clone());
             options.limits.stop = stop;
             let answer = ask(&mut options)?;
             let warnings = answer.warning.unwrap_or_default().lines().map(printable).collect();

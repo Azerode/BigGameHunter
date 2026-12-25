@@ -30,7 +30,8 @@ Last update: 25 December 2026, with the window.
 ## Using the application
 
 - [ ] Renaming, changing types and comments from the window. Projects do it from the command line
-- [ ] Window: opening a project, symbols or signatures. For now they are options of `bgh window`
+- [ ] Window: creating and saving a project, which comes with the changes above. It can already open one
+- [ ] Window: opening symbols or signatures. For now they are options of `bgh window`
 - [ ] Window: raw bytes, sections, and the machine code that belongs to no function
 - [ ] Window: selecting and copying a part of the text. A button copies the whole function
 - [ ] Window: remembering the size, the last files and the place. Nothing is written for now

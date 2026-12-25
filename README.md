@@ -38,7 +38,7 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 - A click on a line selects its instructions, and a click on an instruction selects its lines.
 - A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
 - `Ctrl+F` searches in names, strings and C. `Ctrl+O` opens another program.
-- `bgh window app.exe --project app.bgh` uses the names, types and comments of a project.
+- The `File` menu opens a program, then a project with its names, types and comments. So does dropping the files on the window, or `bgh window app.exe --project app.bgh`.
 
 Everything also works from the command line:
 

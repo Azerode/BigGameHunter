@@ -20,20 +20,27 @@ use std::time::{Duration, Instant};
 
 /// Reads a program in the restricted process: what to show and warnings.
 type Opened = Result<(View, Vec<String>), String>;
-type Open = dyn Fn(&Path, Arc<AtomicBool>) -> Opened + Send + Sync;
+type Open = dyn Fn(&Files, Arc<AtomicBool>) -> Opened + Send + Sync;
+
+/// What a view is made from.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Files {
+    pub program: PathBuf,
+    pub project: Option<PathBuf>,
+}
 
 /// Characters of a line that are drawn. A few lines are enormous tables.
 const WIDEST: usize = 2000;
 
 /// Opens the window and returns when it is closed.
-pub fn run(file: Option<PathBuf>, open: impl Fn(&Path, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Result<(), String> {
+pub fn run(files: Option<Files>, open: impl Fn(&Files, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Result<(), String> {
     system::leave_console();
     let viewport = egui::ViewportBuilder::default().with_title("BigGameHunter").with_app_id("biggamehunter").with_inner_size([1280.0, 800.0]);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let create = move |cc: &eframe::CreationContext| {
         let mut app = App::new(Arc::new(open));
-        if let Some(file) = file {
-            app.open(&cc.egui_ctx, file);
+        if let Some(files) = files {
+            app.open(&cc.egui_ctx, files);
         }
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
@@ -49,7 +56,7 @@ pub fn run(file: Option<PathBuf>, open: impl Fn(&Path, Arc<AtomicBool>) -> Opene
 }
 
 struct Loading {
-    file: PathBuf,
+    files: Files,
     since: Instant,
     stop: Arc<AtomicBool>,
     answer: Receiver<Opened>,
@@ -64,8 +71,11 @@ enum Tab {
 
 /// What a click or a key asks for. Applied once everything is drawn.
 enum Action {
-    Browse,
-    Open(PathBuf),
+    /// Shows the list of files, for a project or for a program.
+    Browse(bool),
+    /// A file, and whether it is a project.
+    Open(PathBuf, bool),
+    CloseProject,
     Stop,
     Go(Page, Option<usize>),
     /// A function, at one of its instructions.
@@ -82,7 +92,7 @@ struct App {
     browser: files::Browser,
     loading: Option<Loading>,
     error: Option<String>,
-    file: Option<PathBuf>,
+    files: Option<Files>,
     document: Option<Document>,
     filter: String,
     show_all: bool,
@@ -111,7 +121,7 @@ impl App {
             browser: files::Browser::new(),
             loading: None,
             error: None,
-            file: None,
+            files: None,
             document: None,
             filter: String::new(),
             show_all: false,
@@ -132,19 +142,19 @@ impl App {
         }
     }
 
-    fn open(&mut self, ctx: &egui::Context, file: PathBuf) {
+    fn open(&mut self, ctx: &egui::Context, files: Files) {
         self.stop();
         self.error = None;
         self.browser.open = false;
         let (send, answer) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let (opener, ctx, path, flag) = (self.opener.clone(), ctx.clone(), file.clone(), stop.clone());
+        let (opener, ctx, path, flag) = (self.opener.clone(), ctx.clone(), files.clone(), stop.clone());
         std::thread::spawn(move || {
             // The window may have gone on to something else.
             let _ = send.send(opener(&path, flag));
             ctx.request_repaint();
         });
-        self.loading = Some(Loading { file, since: Instant::now(), stop, answer });
+        self.loading = Some(Loading { files, since: Instant::now(), stop, answer });
     }
 
     fn stop(&mut self) {
@@ -160,22 +170,28 @@ impl App {
             Err(TryRecvError::Empty) => return ctx.request_repaint_after(Duration::from_millis(200)),
             Err(TryRecvError::Disconnected) => Err("the analysis stopped without an answer".to_string()),
         };
-        let file = self.loading.take().map(|l| l.file).unwrap_or_default();
+        let files = self.loading.take().map(|l| l.files).unwrap_or_default();
         match answer {
-            Ok((view, warnings)) => self.show(ctx, file, Document::new(view, warnings)),
-            Err(e) => self.error = Some(format!("{}: {e}", file.display())),
+            Ok((view, warnings)) => self.show(ctx, files, Document::new(view, warnings)),
+            Err(e) => self.error = Some(format!("{}: {e}", files.project.unwrap_or(files.program).display())),
         }
     }
 
-    fn show(&mut self, ctx: &egui::Context, file: PathBuf, document: Document) {
-        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    fn show(&mut self, ctx: &egui::Context, files: Files, document: Document) {
+        let name = files.program.file_name().unwrap_or_default().to_string_lossy().into_owned();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{name} - BigGameHunter")));
-        let start = document.start();
+        // A project leaves the same function in view, maybe under another name.
+        let same = self.files.as_ref().is_some_and(|f| f.program == files.program);
+        let before = match (&self.document, self.page) {
+            (Some(d), Page::Function(f)) if same => document.function(d.view.functions[f].addr).map(Page::Function),
+            _ => None,
+        };
+        let start = before.unwrap_or_else(|| document.start());
         self.tab = if document.warnings.is_empty() { Tab::Calls } else { Tab::Messages };
         // Without a function of its own, a program would look empty.
         self.show_all = !document.view.functions.iter().any(|f| f.own);
         self.document = Some(document);
-        self.file = Some(file);
+        self.files = Some(files);
         self.filter.clear();
         self.wanted.clear();
         self.hits.clear();
@@ -225,8 +241,17 @@ impl App {
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
-            Action::Browse => self.browser.show_near(self.file.as_deref()),
-            Action::Open(file) => self.open(ctx, file),
+            Action::Browse(project) => self.browser.show_near(self.files.as_ref().map(|f| f.project.as_ref().filter(|_| project).unwrap_or(&f.program).as_path()), project),
+            Action::Open(program, false) => self.open(ctx, Files { program, project: None }),
+            Action::Open(project, true) => match self.files.clone() {
+                Some(files) => self.open(ctx, Files { project: Some(project), ..files }),
+                None => self.error = Some("open the program first, then its project".into()),
+            },
+            Action::CloseProject => {
+                if let Some(files) = self.files.clone() {
+                    self.open(ctx, Files { project: None, ..files });
+                }
+            }
             Action::Stop => self.stop(),
             Action::Go(page, line) => self.go(page, line),
             Action::GoTo(f, addr) => {
@@ -264,7 +289,7 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::O) {
-                actions.push(Action::Browse);
+                actions.push(Action::Browse(false));
             }
             if i.consume_key(Modifiers::COMMAND, Key::F) {
                 self.focus_search = true;
@@ -276,7 +301,7 @@ impl App {
                 actions.push(Action::Forward);
             }
             if let Some(file) = i.raw.dropped_files.first().map(|f| f.path().to_path_buf()) {
-                actions.push(Action::Open(file));
+                actions.push(Action::Open(file.clone(), is_project(&file)));
             }
         });
     }
@@ -295,7 +320,7 @@ impl App {
         } else {
             egui::CentralPanel::default().show(ui, |ui| self.welcome(ui, &mut actions));
         }
-        actions.extend(self.browser.ui(&ctx).map(Action::Open));
+        actions.extend(self.browser.ui(&ctx).map(|(file, project)| Action::Open(file, project)));
         if !actions.is_empty() {
             actions.into_iter().for_each(|a| self.apply(&ctx, a));
             ctx.request_repaint();
@@ -304,9 +329,7 @@ impl App {
 
     fn bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            if ui.button("Open…").on_hover_text("Ctrl+O, or drop a file on the window").clicked() {
-                actions.push(Action::Browse);
-            }
+            ui.menu_button("File", |ui| self.menu(ui, actions));
             if ui.add_enabled(self.at > 0, egui::Button::new(RichText::new("←").monospace())).on_hover_text("Back (Alt+Left)").clicked() {
                 actions.push(Action::Back);
             }
@@ -323,6 +346,9 @@ impl App {
                     actions.push(Action::Search);
                 }
             }
+            if let Some(project) = self.files.as_ref().and_then(|f| f.project.as_ref()) {
+                ui.label(format!("Project: {}", project.file_name().unwrap_or_default().to_string_lossy())).on_hover_text(project.display().to_string());
+            }
             self.progress(ui, actions);
             if let Some(e) = self.error.clone() {
                 if ui.small_button("Hide").clicked() {
@@ -333,10 +359,23 @@ impl App {
         });
     }
 
+    fn menu(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        if ui.add(egui::Button::new("Open a program…").shortcut_text("Ctrl+O")).clicked() {
+            actions.push(Action::Browse(false));
+        }
+        let project = self.files.as_ref().and_then(|f| f.project.as_ref());
+        if ui.add_enabled(self.files.is_some(), egui::Button::new("Open a project…")).clicked() {
+            actions.push(Action::Browse(true));
+        }
+        if ui.add_enabled(project.is_some(), egui::Button::new("Close the project")).clicked() {
+            actions.push(Action::CloseProject);
+        }
+    }
+
     fn progress(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         if let Some(l) = &self.loading {
             ui.spinner();
-            let name = l.file.file_name().unwrap_or_default().to_string_lossy();
+            let name = l.files.program.file_name().unwrap_or_default().to_string_lossy();
             ui.label(format!("Reading {name}, {} s", l.since.elapsed().as_secs()));
             if ui.button("Stop").clicked() {
                 actions.push(Action::Stop);
@@ -351,7 +390,7 @@ impl App {
             ui.label("Drop a Windows or Linux program here, or choose one.");
             ui.add_space(8.0);
             if self.loading.is_none() && ui.button("Choose a program").clicked() {
-                actions.push(Action::Browse);
+                actions.push(Action::Browse(false));
             }
         });
     }
@@ -506,6 +545,10 @@ impl Drop for App {
 fn left(ui: &mut Ui, height: f32, button: egui::Button) -> egui::Response {
     let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_justify(true).with_main_align(egui::Align::Min);
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), layout, |ui| ui.add(button)).inner
+}
+
+fn is_project(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e.eq_ignore_ascii_case("bgh"))
 }
 
 fn page_id(page: Page) -> usize {

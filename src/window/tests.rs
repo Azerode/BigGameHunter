@@ -45,7 +45,7 @@ fn texts(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
 }
 
 impl Screen {
-    fn new(open: impl Fn(&Path, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Screen {
+    fn new(open: impl Fn(&Files, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Screen {
         let mut screen = Screen { ctx: egui::Context::default(), app: App::new(Arc::new(open)), texts: Vec::new() };
         screen.frame(Vec::new());
         screen
@@ -53,7 +53,7 @@ impl Screen {
 
     fn opened() -> Screen {
         let mut screen = Screen::new(|_, _| Ok((example(), Vec::new())));
-        screen.app.open(&screen.ctx.clone(), "/x/program.exe".into());
+        screen.open("/x/program.exe");
         screen.wait();
         screen
     }
@@ -61,11 +61,17 @@ impl Screen {
     fn frame(&mut self, events: Vec<Event>) {
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))), events, ..RawInput::default() };
         let app = &mut self.app;
-        let out = self.ctx.run_ui(input, |ui| app.draw(ui));
+        let mut out = self.ctx.run_ui(input, |ui| app.draw(ui));
+        // Nothing draws the letters, and the toolkit wants to hear it.
+        out.textures_delta.clear();
         self.texts.clear();
         for s in &out.shapes {
             texts(&s.shape, s.clip_rect, &mut self.texts);
         }
+    }
+
+    fn open(&mut self, file: &str) {
+        self.app.open(&self.ctx.clone(), Files { program: file.into(), project: None });
     }
 
     fn wait(&mut self) {
@@ -188,16 +194,16 @@ fn a_function_without_c_says_so() {
 
 #[test]
 fn errors_leave_the_window_usable() {
-    let mut s = Screen::new(|file, _| if file.ends_with("bad") { Err("not a program".into()) } else { Ok((example(), vec!["odd".into()])) });
+    let mut s = Screen::new(|files, _| if files.program.ends_with("bad") { Err("not a program".into()) } else { Ok((example(), vec!["odd".into()])) });
     assert!(s.sees("Choose a program"));
-    s.app.open(&s.ctx.clone(), "/x/bad".into());
+    s.open("/x/bad");
     s.wait();
     assert!(s.sees("not a program"));
-    s.app.open(&s.ctx.clone(), "/x/good".into());
+    s.open("/x/good");
     s.wait();
     assert!(s.sees("int main(void)") && s.sees("odd") && !s.sees("not a program"));
     // An error does not close the program that is open.
-    s.app.open(&s.ctx.clone(), "/x/bad".into());
+    s.open("/x/bad");
     s.wait();
     assert!(s.sees("int main(void)") && s.sees("not a program"));
 }
@@ -210,7 +216,7 @@ fn a_long_reading_can_be_stopped() {
         }
         Err("stopped".into())
     });
-    s.app.open(&s.ctx.clone(), "/x/slow".into());
+    s.open("/x/slow");
     s.frame(Vec::new());
     s.frame(Vec::new());
     assert!(s.sees("Reading slow"));
@@ -223,7 +229,7 @@ fn files_can_be_chosen() {
     let folder = std::env::temp_dir().join(format!("bgh-window-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("inside")).unwrap();
     std::fs::write(folder.join("inside/some.exe"), "x").unwrap();
-    let mut s = Screen::new(|file, _| if file.ends_with("some.exe") { Ok((example(), Vec::new())) } else { Err("another file".into()) });
+    let mut s = Screen::new(|files, _| if files.program.ends_with("some.exe") { Ok((example(), Vec::new())) } else { Err("another file".into()) });
     s.key(Key::O, Modifiers::COMMAND);
     s.app.browser.enter(folder.clone());
     (0..3).for_each(|_| s.frame(Vec::new()));
@@ -239,11 +245,51 @@ fn an_empty_or_odd_program_is_shown() {
     let long = "x".repeat(50_000);
     let source = format!("int f(void)\n{{\n    {long};\n}}\n");
     let odd = move || View { functions: vec![function(1, "f", true, (0, 4), &[(1, &long, None)])], source: source.clone(), links: vec![(2, vec![1, 5])], ..View::default() };
-    let mut s = Screen::new(move |file, _| Ok((if file.ends_with("odd") { odd() } else { View::default() }, Vec::new())));
+    let mut s = Screen::new(move |files, _| Ok((if files.program.ends_with("odd") { odd() } else { View::default() }, Vec::new())));
     for name in ["/x/empty", "/x/odd"] {
-        s.app.open(&s.ctx.clone(), name.into());
+        s.open(name);
         s.wait();
     }
     s.click("int f(void)", "int");
     assert!(s.sees("xxx"));
+}
+
+#[test]
+fn a_project_can_be_opened_and_closed() {
+    let folder = std::env::temp_dir().join(format!("bgh-window-project-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["names.bgh", "other.txt", "wrong.bgh"] {
+        std::fs::write(folder.join(name), "x").unwrap();
+    }
+    let mut s = Screen::new(|files, _| {
+        let mut view = example();
+        match files.project.as_ref().map(|p| p.ends_with("names.bgh")) {
+            Some(true) => view.functions[1].name = "renamed".into(),
+            Some(false) => return Err("made for another program".into()),
+            None => {}
+        }
+        Ok((view, Vec::new()))
+    });
+    s.app.apply(&s.ctx.clone(), Action::Open(folder.join("names.bgh"), true));
+    s.frame(Vec::new());
+    assert!(s.sees("open the program first"));
+
+    s.open("/x/program.exe");
+    s.wait();
+    s.click("helper(7);", "helper");
+    for (name, seen) in [("names.bgh", "renamed"), ("wrong.bgh", "made for another program")] {
+        s.click("File", "File");
+        s.click("Open a project…", "project");
+        s.app.browser.enter(folder.clone());
+        (0..3).for_each(|_| s.frame(Vec::new()));
+        assert!(!s.sees("other.txt"));
+        s.click(name, name);
+        s.wait();
+        assert!(s.sees(seen) && s.sees("Project: names.bgh") && s.sees("counter = a;"), "{:?}", s.texts);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+    s.click("File", "File");
+    s.click("Close the project", "Close");
+    s.wait();
+    assert!(!s.sees("renamed") && !s.sees("Project: ") && s.sees("counter = a;"));
 }
