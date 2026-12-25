@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with the export of one feature alone.
+Last update: 25 December 2026, with C# programs.
 
 ## Reading programs
 
@@ -21,11 +21,23 @@ Last update: 25 December 2026, with the export of one feature alone.
 
 ## Languages
 
-- [ ] C# (.NET programs)
 - [ ] Native VB6
 - [ ] C++: classes, inheritance, virtual calls, exceptions. C++ programs are shown as plain C for now
 - [ ] Rust and Go, to prove that languages can be added
 - [ ] Language packs added as files, without building the application again
+
+## C# programs
+
+- [ ] Lambdas, `yield`, `async`, `foreach`, `using`, `lock`, object initialisers and texts with `$"{value}"`: the code is there, but in the longer form that the compiler gives them, with classes of its own
+- [ ] Names of the local variables, which are in the symbols (portable PDB). They are made from the types for now
+- [ ] Features, behaviours, menus and buttons, export of one feature, and the bundle for an AI
+- [ ] Projects: changing names, types and comments
+- [ ] Programs published as a single file, or with a small native starter: open the `.dll` next to the starter instead
+- [ ] Programs whose names or code were scrambled on purpose (obfuscated)
+- [ ] Constants by name for libraries other than .NET, Windows Forms and WPF. The others appear as numbers
+- [ ] The C# of large libraries does not compile at once: 0 to 42 errors each on twelve libraries of .NET, mostly properties that can only be set when the object is made, and the rules on references that must not outlive their variable
+- [ ] About 1 method in 75 of the libraries of .NET still uses `goto`, and 28 of 115,927 are not complete. They say so
+- [ ] Resources of .NET programs: texts, images and forms
 
 ## Using the application
 

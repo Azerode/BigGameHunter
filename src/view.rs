@@ -5,12 +5,15 @@
 use bgh::features::{Feature, Member};
 
 /// Announces the format, so that two versions never mix.
-const MAGIC: &[u8] = b"BGH view 5\n";
+const MAGIC: &[u8] = b"BGH view 6\n";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct View {
     /// Size and hash of the program, for a new project.
     pub program: (u64, u64),
+    /// A .NET program: the functions are inside classes, and the source has
+    /// everything.
+    pub managed: bool,
     /// What `bgh identify` says.
     pub summary: String,
     pub functions: Vec<ShownFunction>,
@@ -148,6 +151,7 @@ impl View {
         let mut w = Writer(MAGIC.to_vec());
         w.number(self.program.0);
         w.number(self.program.1);
+        w.0.push(u8::from(self.managed));
         for t in [&self.summary, &self.source, &self.header] {
             w.text(t);
         }
@@ -209,6 +213,7 @@ impl View {
     fn read(bytes: &[u8]) -> Option<View> {
         let mut r = Reader(bytes.strip_prefix(MAGIC)?);
         let program = (r.number()?, r.number()?);
+        let managed = r.flag()?;
         let (summary, source, header) = (r.text()?, r.text()?, r.text()?);
         let functions = r.list(|r| {
             Some(ShownFunction {
@@ -234,7 +239,7 @@ impl View {
         let ordered = links.is_sorted_by(|a, b| a.0 < b.0) && links.last().is_none_or(|l| l.0 < count);
         let sorted = functions.is_sorted_by(|a, b| a.addr < b.addr) && functions.iter().all(|f| f.code.is_sorted_by(|a, b| a.addr < b.addr));
         let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines));
-        whole.then_some(View { program, summary, functions, source, header, links, strings, variables, calls, features, triggers, behaviours })
+        whole.then_some(View { program, managed, summary, functions, source, header, links, strings, variables, calls, features, triggers, behaviours })
     }
 }
 
@@ -246,6 +251,7 @@ mod tests {
         let code = vec![ShownInsn { addr: 16, text: "ret".into(), target: None }, ShownInsn { addr: 17, text: "jmp 0x20".into(), target: Some(32) }];
         View {
             program: (7, 8),
+            managed: true,
             summary: "Format  ELF".into(),
             functions: vec![ShownFunction { addr: 16, name: "é".into(), found: "symbol".into(), own: true, lines: (1, 2), code }],
             source: "a\nb\nc\n".into(),

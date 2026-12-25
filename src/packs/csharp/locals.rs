@@ -1,0 +1,251 @@
+//! Where local variables are declared, and their names.
+
+use super::names::{bare, valid};
+use crate::dotnet::signature::Type;
+use crate::dotnet::tree::*;
+use crate::dotnet::Assembly;
+use std::collections::{BTreeSet, HashSet};
+
+/// What some code does first with a variable.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum First {
+    Nothing,
+    /// It has a value after this code, whatever happens.
+    Written,
+    /// It can be read before.
+    Read,
+}
+
+fn then(a: First, b: impl FnOnce() -> First) -> First {
+    if a == First::Nothing { b() } else { a }
+}
+
+/// One of several paths.
+fn either(all: impl IntoIterator<Item = First>) -> First {
+    let all: Vec<First> = all.into_iter().collect();
+    match () {
+        _ if all.contains(&First::Read) => First::Read,
+        _ if !all.is_empty() && all.iter().all(|f| *f == First::Written) => First::Written,
+        _ => First::Nothing,
+    }
+}
+
+fn in_expr(e: &Expr, v: VarId) -> First {
+    let is = |e: &Expr| e.kind == Kind::Var(v);
+    match &e.kind {
+        Kind::Var(w) if *w == v => First::Read,
+        Kind::Given(p) if is(p) => First::Written,
+        Kind::Both(a, b) if when_true(a, v) == First::Written => in_expr(a, v),
+        Kind::Both(a, b) | Kind::Either(a, b) | Kind::OrElse(a, b) => then(in_expr(a, v), || if in_expr(b, v) == First::Read { First::Read } else { First::Nothing }),
+        Kind::Choose(three) => then(in_expr(&three[0], v), || either([in_expr(&three[1], v), in_expr(&three[2], v)])),
+        _ => {
+            let mut first = First::Nothing;
+            for p in e.parts() {
+                first = then(first, || in_expr(p, v));
+            }
+            match &e.kind {
+                Kind::Assign(place, _) if is(place) => then(first, || First::Written),
+                Kind::Compound { target, .. } | Kind::Step { target, .. } if is(target) => First::Read,
+                _ => first,
+            }
+        }
+    }
+}
+
+/// The same, once a condition is known to be true.
+fn when_true(e: &Expr, v: VarId) -> First {
+    match &e.kind {
+        Kind::Both(a, b) => then(when_true(a, v), || when_true(b, v)),
+        _ => in_expr(e, v),
+    }
+}
+
+fn in_code(code: &[Stmt], v: VarId) -> First {
+    let mut first = First::Nothing;
+    for s in code {
+        first = then(first, || in_stmt(s, v));
+        if first != First::Nothing {
+            return first;
+        }
+        if s.ends() {
+            // Nothing after it matters.
+            return First::Written;
+        }
+    }
+    first
+}
+
+fn in_stmt(s: &Stmt, v: VarId) -> First {
+    // What runs only sometimes gives nothing for sure.
+    let maybe = |f: First| if f == First::Read { First::Read } else { First::Nothing };
+    match s {
+        Stmt::If(c, yes, no) => then(in_expr(c, v), || either([then(when_true(c, v), || in_code(yes, v)), in_code(no, v)])),
+        Stmt::While(c, body) => then(in_expr(c, v), || maybe(then(when_true(c, v), || in_code(body, v)))),
+        Stmt::DoWhile(body, c) => then(maybe(in_code(body, v)), || maybe(in_expr(c, v))),
+        Stmt::Loop(body) => maybe(in_code(body, v)),
+        Stmt::For(start, c, step, body) => {
+            let mut first = First::Nothing;
+            for e in start.iter().chain(c) {
+                first = then(first, || in_expr(e, v));
+            }
+            then(first, || maybe(either([in_code(body, v), either(step.iter().map(|e| in_expr(e, v)))])))
+        }
+        Stmt::Switch(e, sections) => then(in_expr(e, v), || {
+            let all = either(sections.iter().map(|s| in_code(&s.body, v)));
+            if sections.iter().any(|s| s.default) { all } else { maybe(all) }
+        }),
+        Stmt::Try { body, catches, finally, fault } => {
+            let answers: Vec<First> = catches.iter().map(|c| then(c.when.as_ref().map_or(First::Nothing, |w| in_expr(w, v)), || in_code(&c.body, v))).collect();
+            let all = either(std::iter::once(in_code(body, v)).chain(answers));
+            let last = finally.iter().chain(fault).map(|f| in_code(f, v)).fold(First::Nothing, |a, b| then(a, || b));
+            if all == First::Read || last == First::Read { First::Read } else { then(all, || last) }
+        }
+        Stmt::Fixed(_, e, body) => then(in_expr(e, v), || in_code(body, v)),
+        s => s.exprs().first().map_or(First::Nothing, |e| in_expr(e, v)),
+    }
+}
+
+/// The variables of a statement, those inside included.
+pub fn mentioned(s: &Stmt, out: &mut BTreeSet<VarId>) {
+    s.walk(&mut |s| {
+        for e in s.exprs() {
+            e.walk(&mut |e| {
+                if let Kind::Var(v) = e.kind {
+                    out.insert(v);
+                }
+            });
+        }
+        if let Stmt::Try { catches, .. } = s {
+            out.extend(catches.iter().filter_map(|c| c.var));
+        }
+        if let Stmt::Fixed(v, ..) | Stmt::Declare(v, _) = s {
+            out.insert(*v);
+        }
+    });
+}
+
+fn mentions(s: &Stmt, v: VarId) -> bool {
+    let mut all = BTreeSet::new();
+    mentioned(s, &mut all);
+    all.contains(&v)
+}
+
+/// The variable that a statement only gives a value to.
+fn given(s: &Stmt) -> Option<(VarId, &Expr)> {
+    match s {
+        Stmt::Do(Expr { kind: Kind::Assign(place, value), .. }) => if let Kind::Var(v) = place.kind { Some((v, value)) } else { None },
+        _ => None,
+    }
+}
+
+pub struct Places<'a> {
+    /// Jumps make the order of the statements unreliable.
+    pub jumps: bool,
+    /// Variables declared by a `for`.
+    pub in_for: BTreeSet<VarId>,
+    pub vars: &'a [Var],
+}
+
+impl Places<'_> {
+    /// Declares a variable as close as possible to its first use.
+    pub fn declare(&mut self, code: &mut Vec<Stmt>, v: VarId) {
+        let used: Vec<usize> = (0..code.len()).filter(|i| mentions(&code[*i], v)).collect();
+        let Some(&first) = used.first() else { return };
+        if !self.jumps && used.iter().all(|i| self.is_apart(&code[*i], v)) {
+            for i in used {
+                if let Stmt::For(start, ..) = &code[i] {
+                    if start.iter().any(|e| matches!(&e.kind, Kind::Assign(p, _) if p.kind == Kind::Var(v))) {
+                        self.in_for.insert(v);
+                        continue;
+                    }
+                }
+                for b in code[i].blocks_mut() {
+                    self.declare(b, v);
+                }
+            }
+            return;
+        }
+        let direct = given(&code[first]).is_some_and(|(w, value)| w == v && in_expr(value, v) == First::Nothing);
+        if direct && !self.jumps {
+            let Stmt::Do(Expr { kind: Kind::Assign(_, value), .. }) = std::mem::replace(&mut code[first], Stmt::Break) else { unreachable!() };
+            code[first] = Stmt::Declare(v, Some(*value));
+            return;
+        }
+        let is_ref = matches!(self.vars[v].ty, Type::Ref(_));
+        let known = !self.jumps && !is_ref && in_code(&code[first..], v) == First::Written;
+        let value = (!known).then(|| {
+            let ty = self.vars[v].ty.clone();
+            let kind = if is_ref { Kind::Helper("NullRef", Vec::new()) } else { Kind::Default };
+            Expr::new(kind, ty, 0)
+        });
+        code.insert(if self.jumps { 0 } else { first }, Stmt::Declare(v, value));
+    }
+
+    /// Whether what a statement does with a variable does not depend on what
+    /// comes before, and can have a variable of its own.
+    fn is_apart(&self, s: &Stmt, v: VarId) -> bool {
+        if let Stmt::For(start, c, step, body) = s {
+            if start.iter().any(|e| matches!(&e.kind, Kind::Assign(p, value) if p.kind == Kind::Var(v) && in_expr(value, v) == First::Nothing)) {
+                return !matches!(self.vars[v].ty, Type::Ref(_));
+            }
+            let _ = (c, step, body);
+        }
+        let own = s.exprs().iter().any(|e| in_expr(e, v) != First::Nothing || mentions_expr(e, v));
+        !own && !s.blocks().is_empty() && s.blocks().iter().all(|b| in_code(b, v) == First::Written || !b.iter().any(|s| mentions(s, v)))
+    }
+}
+
+fn mentions_expr(e: &Expr, v: VarId) -> bool {
+    let mut found = false;
+    e.walk(&mut |e| found |= e.kind == Kind::Var(v));
+    found
+}
+
+/// A name that tells what a variable contains.
+pub fn natural(a: &Assembly, t: &Type) -> String {
+    let name = match t {
+        Type::Bool => "flag",
+        Type::Char => "c",
+        Type::Text => "text",
+        Type::Object | Type::Null | Type::Unknown => "obj",
+        Type::Array(..) => "array",
+        Type::Pointer(_) | Type::Function(_) => "ptr",
+        Type::Ref(_) => "reference",
+        Type::Var(_) | Type::MethodVar(_) => "val",
+        Type::Named(id, _) => {
+            let name = valid(bare(a.names_of(*id).1).0);
+            if name.ends_with("Exception") {
+                return "ex".into();
+            }
+            // Interfaces start with an I that says nothing here.
+            let mut letters: Vec<char> = name.chars().filter(|c| *c != '_').collect();
+            if letters.len() > 2 && letters[0] == 'I' && letters[1].is_uppercase() {
+                letters.remove(0);
+            }
+            if letters.is_empty() {
+                return "value".into();
+            }
+            // `XMLReader` gives `xmlReader`.
+            let capitals = letters.iter().take_while(|c| c.is_uppercase()).count();
+            let lower = if capitals > 1 && capitals < letters.len() { capitals - 1 } else { capitals };
+            for l in &mut letters[..lower] {
+                *l = l.to_lowercase().next().unwrap_or(*l);
+            }
+            return letters.into_iter().collect();
+        }
+        _ => "num",
+    };
+    name.to_string()
+}
+
+/// A name that nothing else has.
+pub fn unique(wanted: &str, taken: &mut HashSet<String>) -> String {
+    let mut name = valid(wanted);
+    let mut n = 1;
+    while name.starts_with('@') || taken.contains(&name) {
+        n += 1;
+        name = format!("{}{n}", valid(wanted).trim_start_matches('@'));
+    }
+    taken.insert(name.clone());
+    name
+}

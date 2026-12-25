@@ -1,0 +1,80 @@
+//! The C# language pack. It writes .NET programs, whatever the language they
+//! come from: C#, Visual Basic and F# give the same intermediate code.
+
+mod body;
+mod coerce;
+mod declare;
+mod library;
+mod lines;
+mod locals;
+mod names;
+mod print;
+
+use super::{Detection, ManagedPack, Manifest};
+use crate::decompile::{Link, Output, SourceFile};
+use crate::dotnet::Assembly;
+use declare::{automatic, Declarer};
+use lines::Lines;
+use names::{space_name, Names};
+use std::collections::BTreeSet;
+
+pub struct CSharpPack;
+
+/// The file that has everything.
+pub const NAME: &str = "C#";
+pub const FILE: &str = "program.cs";
+
+impl ManagedPack for CSharpPack {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            name: NAME,
+            version: "1.0",
+            contract: super::CONTRACT,
+            architectures: &["any .NET processor"],
+            systems: &["Windows", "Linux"],
+        }
+    }
+
+    fn detect(&self, a: &Assembly) -> Detection {
+        let mut evidence = vec![format!("a .NET program, for the runtime {}", a.tables.version)];
+        let uses = |name: &str| a.libraries.iter().any(|l| l == name);
+        let score = if uses("Microsoft.VisualBasic") || uses("Microsoft.VisualBasic.Core") {
+            evidence.push("it uses the library of Visual Basic, so its source was probably in that language".into());
+            60
+        } else if uses("FSharp.Core") {
+            evidence.push("it uses the library of F#, so its source was probably in that language".into());
+            40
+        } else {
+            100
+        };
+        Detection { score, evidence }
+    }
+
+    fn write(&self, a: &Assembly, only: Option<&BTreeSet<usize>>) -> Output {
+        let mut names = Names::new(a);
+        let auto = automatic(a, &mut names);
+        let mut d = Declarer::new(a, &names, auto);
+        let mut code = Lines::default();
+        d.program(only, &mut code);
+        let mut about = Lines::default();
+        if only.is_none() {
+            d.assembly(&mut about);
+        }
+        let written = d.out;
+        let mut out = Lines::default();
+        for space in names.spaces.borrow().iter() {
+            out.line(&format!("using {};", space_name(space)));
+        }
+        for part in [about, code] {
+            if part.count > 0 {
+                out.space();
+                let start = out.count;
+                out.text.push_str(&part.text);
+                out.count += part.count;
+                out.methods.extend(part.methods.into_iter().map(|m| (m.0, m.1 + start, m.2)));
+                out.links.extend(part.links.into_iter().map(|l| Link { line: l.line + start, ..l }));
+            }
+        }
+        Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, calls: written.calls, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
+    }
+}

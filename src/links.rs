@@ -48,6 +48,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     });
     let view = View {
         program: program.project.program,
+        managed: false,
         summary,
         functions: functions.collect(),
         source,
@@ -175,6 +176,13 @@ pub fn calls(program: &Program, chosen: Option<&Function>, options: &Request) ->
         Some(f) => vec![f],
         None => program.own_functions().collect(),
     };
+    let shown: Vec<(u64, &str)> = shown.into_iter().map(|f| (f.addr, f.name.as_str())).collect();
+    let name = |a: u64| program.functions.get(&a).map_or(String::new(), |f| f.name.clone());
+    list_calls(&output, &shown, &name, options)
+}
+
+/// The calls of some functions, given by address and name.
+pub fn list_calls(output: &Output, shown: &[(u64, &str)], name: &dyn Fn(u64) -> String, options: &Request) -> Answer {
     let mut from: BTreeMap<u64, Vec<&Called>> = BTreeMap::new();
     let mut to: BTreeMap<u64, Vec<&Called>> = BTreeMap::new();
     for c in &output.calls {
@@ -183,23 +191,22 @@ pub fn calls(program: &Program, chosen: Option<&Function>, options: &Request) ->
             to.entry(t).or_default().push(c);
         }
     }
-    let name = |a: u64| program.functions.get(&a).map_or(String::new(), |f| f.name.clone());
     if options.json {
-        return json(Json::list(shown, |f| {
-            let calls = Json::list(list(&from, f.addr), |c| {
+        return json(Json::list(shown, |(addr, own)| {
+            let calls = Json::list(list(&from, *addr), |c| {
                 let mut fields = vec![("name", Json::text(&c.name)), ("site", Json::address(c.site))];
                 fields.extend(c.to.map(|t| ("address", Json::address(t))));
                 Json::Object(fields)
             });
-            let callers = Json::list(list(&to, f.addr), |c| {
+            let callers = Json::list(list(&to, *addr), |c| {
                 Json::Object(vec![("name", Json::text(name(c.from))), ("site", Json::address(c.site)), ("address", Json::address(c.from))])
             });
-            Json::Object(vec![("name", Json::text(&f.name)), ("address", Json::address(f.addr)), ("calls", calls), ("called_by", callers)])
+            Json::Object(vec![("name", Json::text(*own)), ("address", Json::address(*addr)), ("calls", calls), ("called_by", callers)])
         }));
     }
     let mut out = String::new();
-    for f in shown {
-        let _ = writeln!(out, "{}, at 0x{:x}", f.name, f.addr);
+    for (addr, own) in shown {
+        let _ = writeln!(out, "{own}, at 0x{addr:x}");
         // One line for each name, with every place.
         let mut write = |title: &str, items: Vec<(String, u64)>| {
             let mut sites: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -210,23 +217,24 @@ pub fn calls(program: &Program, chosen: Option<&Function>, options: &Request) ->
                 let _ = writeln!(out, "  {title:<10} {name} at {}", sites.join(", "));
             }
         };
-        write("calls", list(&from, f.addr).into_iter().map(|c| (c.name.clone(), c.site)).collect());
-        write("called by", list(&to, f.addr).into_iter().map(|c| (name(c.from), c.site)).collect());
+        write("calls", list(&from, *addr).into_iter().map(|c| (c.name.clone(), c.site)).collect());
+        write("called by", list(&to, *addr).into_iter().map(|c| (name(c.from), c.site)).collect());
         out.push('\n');
     }
     text(out)
 }
 
 /// Something that contains the text.
-struct Found {
-    kind: &'static str,
-    address: Option<u64>,
-    text: String,
+#[derive(Default)]
+pub struct Found {
+    pub kind: &'static str,
+    pub address: Option<u64>,
+    pub text: String,
     /// Functions that use it, or the one that contains it.
-    functions: Vec<String>,
+    pub functions: Vec<String>,
     /// The same, by address, for data.
-    users: Vec<u64>,
-    line: Option<usize>,
+    pub users: Vec<u64>,
+    pub line: Option<usize>,
 }
 
 pub fn search(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
@@ -242,6 +250,10 @@ pub fn search(program: &Program, chosen: Option<&Function>, options: &Request) -
         strings(program, &output, &wanted, &mut found);
     }
     lines(program, chosen, &output, &wanted, &mut found);
+    show_found(found, options)
+}
+
+pub fn show_found(found: Vec<Found>, options: &Request) -> Answer {
     if options.json {
         return json(Json::list(found, |f| {
             let mut fields = vec![("kind", Json::text(f.kind)), ("text", Json::text(f.text))];
@@ -484,7 +496,7 @@ fn lines(program: &Program, chosen: Option<&Function>, output: &Output, wanted: 
     }
 }
 
-fn shorten(text: &str) -> String {
+pub fn shorten(text: &str) -> String {
     match text.char_indices().nth(LONGEST) {
         Some((end, _)) => format!("{}...", &text[..end]),
         None => text.to_string(),

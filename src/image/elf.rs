@@ -148,7 +148,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         pointers: BTreeSet::new(),
         debug: BTreeMap::new(),
         build: Vec::new(),
-        dotnet: false,
+        dotnet: None,
         resources: Default::default(),
     };
 

@@ -1,0 +1,310 @@
+//! The commands for .NET programs. Their functions are methods, known by the
+//! address of their first instruction.
+
+use crate::commands::{json, text, Answer, Request, REPORT};
+use crate::json::Json;
+use crate::links::{list_calls, shorten, show_found, Found};
+use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, View};
+use bgh::decompile::{Output, SourceFile};
+use bgh::dotnet::Assembly;
+use bgh::image::Image;
+use bgh::packs;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+/// A method with code.
+struct Listed {
+    index: usize,
+    addr: u64,
+    name: String,
+}
+
+fn listed(a: &Assembly) -> Vec<Listed> {
+    let mut out: Vec<Listed> = (0..a.methods.len()).filter_map(|index| Some(Listed { index, addr: a.address(index)?, name: a.title(index) })).collect();
+    out.sort_by_key(|m| m.addr);
+    out
+}
+
+pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Request) -> Result<Answer, String> {
+    let a = Assembly::load(image)?;
+    if command == "identify" {
+        return Ok(identify(&a, options));
+    }
+    let all = listed(&a);
+    let chosen = options.function.map(|name| find(&all, name)).transpose()?;
+    let shown: Vec<&Listed> = all.iter().filter(|m| chosen.as_ref().is_none_or(|c| c.contains(&m.index))).collect();
+    Ok(match command {
+        "functions" => functions(&a, &shown, options),
+        "disasm" => disassemble(&a, &shown, options),
+        "decompile" => source(&a, packs::managed(&a).0.write(&a, chosen.as_ref()), options),
+        "calls" => {
+            // Any method can call the chosen one, so the whole program is needed.
+            let output = packs::managed(&a).0.write(&a, None);
+            let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
+            let shown: Vec<(u64, &str)> = shown.iter().map(|m| (m.addr, m.name.as_str())).collect();
+            list_calls(&output, &shown, &|at| names.get(&at).map_or(String::new(), |n| n.to_string()), options)
+        }
+        "search" => search(&a, &all, chosen.as_ref(), options)?,
+        "view" => Answer { data: View { program, ..view(&a, &all, options) }.encode(), ..Answer::default() },
+        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls` and `search` do")),
+    })
+}
+
+/// The texts of the source, with the place where the code first uses each, and
+/// the methods that do.
+fn strings(a: &Assembly, all: &[Listed]) -> Vec<ShownData> {
+    let mut found: BTreeMap<String, ShownData> = BTreeMap::new();
+    for m in all {
+        let Some(body) = a.body(m.index) else { continue };
+        for (at, value) in body.code.iter().filter_map(|i| Some((body.addr + u64::from(i.at), a.string_of(i)?))) {
+            let text = shorten(&format!("{:?}", String::from_utf16_lossy(&value)));
+            let data = found.entry(text.clone()).or_insert(ShownData { addr: at, text, users: Vec::new() });
+            if data.users.last() != Some(&m.addr) {
+                data.users.push(m.addr);
+            }
+        }
+    }
+    let mut out: Vec<ShownData> = found.into_values().collect();
+    out.sort_by_key(|d| d.addr);
+    out
+}
+
+fn search(a: &Assembly, all: &[Listed], chosen: Option<&BTreeSet<usize>>, options: &Request) -> Result<Answer, String> {
+    let wanted = options.text.to_lowercase();
+    if wanted.is_empty() {
+        return Err("which text?".into());
+    }
+    let matches = |t: &str| t.to_lowercase().contains(&wanted);
+    let output = packs::managed(a).0.write(a, chosen);
+    let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
+    let mut found = Vec::new();
+    if chosen.is_none() {
+        let mut callers: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        let mut callers_of_own: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+        for c in output.calls.iter().filter(|c| matches(&c.name)) {
+            let place = match c.to.filter(|to| names.contains_key(to)) {
+                Some(to) => callers_of_own.entry(to).or_default(),
+                None => callers.entry(&c.name).or_default(),
+            };
+            place.extend(names.get(&c.from).map(|n| n.to_string()));
+        }
+        for m in all.iter().filter(|m| matches(&m.name)) {
+            let functions = callers_of_own.remove(&m.addr).unwrap_or_default().into_iter().collect();
+            found.push(Found { kind: "function", address: Some(m.addr), text: m.name.clone(), functions, ..Found::default() });
+        }
+        for (name, functions) in callers {
+            found.push(Found { kind: "library", text: name.into(), functions: functions.into_iter().collect(), ..Found::default() });
+        }
+        for s in strings(a, all).into_iter().filter(|s| matches(&s.text)) {
+            let functions = s.users.iter().filter_map(|u| names.get(u)).map(|n| n.to_string()).collect();
+            found.push(Found { kind: "string", address: Some(s.addr), text: s.text, functions, ..Found::default() });
+        }
+    }
+    let places: BTreeMap<usize, (usize, u64)> = output.places.iter().map(|(at, (first, count))| (*first, (first + count, *at))).collect();
+    for file in &output.files {
+        let links: BTreeMap<usize, &Vec<u64>> = file.links.iter().map(|l| (l.line - 1, &l.addresses)).collect();
+        for (i, line) in file.text.lines().enumerate().filter(|(_, l)| matches(l)) {
+            let owner = places.range(..=i).next_back().filter(|p| i < p.1 .0).and_then(|p| names.get(&p.1 .1));
+            found.push(Found {
+                kind: "line",
+                address: links.get(&i).and_then(|l| l.first().copied()),
+                text: shorten(line.trim()),
+                functions: owner.map(|n| n.to_string()).into_iter().collect(),
+                line: Some(i + 1),
+                ..Found::default()
+            });
+        }
+    }
+    Ok(show_found(found, options))
+}
+
+/// Everything the window shows.
+fn view(a: &Assembly, all: &[Listed], options: &Request) -> View {
+    let summary = identify(a, options).text;
+    let mut output = packs::managed(a).0.write(a, None);
+    let entry = a.entry.and_then(|e| a.address(e));
+    let functions = all.iter().map(|m| ShownFunction {
+        addr: m.addr,
+        name: m.name.clone(),
+        found: if entry == Some(m.addr) { "entry point" } else { FOUND }.into(),
+        own: true,
+        lines: output.places.get(&m.addr).copied().unwrap_or_default(),
+        code: code(a, m.index).into_iter().map(|(addr, text, target)| ShownInsn { addr, text, target }).collect(),
+    });
+    let functions: Vec<ShownFunction> = functions.collect();
+    let source = output.files.pop();
+    let (source, links) = source.map(|f| (f.text, f.links)).unwrap_or_default();
+    View {
+        managed: true,
+        summary,
+        functions,
+        source,
+        links: links.into_iter().map(|l| (l.line - 1, l.addresses)).collect(),
+        strings: strings(a, all),
+        calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
+        ..View::default()
+    }
+}
+
+/// The methods that a name or an address means. Several can share a name.
+fn find(all: &[Listed], name: &str) -> Result<BTreeSet<usize>, String> {
+    let number = name.strip_prefix("0x").and_then(|n| u64::from_str_radix(n, 16).ok());
+    let matches = |m: &&Listed| match number {
+        Some(n) => m.addr == n,
+        None => m.name == name || m.name.strip_suffix(name).is_some_and(|before| before.ends_with('.')),
+    };
+    let found: BTreeSet<usize> = all.iter().filter(matches).map(|m| m.index).collect();
+    if found.is_empty() { Err(format!("no function `{name}`. `bgh functions` lists them")) } else { Ok(found) }
+}
+
+fn identify(a: &Assembly, options: &Request) -> Answer {
+    let (pack, found) = packs::managed(a);
+    let language = pack.manifest().name;
+    let processor = a.processor().map_or("any".into(), |p| p.describe());
+    let methods = a.methods.iter().filter(|m| m.body.is_some()).count();
+    let types = a.types.len();
+    if options.json {
+        return json(Json::Object(vec![
+            ("format", Json::text(a.image.format.describe())),
+            ("architecture", Json::text(&processor)),
+            ("library", Json::Bool(a.entry.is_none())),
+            ("dotnet", Json::Bool(true)),
+            ("name", Json::text(&a.name)),
+            ("runtime", Json::text(&a.tables.version)),
+            ("language", Json::text(language)),
+            ("confidence", Json::Number(found.score.into())),
+            ("evidence", Json::list(found.evidence, Json::text)),
+            ("types", Json::Number(types as u64)),
+            ("methods", Json::Number(methods as u64)),
+            ("libraries", Json::list(&a.libraries, Json::text)),
+        ]));
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "Format        {} {}", a.image.format.describe(), if a.entry.is_none() { "library" } else { "program" });
+    let _ = writeln!(out, "Name          {}", a.name);
+    let _ = writeln!(out, "Architecture  {processor}");
+    if let Some(e) = a.entry {
+        let _ = writeln!(out, "Entry point   {}", a.title(e));
+    }
+    let _ = writeln!(out, "Language      {language} ({}% sure)", found.score);
+    for e in &found.evidence {
+        let _ = writeln!(out, "              {e}");
+    }
+    let _ = writeln!(out, "Contents      {types} types, {methods} methods with code");
+    let _ = writeln!(out, "Libraries     {}", if a.libraries.is_empty() { "none".into() } else { a.libraries.join(", ") });
+    text(out)
+}
+
+fn functions(a: &Assembly, shown: &[&Listed], options: &Request) -> Answer {
+    let count = |m: &Listed| a.body(m.index).map_or(0, |b| b.code.len());
+    if options.json {
+        return json(Json::list(shown, |m| {
+            Json::Object(vec![
+                ("name", Json::text(&m.name)),
+                ("address", Json::address(m.addr)),
+                ("instructions", Json::Number(count(m) as u64)),
+                ("found_by", Json::text(FOUND)),
+                ("runtime", Json::Bool(false)),
+                ("library", Json::Bool(false)),
+            ])
+        }));
+    }
+    let mut out = String::new();
+    for m in shown {
+        let _ = writeln!(out, "0x{:<12x} {:>6} instructions  {}", m.addr, count(m), m.name);
+    }
+    text(out)
+}
+
+/// How methods are found: the program lists them.
+const FOUND: &str = "metadata";
+
+/// The instructions of a method: address, text, and the method that it calls.
+fn code(a: &Assembly, method: usize) -> Vec<(u64, String, Option<u64>)> {
+    use bgh::dotnet::{code::Operand, Member};
+    let Some(body) = a.body(method) else { return Vec::new() };
+    let target = |o: &Operand| match o {
+        Operand::Token(t) => match a.member(*t) {
+            Some(Member::Method(m)) => m.own.and_then(|m| a.address(m)),
+            _ => None,
+        },
+        _ => None,
+    };
+    body.code.iter().map(|i| (body.addr + u64::from(i.at), a.show(body.addr, i), target(&i.operand))).collect()
+}
+
+fn disassemble(a: &Assembly, shown: &[&Listed], options: &Request) -> Answer {
+    if options.json {
+        return json(Json::list(shown, |m| {
+            let code = Json::list(code(a, m.index), |(at, text, _)| Json::Object(vec![("address", Json::address(at)), ("text", Json::text(text))]));
+            Json::Object(vec![("name", Json::text(&m.name)), ("address", Json::address(m.addr)), ("code", code)])
+        }));
+    }
+    let mut out = String::new();
+    for m in shown {
+        let _ = writeln!(out, "{}:", m.name);
+        for (at, text, _) in code(a, m.index) {
+            let _ = writeln!(out, "  0x{at:x}  {text}");
+        }
+        out.push('\n');
+    }
+    text(out)
+}
+
+fn source(a: &Assembly, output: Output, options: &Request) -> Answer {
+    let total = output.functions.len();
+    let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
+    let report = vec![
+        ("tool", Json::text(concat!("bgh ", env!("CARGO_PKG_VERSION")))),
+        ("language", Json::text(packs::managed(a).0.manifest().name)),
+        (
+            "functions",
+            Json::list(&output.functions, |f| {
+                Json::Object(vec![
+                    ("name", Json::text(&f.name)),
+                    ("address", Json::address(f.addr)),
+                    ("level", Json::text(f.level)),
+                    ("notes", Json::list(&f.notes, Json::text)),
+                    ("gotos", Json::Number(f.gotos as u64)),
+                ])
+            }),
+        ),
+    ];
+    let report = format!("{}\n", Json::Object(report));
+    let text = if options.json {
+        report.clone()
+    } else {
+        let rest = total - complete;
+        let others = if rest > 0 { format!(" {rest} are incomplete; {REPORT} says why.") } else { String::new() };
+        let jumps = output.functions.iter().filter(|f| f.gotos > 0).count();
+        let jumps = if jumps > 0 { format!(" {jumps} use goto.") } else { String::new() };
+        format!("{total} functions written.{jumps}{others}\n")
+    };
+    let shown = |f: SourceFile| if options.asm { with_code(a, &f) } else { f.text };
+    let mut files: Vec<(String, String)> = output.files.into_iter().map(|f| (f.name.clone(), shown(f))).collect();
+    files.push((REPORT.to_string(), report));
+    Answer { text, files, ..Answer::default() }
+}
+
+/// The source with the intermediate code of each line under it.
+fn with_code(a: &Assembly, file: &SourceFile) -> String {
+    let known: BTreeMap<u64, String> = listed(a).iter().flat_map(|m| code(a, m.index)).map(|(at, text, _)| (at, text)).collect();
+    let starts: BTreeSet<u64> = listed(a).iter().map(|m| m.addr).collect();
+    let links: BTreeMap<usize, &Vec<u64>> = file.links.iter().map(|l| (l.line, &l.addresses)).collect();
+    let mut out = String::with_capacity(file.text.len() * 2);
+    for (i, line) in file.text.lines().enumerate() {
+        let _ = writeln!(out, "{line}");
+        let Some(addresses) = links.get(&(i + 1)) else { continue };
+        // The first line of a method says nothing more than its address.
+        if addresses.iter().all(|a| starts.contains(a)) && !line.ends_with(';') {
+            continue;
+        }
+        let pad: String = line.chars().take_while(|c| *c == ' ').collect();
+        for at in *addresses {
+            if let Some(insn) = known.get(at) {
+                let _ = writeln!(out, "{pad}//   0x{at:x}  {insn}");
+            }
+        }
+    }
+    out
+}

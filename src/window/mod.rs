@@ -9,6 +9,7 @@ mod files;
 mod tests;
 
 use crate::view::{Finding, View};
+use bgh::packs::MANAGED_SOURCE;
 use bgh::project::Project;
 use code::{Kind, Word};
 use document::{Document, Hit, Page, MOST_HITS};
@@ -417,10 +418,14 @@ impl App {
             self.exporting = Some(Exporting { since: Instant::now(), stop, answer });
             return;
         }
-        let files = [("program.c".to_string(), d.view.source.clone()), ("program.h".to_string(), d.view.header.clone())];
+        let files = if d.view.managed {
+            vec![(MANAGED_SOURCE.1.to_string(), d.view.source.clone())]
+        } else {
+            vec![("program.c".to_string(), d.view.source.clone()), ("program.h".to_string(), d.view.header.clone())]
+        };
         self.error = crate::save(&folder, &files, true).err();
         if self.error.is_none() {
-            self.exported = Some(format!("The C was written\nIn {}", folder.display()));
+            self.exported = Some(format!("The {} was written\nIn {}", language(d), folder.display()));
         }
     }
 
@@ -508,6 +513,12 @@ impl App {
     }
 
     fn proceed(&mut self, ctx: &egui::Context, action: Action) {
+        let managed = self.document.as_ref().is_some_and(|d| d.view.managed);
+        let action = match action {
+            Action::Ask(_) | Action::Structures if managed => Action::Refuse(NO_CHANGES),
+            Action::Alone(_) if managed => Action::Refuse("only the whole source of a .NET program can be exported for now"),
+            a => a,
+        };
         match action {
             Action::Browse(purpose) => {
                 self.after_save = None;
@@ -633,6 +644,9 @@ impl App {
             if let Some(d) = &self.document {
                 let line = self.lines.first().copied().unwrap_or(0);
                 let [rename, declare, comment] = asked;
+                if d.view.managed && (rename || declare || comment) {
+                    actions.push(Action::Refuse(NO_CHANGES));
+                }
                 let wanted = wishes(d, self.page, line, self.word.as_ref(), &self.edit.project);
                 actions.extend(wanted.rename.filter(|_| rename).map(Action::Ask));
                 actions.extend(wanted.declare.filter(|_| declare));
@@ -725,7 +739,7 @@ impl App {
                 actions.push(Action::Forward);
             }
             if self.document.is_some() {
-                let field = ui.add(egui::TextEdit::singleline(&mut self.wanted).hint_text("Search names, strings and C").desired_width(260.0));
+                let field = ui.add(egui::TextEdit::singleline(&mut self.wanted).hint_text("Search names, strings and source").desired_width(260.0));
                 if std::mem::take(&mut self.focus_search) {
                     field.request_focus();
                 }
@@ -766,7 +780,8 @@ impl App {
         entry(open, "Save the project", "Ctrl+S", Action::Save);
         entry(open, "Save the project as…", "", Action::Browse(Purpose::SaveProject));
         entry(project, "Close the project", "", Action::CloseProject);
-        entry(open && !self.stale, "Export the C…", "", Action::Browse(Purpose::Export));
+        let export = format!("Export the {}…", self.document.as_ref().map_or("C", language));
+        entry(open && !self.stale, &export, "", Action::Browse(Purpose::Export));
         entry(open && !self.stale, "Export for an AI…", "", Action::Alone(Part { option: "", value: String::new(), for_ai: true }));
     }
 
@@ -841,7 +856,7 @@ impl App {
             self.listed_for = Some(asked);
         }
         ui.label(RichText::new(format!("{} functions", self.listed.len())).weak());
-        if ui.selectable_label(self.page == Page::Data, "Data and types").clicked() {
+        if ui.selectable_label(self.page == Page::Data, d.everything()).clicked() {
             actions.push(Action::Go(Page::Data, None));
         }
         ui.separator();
@@ -896,16 +911,19 @@ impl App {
         });
         ui.separator();
         if count == 0 {
-            ui.label("This function belongs to a library or to the compiler, so no C is made for it. Its machine code is on the right.");
+            ui.label(if d.view.managed {
+                "The compiler added this method by itself, so it is not in the source. Its code is on the right."
+            } else {
+                "This function belongs to a library or to the compiler, so no C is made for it. Its machine code is on the right."
+            });
             return;
         }
-        let is_function = |w: &str| d.named(w).is_some();
         let digits = count.to_string().len();
         let (page, lines) = (self.page, &self.lines);
         let (word, opened, project) = (&mut self.word, &mut self.menu, &self.edit.project);
         rows(ui, ("c", page_id(page)), count, self.show_line.take(), |ui, line| {
             let text = shortened(d.line(page, line));
-            let parts = code::parts(&text, &is_function);
+            let parts = code::parts_of(&text, d.view.managed, &|w| d.target(page, line, w).is_some());
             let marked = word.as_ref().filter(|w| !w.member).map(|w| w.text.as_str());
             let (answer, under) = row(ui, &format!("{:>digits$}", line + 1), &parts, lines.contains(&line), marked);
             let name = under.and_then(|c| code::name_at(&parts, c));
@@ -921,7 +939,7 @@ impl App {
                 }
             });
             if answer.clicked() {
-                let target = name.as_ref().filter(|w| !w.member).and_then(|w| d.named(&w.text));
+                let target = name.as_ref().filter(|w| !w.member || d.view.managed).and_then(|w| d.target(page, line, &w.text));
                 // The name of the function in its own first line leads nowhere.
                 actions.push(match target {
                     Some(f) if page != Page::Function(f) => Action::Go(Page::Function(f), None),
@@ -940,7 +958,7 @@ impl App {
         };
         let function = &d.view.functions[f];
         ui.horizontal(|ui| {
-            ui.strong("Machine code");
+            ui.strong(if d.view.managed { "Intermediate code" } else { "Machine code" });
             ui.label(RichText::new(format!("0x{:x}, found by: {}", function.addr, function.found)).weak());
         });
         ui.separator();
@@ -975,6 +993,9 @@ impl App {
         });
         ui.separator();
         match self.tab {
+            Tab::Features | Tab::Triggers | Tab::Behaviours if d.view.managed => {
+                ui.label("Features, menus and behaviours are not searched in .NET programs yet.");
+            }
             Tab::Calls => calls(ui, d, self.page, actions),
             Tab::Features => features(ui, d, &mut self.feature, actions),
             Tab::Triggers if d.view.triggers.is_empty() => {
@@ -1029,6 +1050,7 @@ fn left(ui: &mut Ui, height: f32, button: egui::Button) -> egui::Response {
 }
 
 /// What can be changed at a place.
+#[derive(Default)]
 struct Wishes {
     rename: Option<Question>,
     declare: Option<Action>,
@@ -1039,7 +1061,17 @@ struct Wishes {
     alone: Option<u64>,
 }
 
+const NO_CHANGES: &str = "names and comments of .NET programs cannot be changed yet";
+
+/// The language of the source that the window shows.
+fn language(d: &Document) -> &'static str {
+    if d.view.managed { MANAGED_SOURCE.0 } else { "C" }
+}
+
 fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &Project) -> Wishes {
+    if d.view.managed {
+        return Wishes::default();
+    }
     let own = match page {
         Page::Function(f) => Some(Target::Function(d.view.functions[f].addr)),
         Page::Data => None,
@@ -1311,7 +1343,7 @@ fn results(ui: &mut Ui, d: &Document, hits: &[Hit], actions: &mut Vec<Action>) {
         let hit = &hits[i];
         let label = format!("{:<9}{:<36.35}", hit.kind, hit.place);
         let text = shortened(&hit.text.replace('\n', " "));
-        if row(ui, &label, &code::parts(&text, &functions), false, None).0.clicked() {
+        if row(ui, &label, &code::parts_of(&text, d.view.managed, &functions), false, None).0.clicked() {
             actions.push(Action::Go(hit.page, hit.line));
         }
     });

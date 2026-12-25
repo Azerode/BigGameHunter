@@ -4,6 +4,7 @@ mod bundle;
 mod commands;
 mod json;
 mod links;
+mod managed;
 mod sandbox;
 // Without the window, nobody reads the answer.
 #[cfg_attr(not(feature = "window"), allow(dead_code))]
@@ -17,7 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const HELP: &str = "\
-BigGameHunter turns compiled programs into C that people can read.
+BigGameHunter turns compiled programs into C that people can read, and
+.NET programs into their own language.
 
 Usage:
   bgh                               open the window; `bgh FILE` opens it with a program
@@ -25,7 +27,7 @@ Usage:
   bgh identify FILE                 format, architecture, sections and language
   bgh functions FILE                every function found, and how it was found
   bgh disasm FILE --function NAME   machine code of one function
-  bgh decompile FILE --out DIR      write the C source into DIR
+  bgh decompile FILE --out DIR      write the source into DIR
   bgh calls FILE                    who calls what, with the address of each call
   bgh features FILE                 what the program does: files, network, cryptography
                                     and others, with the evidence
@@ -38,7 +40,7 @@ Usage:
                                     --feature ID, --trigger ID or --function NAME
                                     With --for-ai, a folder that an AI can work from: all
                                     of the program, or one of these, in small parts
-  bgh search FILE TEXT              look for a text in names, strings and C
+  bgh search FILE TEXT              look for a text in names, strings and the source
   bgh packs list                    supported languages
   bgh signatures LIBRARY... --out FILE
                                     learn to recognise static libraries (.a, .lib)
@@ -62,7 +64,8 @@ Options:
   --name NAME         name of the library, for `bgh signatures`
   --asm               write the machine code of each line under it, in comments
   --all               also show functions of libraries and those added by the compiler
-  --out DIR           where `decompile` and `export` write; without it, C goes to the screen
+  --out DIR           where `decompile` and `export` write; without it, the
+                      source goes to the screen
   --force             replace files that exist
   --json              answer in JSON
   --time-limit N      stop the analysis after N seconds (default 300)
