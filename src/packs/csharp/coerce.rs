@@ -222,6 +222,13 @@ impl Typer<'_> {
                 let wanted = m.used().params;
                 self.arguments(args, &wanted);
             }
+            Kind::Interpolated(pieces) => {
+                for p in pieces {
+                    if let Piece::Value { value, ty, .. } = p {
+                        self.settle(value, ty);
+                    }
+                }
+            }
             Kind::CallPointer(_, s, args) => {
                 let wanted = s.params.clone();
                 self.arguments(args, &wanted);

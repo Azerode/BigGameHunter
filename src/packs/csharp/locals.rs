@@ -54,7 +54,7 @@ fn in_expr(e: &Expr, v: Wanted) -> First {
             }
         }
         Kind::Both(a, b) if when_true(a, v) == First::Written => in_expr(a, v),
-        Kind::Both(a, b) | Kind::Either(a, b) | Kind::OrElse(a, b) => then(in_expr(a, v), || if in_expr(b, v) == First::Read { First::Read } else { First::Nothing }),
+        Kind::Both(a, b) | Kind::Either(a, b) | Kind::OrElse(a, b) | Kind::Unless(a, b) => then(in_expr(a, v), || if in_expr(b, v) == First::Read { First::Read } else { First::Nothing }),
         Kind::Choose(three) => then(in_expr(&three[0], v), || either([in_expr(&three[1], v), in_expr(&three[2], v)])),
         _ => {
             let mut first = First::Nothing;

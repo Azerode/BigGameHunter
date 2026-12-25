@@ -48,10 +48,10 @@ enum Place {
 }
 
 pub struct Simplifier<'a, 'b> {
-    a: &'a Assembly<'b>,
-    vars: Vec<Var>,
-    uses: Vec<u32>,
-    defs: Vec<u32>,
+    pub(super) a: &'a Assembly<'b>,
+    pub(super) vars: Vec<Var>,
+    pub(super) uses: Vec<u32>,
+    pub(super) defs: Vec<u32>,
 }
 
 /// Larger arrays are not written with their content.
@@ -60,24 +60,39 @@ const LARGEST_ARRAY: i64 = 1 << 20;
 pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) {
     let count = lifted.vars.len();
     let mut s = Simplifier { a, vars: std::mem::take(&mut lifted.vars), uses: vec![0; count], defs: vec![0; count] };
+    lifted.blocks.values_mut().flat_map(|b| &mut b.stmts).for_each(|e| s.made_in_place(e));
     s.recount(lifted);
     s.copies(lifted);
+    s.addresses(lifted);
+    s.alone(lifted);
     let regions: BTreeMap<u32, Vec<usize>> = lifted.blocks.keys().map(|at| (*at, regions(body, *at))).collect();
     s.split(body, lifted, &regions);
     s.temporaries();
+    s.empty(lifted);
     s.numbers(lifted);
     for b in lifted.blocks.values_mut() {
         s.tidy(&mut b.stmts, Some(&mut b.end));
     }
     thread(body, lifted, &regions);
     s.drop_unreachable(lifted);
-    while s.join_blocks(lifted, &regions) {}
+    loop {
+        while s.join_blocks(lifted, &regions) {}
+        let before = lifted.blocks.values().map(|b| b.stmts.len()).sum::<usize>();
+        s.copies(lifted);
+        s.addresses(lifted);
+        let fewer = lifted.blocks.values().map(|b| b.stmts.len()).sum::<usize>() < before;
+        if !s.structures(lifted, &regions) && !fewer {
+            break;
+        }
+        s.tidy_all(lifted);
+    }
     s.share_returns(lifted);
     while s.join_blocks(lifted, &regions) || *returns == Type::Bool && s.join_answers(lifted, &regions) {}
     for e in lifted.blocks.values_mut().flat_map(|b| b.stmts.iter_mut().chain(b.end.expr_mut())) {
         combined(a, e);
         s.compound(e);
     }
+    s.copied_with(lifted);
     s.returned(lifted);
     s.kept(lifted);
     lifted.vars = s.vars;
@@ -176,7 +191,7 @@ pub fn same(a: &Expr, b: &Expr) -> bool {
 }
 
 /// The slot that a statement fills, and its value.
-fn filled(e: &Expr) -> Option<(VarId, &Expr)> {
+pub(super) fn filled(e: &Expr) -> Option<(VarId, &Expr)> {
     match &e.kind {
         Kind::Assign(place, value) => match place.kind {
             Kind::Var(v) => Some((v, value)),
@@ -204,7 +219,7 @@ impl Simplifier<'_, '_> {
         }
     }
 
-    fn is_slot(&self, v: VarId) -> bool {
+    pub(super) fn is_slot(&self, v: VarId) -> bool {
         self.vars[v].origin == Origin::Slot
     }
 
@@ -246,8 +261,99 @@ impl Simplifier<'_, '_> {
         self.recount(lifted);
     }
 
+    /// The address of a variable is the same everywhere: slots that only keep
+    /// one are not needed.
+    fn addresses(&mut self, lifted: &mut Lifted) {
+        let mut known: BTreeMap<VarId, Expr> = BTreeMap::new();
+        for e in lifted.blocks.values().flat_map(|b| &b.stmts) {
+            if let Some((v, value @ Expr { kind: Kind::Address(place), .. })) = filled(e) {
+                if self.is_slot(v) && self.defs[v] == 1 && matches!(place.kind, Kind::Var(_)) {
+                    known.insert(v, value.clone());
+                }
+            }
+        }
+        if known.is_empty() {
+            return;
+        }
+        fn replace(e: &mut Expr, known: &BTreeMap<VarId, Expr>) {
+            e.parts_mut().into_iter().for_each(|p| replace(p, known));
+            if let Some(value) = if let Kind::Var(v) = &e.kind { known.get(v) } else { None } {
+                *e = value.clone();
+            }
+        }
+        for b in lifted.blocks.values_mut() {
+            b.stmts.retain(|e| filled(e).is_none_or(|(v, _)| !known.contains_key(&v)));
+            for e in b.stmts.iter_mut().chain(b.end.expr_mut()) {
+                replace(e, &known);
+                clean(e);
+            }
+        }
+        self.recount(lifted);
+    }
+
+    /// A structure that its constructor fills where it is: `v = new T()`.
+    fn made_in_place(&self, e: &mut Expr) {
+        let Kind::Call(c) = &mut e.kind else { return };
+        let Some(Expr { kind: Kind::Var(v), ty, .. }) = &c.object else { return };
+        let (v, ty) = (*v, ty.clone());
+        let var = &self.vars[v];
+        if c.method.name != ".ctor" || !matches!(var.origin, Origin::Local(_)) || var.ty != c.method.owner || c.args.iter().any(|a| uses_var(a, v)) {
+            return;
+        }
+        let new = Expr::new(Kind::New(c.method.clone().into(), std::mem::take(&mut c.args)), ty.clone(), e.at);
+        *e = Expr::new(Kind::Assign(Expr::new(Kind::Var(v), ty.clone(), e.at).boxed(), new.boxed()), ty, e.at);
+    }
+
+    /// The code takes the address of some variables only to fill them: nobody
+    /// else knows them.
+    fn alone(&mut self, lifted: &Lifted) {
+        fn known(e: &Expr, out: &mut BTreeSet<VarId>) {
+            let mut place = match &e.kind {
+                Kind::Address(p) | Kind::Given(p) | Kind::Field(Some(p), _) => Some(&**p),
+                Kind::Call(c) => c.object.as_ref(),
+                Kind::Property(p) => p.object.as_ref(),
+                _ => None,
+            };
+            while let Some(p) = place {
+                place = match &p.kind {
+                    Kind::Var(v) => {
+                        out.insert(*v);
+                        None
+                    }
+                    Kind::Field(Some(o), _) | Kind::Address(o) | Kind::Deref(o) | Kind::Convert { from: o, .. } | Kind::Cast(o) => Some(o),
+                    _ => None,
+                };
+            }
+        }
+        let mut all = BTreeSet::new();
+        for e in lifted.blocks.values().flat_map(|b| b.stmts.iter().chain(b.end.expr())) {
+            e.walk(&mut |e| {
+                known(e, &mut all);
+                if let Kind::Assign(place, _) | Kind::Compound { target: place, .. } | Kind::Step { target: place, .. } = &e.kind {
+                    known(place, &mut all);
+                }
+            });
+        }
+        for (v, var) in self.vars.iter_mut().enumerate() {
+            // Those of the function around this one are not here.
+            let is_here = self.defs[v] + self.uses[v] > 0;
+            var.shared &= !is_here || var.captured || !matches!(var.origin, Origin::Local(_)) || all.contains(&v);
+        }
+    }
+
+    /// An empty structure is made in a variable, because no instruction makes
+    /// one directly.
+    fn empty(&mut self, lifted: &Lifted) {
+        for (v, value) in lifted.blocks.values().flat_map(|b| &b.stmts).filter_map(filled) {
+            let var = &mut self.vars[v];
+            if value.kind == Kind::Default && !var.shared && !var.captured && self.defs[v] == 1 && self.uses[v] == 1 && matches!(var.origin, Origin::Local(_)) {
+                var.origin = Origin::Slot;
+            }
+        }
+    }
+
     /// Counts again how many times each variable is read and written.
-    fn recount(&mut self, lifted: &Lifted) {
+    pub(super) fn recount(&mut self, lifted: &Lifted) {
         self.uses = vec![0; self.vars.len()];
         self.defs = vec![0; self.vars.len()];
         lifted.caught.values().for_each(|v| self.defs[*v] += 1);
@@ -454,9 +560,15 @@ impl Simplifier<'_, '_> {
         for e in lifted.blocks.values_mut().flat_map(|b| &mut b.stmts) {
             let Kind::Assign(place, value) = &mut e.kind else { continue };
             let Some(v) = (if let Kind::Var(v) = place.kind { Some(v) } else { None }).filter(|v| objects.contains(v)) else { continue };
-            // A structure must stay in a variable that its method can change.
+            // A structure must stay in a variable that its method can change,
+            // unless nobody else could see the change.
+            let is_new = match &value.kind {
+                Kind::Call(_) | Kind::Property(_) => true,
+                Kind::Var(from) => self.vars[*from].origin == Origin::Slot && self.defs[*from] == 1 && self.uses[*from] == 1,
+                _ => false,
+            };
             let var = &mut self.vars[v];
-            if var.ty.is_primitive() || matches!(var.ty, Type::Named(super::signature::TypeId::Own(i), _) if self.a.is_enum(i)) {
+            if is_new || var.ty.is_primitive() || matches!(var.ty, Type::Named(super::signature::TypeId::Own(i), _) if self.a.is_enum(i)) {
                 (var.origin, var.shared) = (Origin::Slot, false);
                 **value = as_kept(&var.ty, std::mem::replace(value, Expr::int(0, 0)));
             }
@@ -505,6 +617,10 @@ impl Simplifier<'_, '_> {
 
     fn effects(&self, e: &Expr) -> Effects {
         let mut out = Effects::default();
+        // The place of a variable is known without looking into it.
+        if matches!(&e.kind, Kind::Address(p) if matches!(p.kind, Kind::Var(_))) {
+            return out;
+        }
         for p in e.parts() {
             out.add(&self.effects(p));
         }
@@ -533,7 +649,7 @@ impl Simplifier<'_, '_> {
             // A function that is made here runs later.
             Kind::New(_, args) if matches!(args[..], [Expr { kind: Kind::Lambda(_), .. }]) => {}
             Kind::Opens(_) => out.writes_memory = true,
-            Kind::Property(_) | Kind::Call(_) | Kind::CallPointer(..) | Kind::New(..) | Kind::StackAlloc(_) | Kind::Await(_) | Kind::Yield(_) => (out.reads_memory, out.writes_memory) = (true, true),
+            Kind::Property(_) | Kind::Call(_) | Kind::CallPointer(..) | Kind::New(..) | Kind::StackAlloc(_) | Kind::Await(_) | Kind::Yield(_) | Kind::Filled(..) | Kind::Interpolated(_) => (out.reads_memory, out.writes_memory) = (true, true),
             Kind::Helper(name, _) if name.starts_with("__") => {}
             Kind::Helper(..) | Kind::Lost(_) => (out.reads_memory, out.writes_memory) = (true, true),
             Kind::Binary { op, checked, .. } if *checked || matches!(op, Op::Div | Op::Rem) => out.reads_memory = true,
@@ -564,8 +680,20 @@ impl Simplifier<'_, '_> {
             before.add(&self.effects(target));
             return self.find(value, wanted, moving, before);
         }
-        let lazy = matches!(e.kind, Kind::Both(..) | Kind::Either(..) | Kind::OrElse(..) | Kind::Choose(_));
+        let lazy = matches!(e.kind, Kind::Both(..) | Kind::Either(..) | Kind::OrElse(..) | Kind::Unless(..) | Kind::Choose(_));
+        // The address of a structure is known before the values that its method
+        // takes, but the method reads it later.
+        let in_place = |p: &Expr| matches!(p.kind, Kind::Var(v) if v != wanted && self.a.is_value(&self.vars[v].ty) == Some(true));
+        let by_address = match &e.kind {
+            Kind::Call(c) => c.object.as_ref().is_some_and(in_place),
+            Kind::Property(p) => p.object.as_ref().is_some_and(in_place),
+            Kind::Address(p) | Kind::Given(p) => in_place(p),
+            _ => false,
+        };
         for (i, p) in e.parts().into_iter().enumerate() {
+            if i == 0 && by_address {
+                continue;
+            }
             match self.find(p, wanted, moving, before) {
                 Place::Absent => {}
                 // What runs only sometimes cannot receive something that must run.
@@ -575,6 +703,12 @@ impl Simplifier<'_, '_> {
         }
         self.own_effects(e, before);
         Place::Absent
+    }
+
+    fn tidy_all(&mut self, lifted: &mut Lifted) {
+        for b in lifted.blocks.values_mut() {
+            self.tidy(&mut b.stmts, Some(&mut b.end));
+        }
     }
 
     /// Simplifies a list of statements and the end of its block.
@@ -616,7 +750,7 @@ impl Simplifier<'_, '_> {
     /// The parts of an unused value that do something.
     fn useful(&mut self, e: Expr) -> Vec<Expr> {
         let effects = self.effects(&e);
-        let acts = matches!(e.kind, Kind::Call(_) | Kind::CallPointer(..) | Kind::New(..) | Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. } | Kind::Helper(..));
+        let acts = matches!(e.kind, Kind::Unless(..) | Kind::Call(_) | Kind::CallPointer(..) | Kind::New(..) | Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. } | Kind::Helper(..));
         if acts || !effects.changes_nothing() || matches!(e.kind, Kind::Cast(_) | Kind::Element(..)) {
             return vec![e];
         }
@@ -631,7 +765,7 @@ impl Simplifier<'_, '_> {
         let mut changed = self.bring(out, &mut last);
         clean(&mut last);
         changed |= self.compound(&mut last);
-        let absorbed = self.step(out, &mut last) || self.chain(out, &mut last) || self.fill_array(out, &last);
+        let absorbed = self.step(out, &mut last) || self.chain(out, &mut last) || self.fill_array(out, &last) || self.complete(out, &last);
         if !absorbed {
             out.push(last);
         }
@@ -912,17 +1046,12 @@ impl Simplifier<'_, '_> {
     /// Two blocks that only fill the same variable are one value.
     fn choose(&mut self, lifted: &mut Lifted, at: u32, (c, t, f): (Expr, u32, u32), before: &mut BTreeMap<u32, u32>, regions: &BTreeMap<u32, Vec<usize>>) -> bool {
         let alone = |t: u32| t != at && before.get(&t) == Some(&1) && regions.get(&t) == regions.get(&at);
-        // What both start with comes before the condition.
+        // What both do comes before the condition.
         while alone(t) && alone(f) && t != f {
-            let first = |t: u32| lifted.blocks.get(&t).and_then(|b| b.stmts.first()).and_then(filled);
-            let (Some((v, one)), Some((w, two))) = (first(t), first(f)) else { break };
-            let plain = matches!(one.kind, Kind::Var(_) | Kind::Int(_) | Kind::Float(_) | Kind::Text(_) | Kind::Null);
-            if v != w || !plain || !same(one, two) || !self.is_slot(v) || uses_var(&c, v) || !self.effects(one).independent(&self.effects(&c)) {
-                break;
-            }
-            let e = lifted.blocks.get_mut(&f).unwrap().stmts.remove(0);
+            let Some((i, n)) = self.in_both(lifted, &c, t, f) else { break };
+            let e = lifted.blocks.get_mut(&f).unwrap().stmts.remove(n);
             self.count(&e, -1);
-            let e = lifted.blocks.get_mut(&t).unwrap().stmts.remove(0);
+            let e = lifted.blocks.get_mut(&t).unwrap().stmts.remove(i);
             lifted.blocks.get_mut(&at).unwrap().stmts.push(e);
         }
         let fills = |t: u32| -> Option<(VarId, Expr, u32)> {
@@ -942,6 +1071,19 @@ impl Simplifier<'_, '_> {
                 self.defs[v] -= 1;
                 *before.get_mut(&next).unwrap() -= 1;
                 self.finish(lifted, at, v, value, next);
+                return true;
+            }
+        }
+        for (side, other, when) in [(t, f, true), (f, t, false)] {
+            let step = lifted.blocks.get(&side).filter(|b| alone(side) && b.stmts.len() == 1 && matches!(b.end, End::Goto(t) if t == other)).map(|b| b.stmts[0].clone());
+            if let Some(e) = step.and_then(|s| self.call_unless_null(&c, when, &s)) {
+                lifted.blocks.remove(&side);
+                *before.get_mut(&other).unwrap() -= 1;
+                // The condition is gone with one use of the variable.
+                let b = lifted.blocks.get_mut(&at).unwrap();
+                b.stmts.push(e);
+                b.end = End::Goto(other);
+                self.tidy(&mut b.stmts, None);
                 return true;
             }
         }
@@ -1000,8 +1142,29 @@ impl Simplifier<'_, '_> {
         false
     }
 
+    /// A statement that two blocks have, and that could come before both: a
+    /// slot takes a simple value.
+    fn in_both(&self, lifted: &Lifted, c: &Expr, t: u32, f: u32) -> Option<(usize, usize)> {
+        let (one, two) = (&lifted.blocks.get(&t)?.stmts, &lifted.blocks.get(&f)?.stmts);
+        let is_plain = |e: &Expr| match &e.kind {
+            Kind::Address(p) => matches!(p.kind, Kind::Var(_)),
+            kind => matches!(kind, Kind::Var(_) | Kind::Int(_) | Kind::Float(_) | Kind::Text(_) | Kind::Null),
+        };
+        // Nothing before it can use the slot or change the value.
+        let first = |list: &[Expr], v: VarId, value: &Expr| {
+            let moving = self.effects(value);
+            list.iter().take(8).position(|e| filled(e).is_some_and(|f| f.0 == v)).filter(|n| list[..*n].iter().all(|e| !uses_var(e, v) && self.effects(e).independent(&moving)))
+        };
+        one.iter().take(8).find_map(|e| {
+            let (v, value) = filled(e).filter(|(v, value)| self.is_slot(*v) && is_plain(value) && !uses_var(c, *v) && self.effects(value).independent(&self.effects(c)))?;
+            let (i, n) = (first(one, v, value)?, first(two, v, value)?);
+            same(value, filled(&two[n])?.1).then_some((i, n))
+        })
+    }
+
     fn finish(&mut self, lifted: &mut Lifted, at: u32, v: VarId, mut value: Expr, next: u32) {
         clean(&mut value);
+        self.unless_null(&mut value);
         let ty = value.ty.clone();
         let place = Expr::new(Kind::Var(v), ty.clone(), value.at);
         let e = Expr::new(Kind::Assign(place.boxed(), value.boxed()), ty, at);

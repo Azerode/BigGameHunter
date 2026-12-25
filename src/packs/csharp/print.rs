@@ -7,6 +7,7 @@ use super::names::{bare, valid, Names, Scope};
 use crate::dotnet::attributes::Value;
 use crate::dotnet::signature::{Type, TypeId};
 use super::library;
+use crate::dotnet::made::CLONE;
 use crate::dotnet::simplify::same;
 use crate::dotnet::tables;
 use crate::dotnet::tree::*;
@@ -30,6 +31,7 @@ pub mod level {
     pub const ADD: u8 = 11;
     pub const MUL: u8 = 12;
     pub const UNARY: u8 = 13;
+    pub const WITH: u8 = 12;
     pub const PRIMARY: u8 = 14;
 }
 use level::*;
@@ -328,6 +330,10 @@ impl Printer<'_> {
                 let level = if text.starts_with(['(', '-']) { UNARY } else { PRIMARY };
                 (text, level)
             }
+            Kind::Unless(object, access) => self.unless(object, access),
+            Kind::Filled(base, items) => self.filled(base, items),
+            Kind::Itself => (ITSELF.into(), PRIMARY),
+            Kind::Interpolated(pieces) => (self.interpolated(pieces), PRIMARY),
             Kind::NewArray(element, sizes) => {
                 let (base, ranks) = self.element_type(element);
                 (format!("new {base}[{}]{ranks}", self.list(sizes)), PRIMARY)
@@ -573,9 +579,6 @@ impl Printer<'_> {
 
     fn choose(&self, three: &[Expr; 3], ty: &Type) -> (String, u8) {
         let [c, a, b] = three;
-        if let Some(text) = self.unless_null(c, a, b) {
-            return (text, PRIMARY);
-        }
         let by_ref = if matches!(ty, Type::Ref(_)) { "ref " } else { "" };
         let mut first = self.at(a, CHOICE + 1);
         // Without a type of its own, the first value takes that of the result.
@@ -585,29 +588,17 @@ impl Printer<'_> {
         (format!("{} ? {by_ref}{first} : {by_ref}{}", self.at(c, CHOICE + 1), self.at(b, CHOICE)), CHOICE)
     }
 
-    /// `x == null ? null : x.f()` is `x?.f()`.
-    fn unless_null(&self, c: &Expr, a: &Expr, b: &Expr) -> Option<String> {
-        let Kind::Compare { test, left, right, .. } = &c.kind else { return None };
-        let (nothing, value) = match test {
-            Test::Eq => (a, b),
-            Test::Ne => (b, a),
-            _ => return None,
-        };
-        let known = matches!(left.kind, Kind::Var(_)) && self.is_null(right) && self.is_null(nothing) && self.a.is_value(&value.ty) == Some(false);
-        let mut first = value;
-        while let Some(inner) = match &first.kind {
-            Kind::Call(c) => c.object.as_ref(),
-            Kind::Property(p) => p.object.as_ref(),
-            Kind::Field(o, _) => o.as_deref(),
-            _ => None,
-        } {
-            first = inner;
+    /// `x?.f()`
+    fn unless(&self, object: &Expr, access: &Expr) -> (String, u8) {
+        let whole = self.text(access);
+        match whole.strip_prefix(ITSELF).filter(|r| r.starts_with(['.', '['])) {
+            Some(rest) => (format!("{}?{rest}", self.at(object, PRIMARY)), PRIMARY),
+            // A cast comes first: the object has to be written twice.
+            None => {
+                let object = self.at(object, PRIMARY);
+                (format!("{object} != null ? {} : null", whole.replace(ITSELF, &object)), CHOICE)
+            }
         }
-        if !known || first.kind != left.kind || value.kind == left.kind {
-            return None;
-        }
-        let (object, whole) = (self.text(left), self.text(value));
-        whole.strip_prefix(&object).filter(|r| r.starts_with(['.', '['])).map(|rest| format!("{object}?{rest}"))
     }
 
     /// What comes before the name of a member.
@@ -794,6 +785,11 @@ impl Printer<'_> {
                 return done;
             }
         }
+        if m.name == CLONE {
+            if let Some(o) = &c.object {
+                return (format!("{} with {{ }}", self.at(o, UNARY)), WITH);
+            }
+        }
         let args: Vec<String> = c.args.iter().enumerate().map(|(i, a)| self.argument(a, m, i, count)).collect();
         if m.name == ".ctor" {
             // A structure that is filled where it is.
@@ -863,6 +859,8 @@ impl Printer<'_> {
             .map(|a| match &a.kind {
                 Kind::Call(inner) if inner.method.name == "ToString" && inner.args.is_empty() => inner.object.as_ref().filter(|o| self.a.is_value(&o.ty) == Some(true)).unwrap_or(a),
                 Kind::Boxed(inner) => inner,
+                // Nothing adds nothing.
+                Kind::Unless(object, access) if matches!(&access.kind, Kind::Call(c) if c.method.name == "ToString" && c.args.is_empty() && matches!(c.object, Some(Expr { kind: Kind::Itself, .. }))) => object,
                 _ => a,
             })
             .collect();
@@ -900,6 +898,100 @@ impl Printer<'_> {
         format!("typeof({})", self.ty(t))
     }
 
+    /// An object and what is between its braces.
+    fn filled(&self, base: &Expr, items: &[Expr]) -> (String, u8) {
+        let all = self.between(&items.iter().map(|i| self.in_braces(i)).collect::<Vec<_>>());
+        let body = braces(&all);
+        match &base.kind {
+            Kind::Call(c) if c.method.name == CLONE => {
+                let object = c.object.as_ref().map(|o| self.at(o, UNARY)).unwrap_or_default();
+                (format!("{object} with {body}"), WITH)
+            }
+            Kind::New(..) => {
+                let text = self.text(base);
+                (format!("{} {body}", text.strip_suffix("()").unwrap_or(&text)), PRIMARY)
+            }
+            Kind::Default => (format!("new {} {body}", self.whole(&base.ty)), PRIMARY),
+            _ => (format!("{} with {body}", self.at(base, UNARY)), WITH),
+        }
+    }
+
+    /// What one step fills, from the outside, and its value.
+    fn in_braces(&self, item: &Expr) -> (Vec<String>, String) {
+        let (place, value) = match &item.kind {
+            Kind::Assign(place, value) => (Some(&**place), format!(" = {}", self.at(value, ASSIGN))),
+            Kind::Call(c) => {
+                let count = c.args.len();
+                let args: Vec<String> = c.args.iter().enumerate().map(|(i, a)| self.argument(a, &c.method, i, count)).collect();
+                (c.object.as_ref(), if count == 1 { args[0].clone() } else { format!("{{ {} }}", args.join(", ")) })
+            }
+            _ => (None, self.text(item)),
+        };
+        let mut path = Vec::new();
+        let mut place = place;
+        while let Some(e) = place.filter(|e| e.kind != Kind::Itself) {
+            let inner = match &e.kind {
+                Kind::Field(Some(o), _) => &**o,
+                Kind::Property(p) if p.object.is_some() => p.object.as_ref().unwrap(),
+                Kind::Address(e) => {
+                    place = Some(e);
+                    continue;
+                }
+                _ => break,
+            };
+            let (all, before) = (self.at(e, PRIMARY), self.at(inner, PRIMARY));
+            path.push(all.strip_prefix(&before).unwrap_or(&all).trim_start_matches('.').to_string());
+            place = Some(inner);
+        }
+        path.reverse();
+        (path, value)
+    }
+
+    /// Steps that fill the same member go together.
+    fn between(&self, items: &[(Vec<String>, String)]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < items.len() {
+            let (path, value) = &items[i];
+            let is_set = value.starts_with(" = ");
+            let deep = path.len() > usize::from(is_set);
+            if !deep {
+                out.push(format!("{}{value}", path.concat()));
+                i += 1;
+                continue;
+            }
+            let same = items[i..].iter().take_while(|(p, v)| p.len() > usize::from(v.starts_with(" = ")) && p[0] == path[0]).count();
+            let inner: Vec<(Vec<String>, String)> = items[i..i + same].iter().map(|(p, v)| (p[1..].to_vec(), v.clone())).collect();
+            out.push(format!("{} = {}", path[0], braces(&self.between(&inner))));
+            i += same;
+        }
+        out
+    }
+
+    /// `$"text {value}"`
+    fn interpolated(&self, pieces: &[Piece]) -> String {
+        let inside = |t: &[u16]| {
+            let text = quoted(t);
+            text[1..text.len() - 1].replace('{', "{{").replace('}', "}}")
+        };
+        let mut out = String::from("$\"");
+        for p in pieces {
+            match p {
+                Piece::Text(t) => out.push_str(&inside(t)),
+                Piece::Value { value, width, format, .. } => {
+                    let text = self.at(value, EITHER);
+                    // A colon would start the format.
+                    let text = if text.contains("::") || text.starts_with('{') { format!("({text})") } else { text };
+                    let width = if *width == 0 { String::new() } else { format!(",{width}") };
+                    let format = format.as_ref().map(|f| format!(":{}", inside(f))).unwrap_or_default();
+                    out.push_str(&format!("{{{text}{width}{format}}}"));
+                }
+            }
+        }
+        out.push('"');
+        out
+    }
+
     fn new_object(&self, m: &MethodRef, args: &[Expr]) -> String {
         if let [Expr { kind: Kind::Lambda(l), .. }] = args {
             return format!("new {}({})", self.whole(&m.owner), self.lambda(l));
@@ -916,8 +1008,31 @@ impl Printer<'_> {
             return text;
         }
         let given: Vec<String> = args.iter().enumerate().map(|(i, a)| self.argument(a, m, i, args.len())).collect();
+        if is_tuple(self.a, &m.owner) && given.len() == m.owner.generic_args().len() {
+            let typed = args.iter().zip(&given).zip(m.owner.generic_args()).map(|((e, text), t)| if self.is_null(e) { cast(&self.ty(t), text.clone(), false) } else { text.clone() });
+            return format!("({})", typed.collect::<Vec<_>>().join(", "));
+        }
         format!("new {}({})", self.whole(&m.owner), given.join(", "))
     }
+}
+
+/// Stands for the object that braces complete.
+const ITSELF: &str = "\u{2}";
+
+/// What goes between braces, on several lines when it is long.
+fn braces(items: &[String]) -> String {
+    let size: usize = items.iter().map(String::len).sum();
+    if size < 100 && !items.iter().any(|i| i.contains('\n')) {
+        return if items.is_empty() { "{ }".into() } else { format!("{{ {} }}", items.join(", ")) };
+    }
+    let lines: Vec<String> = items.iter().map(|i| format!("    {}", i.replace('\n', "\n    "))).collect();
+    format!("\n{{\n{}\n}}", lines.join(",\n"))
+}
+
+/// Several values together, which the language writes between brackets.
+pub fn is_tuple(a: &crate::dotnet::Assembly, ty: &Type) -> bool {
+    let count = ty.generic_args().len();
+    (2..=7).contains(&count) && a.is(ty, "System", &format!("ValueTuple`{count}"))
 }
 
 /// `(type)value`. A sign after the brackets would look like a subtraction.

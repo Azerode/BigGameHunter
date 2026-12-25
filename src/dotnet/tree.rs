@@ -119,6 +119,24 @@ pub struct Access {
     pub direct: bool,
 }
 
+/// A part of a text with values inside.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Text(Vec<u16>),
+    /// A value with the type that the method takes, its width and its format.
+    Value { value: Expr, ty: Type, width: i64, format: Option<Vec<u16>> },
+}
+
+impl Piece {
+    fn value(&self) -> Option<&Expr> {
+        if let Piece::Value { value, .. } = self { Some(value) } else { None }
+    }
+
+    fn value_mut(&mut self) -> Option<&mut Expr> {
+        if let Piece::Value { value, .. } = self { Some(value) } else { None }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Null,
@@ -178,6 +196,13 @@ pub enum Kind {
     Await(Box<Expr>),
     /// Gives a value before going on, or stops.
     Yield(Option<Box<Expr>>),
+    /// An object and what the code puts in it at once.
+    Filled(Box<Expr>, Vec<Expr>),
+    /// `object?.access`: the access starts from `Itself`.
+    Unless(Box<Expr>, Box<Expr>),
+    /// The object that braces complete, or that `?.` found.
+    Itself,
+    Interpolated(Vec<Piece>),
     /// These variables start to exist here, each time the code comes by.
     Opens(Vec<VarId>),
     Length(Box<Expr>),
@@ -265,12 +290,14 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use Kind::*;
         match &self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
             Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter().chain(&a.args).collect(),
+            Filled(a, i) => std::iter::once(&**a).chain(i).collect(),
+            Interpolated(p) => p.iter().filter_map(Piece::value).collect(),
             Element(a, i) => std::iter::once(&**a).chain(i).collect(),
-            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) => vec![left, right],
+            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) | Unless(left, right) => vec![left, right],
             Choose(three) => three.iter().collect(),
             Call(c) => c.object.iter().chain(&c.args).collect(),
             CallPointer(f, _, args) => args.iter().chain([&**f]).collect(),
@@ -287,12 +314,14 @@ impl Expr {
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use Kind::*;
         match &mut self.kind {
-            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
+            Null | Int(_) | Float(_) | Text(_) | Var(_) | Lambda(_) | Opens(_) | SizeOf(_) | Token(_) | Default | Lost(_) | Itself | Yield(None) | Field(None, _) | Function(None, _) => Vec::new(),
             Field(Some(e), _) | Await(e) | Yield(Some(e)) | Deref(e) | Address(e) | Given(e) | Neg(e) | BitNot(e) | Not(e) | Truth(e) | Cast(e) | As(e) | Is(e, _) | Boxed(e) | Function(Some(e), _) | Length(e) | StackAlloc(e) => vec![e],
             Convert { from, .. } => vec![from],
             Property(a) => a.object.iter_mut().chain(&mut a.args).collect(),
+            Filled(a, i) => std::iter::once(&mut **a).chain(i).collect(),
+            Interpolated(p) => p.iter_mut().filter_map(Piece::value_mut).collect(),
             Element(a, i) => std::iter::once(&mut **a).chain(i).collect(),
-            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) => vec![left, right],
+            Binary { left, right, .. } | Compare { left, right, .. } | Both(left, right) | Either(left, right) | OrElse(left, right) | Unless(left, right) => vec![left, right],
             Choose(three) => three.iter_mut().collect(),
             Call(c) => c.object.iter_mut().chain(&mut c.args).collect(),
             CallPointer(f, _, args) => args.iter_mut().chain([&mut **f]).collect(),

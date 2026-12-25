@@ -7,11 +7,13 @@ pub mod code;
 pub mod disasm;
 pub mod flow;
 pub mod lift;
+pub mod made;
 pub mod shape;
 pub mod signature;
 pub mod simplify;
 pub mod tables;
 pub mod tree;
+mod unless;
 
 use crate::image::{Arch, Image};
 use code::Body;
