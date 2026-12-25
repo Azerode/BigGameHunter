@@ -1,0 +1,53 @@
+# Phase 5: C# and VB6
+
+Phase 5 of the [roadmap](../specification.md#roadmap). Its exit test: C# classes and methods, and VB6 event handlers, match the true source on the test set.
+
+## Starting point
+
+The application reads machine code. An ordinary C# program has almost none: it contains an intermediate code, and tables that describe its classes, methods and fields with their names. The application says that such a file is a .NET program, and stops there. A VB6 program is machine code, but its forms and the link between a button and its code are in structures that nothing reads yet.
+
+## Parts, in order
+
+Each part is one pull request, with its own plan below, written before the work starts.
+
+| Part | What it brings |
+| --- | --- |
+| 1. C# programs | Classes, fields, properties and the code of every method, as C# that compiles again. In the commands and in the window |
+| 2. C# as it was written | What the compiler rewrites comes back: `foreach`, `using`, lambdas, `yield`, `async`, initialisers. Names of the local variables from symbols |
+| 3. Everything else for C# | Features, behaviours, triggers, export of one feature and bundle for an AI, for .NET programs. Programs published as a single file |
+| 4. VB6 forms and events | Forms, controls, modules and classes, with the function that answers each event |
+| 5. VB6 code | The functions of the VB6 runtime under clear names, texts, variants and objects |
+
+## Choices for the whole phase
+
+- **An engine of its own for .NET.** The intermediate code keeps the types, so going through the C decompiler would lose them. The two engines only share what they give to the commands and to the window.
+- **Nothing to install.** The application reads the tables itself. A .NET compiler is only used by the tests.
+- **Compile again as a test.** The C# does not have to compile for readers, but a program that compiles again and prints the same is the best proof that nothing was lost.
+
+## Part 1 in detail: C# programs
+
+### Steps
+
+1. **Tables.** Types, methods, fields, properties, events, attributes and references to other libraries, for programs of .NET Framework, .NET Core and Mono. Everything is checked, since a damaged or hostile file can say anything.
+2. **Intermediate code.** Every instruction, with its operands by name. `bgh disasm` shows it.
+3. **Expressions.** The code uses a stack. Each value goes back to the place that uses it, only when this does not change the order of what the program does.
+4. **Control flow.** `if`, `while`, `do`, `for`, `switch`, `try`, `catch`, `finally`, `&&`, `||` and `?:`. A `goto` remains where nothing else fits.
+5. **C#.** Declarations with their attributes and constraints, conversions only where they are needed, texts, characters, enumerations by name.
+6. **Commands and window.** `identify`, `functions`, `disasm`, `decompile`, and the window: C# on one side, intermediate code on the other.
+7. **Tests.** Programs compiled by the two available compilers, optimised or not, decompiled, compiled again and compared. Damaged files. Libraries of .NET itself, to count what is not recovered.
+
+### Limits accepted in this part
+
+- Classes that the compiler adds for lambdas, `yield` and `async` appear as classes. Part 2 removes them.
+- Names of local variables are made from their types.
+- Libraries used by the program are not read. The names of the constants of .NET, Windows Forms and WPF are in the application; those of other libraries appear as numbers.
+- Names and comments cannot be changed yet, and features are not searched. Part 3 brings them.
+
+### Results of part 1
+
+- **Same behaviour.** Four test programs, which cover control flow, numbers, classes and pointers, were built by the two compilers, optimised or not. Decompiled and compiled again, all of them print exactly the same, without any `goto`.
+- **Size.** The 166 libraries of .NET 8, with 115,927 methods, take 5 seconds. None stops the application. 1,522 methods keep a `goto`, and 28 are not complete.
+- **Real code.** Twelve of these libraries, about 12 MB of C#, were compiled again. Two give no error and the others 1 to 42, which [the list of what is missing](../missing.md) explains.
+- **Constants by name.** The application knows 8,350 enumerations and names of .NET, Windows Forms and WPF, such as `StringComparison.OrdinalIgnoreCase`. They come from the public description of these libraries, with [`examples/dotnet_library.rs`](../../examples/dotnet_library.rs).
+- **Damaged files.** 43,000 damaged programs gave a result or an error, never a crash.
+- **Commands.** `calls` and `search` work too, which was not planned for this part.

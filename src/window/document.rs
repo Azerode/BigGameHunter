@@ -15,6 +15,8 @@ pub struct Document {
     lines: Vec<usize>,
     by_address: HashMap<u64, usize>,
     by_name: HashMap<String, usize>,
+    /// Functions of a .NET program that each instruction calls.
+    by_site: HashMap<u64, Vec<usize>>,
     /// Header, then what the source says before the first function.
     data: Vec<String>,
     /// Functions of `view`, by first line.
@@ -39,17 +41,53 @@ pub struct Hit {
     pub line: Option<usize>,
 }
 
+/// Number of spaces at the start of a line.
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// The name that the source uses for a method: the last part of the full one,
+/// or its class for what makes an object.
+fn short_name(name: &str) -> &str {
+    if let Some(class) = name.strip_suffix("..ctor") {
+        let class = class.rsplit('.').next().unwrap_or(class);
+        return class.split('`').next().unwrap_or(class);
+    }
+    let short = name.rsplit('.').next().unwrap_or(name);
+    ["get_", "set_", "add_", "remove_"].iter().find_map(|p| short.strip_prefix(p)).unwrap_or(short)
+}
+
+/// Methods by the last part of their name, when only one has it.
+fn short_names(view: &View) -> HashMap<String, usize> {
+    let mut out: HashMap<String, Option<usize>> = HashMap::new();
+    for (i, f) in view.functions.iter().enumerate() {
+        let short = short_name(&f.name);
+        let place = |i: usize| view.functions[i].lines;
+        // The two methods of a property are at the same place.
+        out.entry(short.to_string()).and_modify(|o| *o = o.filter(|o| place(*o) == place(i))).or_insert(Some(i));
+    }
+    out.into_iter().filter_map(|(name, i)| Some((name, i?))).collect()
+}
+
 impl Document {
     pub fn new(view: View, warnings: Vec<String>) -> Document {
         let mut lines = vec![0];
         lines.extend(view.source.match_indices('\n').map(|m| m.0 + 1).filter(|i| *i < view.source.len()));
-        let by_address = view.functions.iter().enumerate().map(|(i, f)| (f.addr, i)).collect();
-        let by_name = view.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect();
+        let by_address: HashMap<u64, usize> = view.functions.iter().enumerate().map(|(i, f)| (f.addr, i)).collect();
+        let by_name = if view.managed { short_names(&view) } else { view.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect() };
+        let mut by_site: HashMap<u64, Vec<usize>> = HashMap::new();
+        for c in view.calls.iter().filter(|_| view.managed) {
+            by_site.entry(c.site).or_default().extend(c.to.and_then(|t| by_address.get(&t)));
+        }
         let mut order: Vec<usize> = (0..view.functions.len()).filter(|&i| view.functions[i].lines.1 > 0).collect();
         order.sort_by_key(|&i| view.functions[i].lines);
         let first = order.first().map_or(lines.len(), |&i| view.functions[i].lines.0);
-        let data = view.header.lines().chain([""]).chain(view.source.lines().take(first)).map(str::to_string).collect();
-        Document { view, warnings, lines, by_address, by_name, data, order }
+        let data = if view.managed {
+            view.source.lines().map(str::to_string).collect()
+        } else {
+            view.header.lines().chain([""]).chain(view.source.lines().take(first)).map(str::to_string).collect()
+        };
+        Document { view, warnings, lines, by_address, by_name, by_site, data, order }
     }
 
     pub fn function(&self, addr: u64) -> Option<usize> {
@@ -61,10 +99,22 @@ impl Document {
         self.by_name.get(name).copied()
     }
 
+    /// The function that a name in a line leads to.
+    pub fn target(&self, page: Page, line: usize, name: &str) -> Option<usize> {
+        let sites = self.addresses(page, line);
+        if !self.view.managed || sites.is_empty() {
+            return self.named(name);
+        }
+        // Many methods have the same name, so what the line calls decides.
+        let called = sites.iter().filter_map(|s| self.by_site.get(s)).flatten().copied();
+        called.into_iter().find(|&f| short_name(&self.view.functions[f].name) == name)
+    }
+
     /// The function to show first.
     pub fn start(&self) -> Page {
         let main = ["main", "WinMain", "wmain", "wWinMain", "DllMain"].iter().find_map(|n| self.named(n));
         let own = |found: &str| self.view.functions.iter().position(|f| f.own && f.lines.1 > 0 && (found.is_empty() || f.found == found));
+        let main = main.or_else(|| own("entry point").filter(|_| self.view.managed));
         let first = main.or_else(|| own("start-up code")).or_else(|| own("export")).or_else(|| own(""));
         first.map_or(Page::Data, Page::Function)
     }
@@ -79,7 +129,13 @@ impl Document {
 
     pub fn line(&self, page: Page, line: usize) -> &str {
         match page {
-            Page::Function(f) => self.source_line(self.view.functions[f].lines.0 + line),
+            Page::Function(f) => {
+                let first = self.view.functions[f].lines.0;
+                let text = self.source_line(first + line);
+                // What is inside a class starts at the left here.
+                let deep = if self.view.managed { indent(self.source_line(first)) } else { 0 };
+                &text[deep.min(indent(text))..]
+            }
             Page::Data => self.data.get(line).map_or("", String::as_str),
         }
     }
@@ -92,8 +148,11 @@ impl Document {
 
     /// Instructions behind a line of a page.
     pub fn addresses(&self, page: Page, line: usize) -> &[u64] {
-        let Page::Function(f) = page else { return &[] };
-        let line = self.view.functions[f].lines.0 + line;
+        let line = match page {
+            Page::Function(f) => self.view.functions[f].lines.0 + line,
+            Page::Data if self.view.managed => line,
+            Page::Data => return &[],
+        };
         self.view.links.binary_search_by_key(&line, |l| l.0).map_or(&[], |i| &self.view.links[i].1)
     }
 
@@ -115,8 +174,13 @@ impl Document {
     pub fn name(&self, page: Page) -> &str {
         match page {
             Page::Function(f) => &self.view.functions[f].name,
-            Page::Data => "Data and types",
+            Page::Data => self.everything(),
         }
+    }
+
+    /// The name of the page that is not about one function.
+    pub fn everything(&self) -> &'static str {
+        if self.view.managed { "Whole program" } else { "Data and types" }
     }
 
     /// First line of the C of a function, without its comments.

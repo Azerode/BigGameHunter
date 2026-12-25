@@ -19,7 +19,7 @@ use std::process::ExitCode;
 pub const REPORT: &str = "report.json";
 
 /// Every file `decompile` can write.
-pub const FILES: &[&str] = &["program.h", "program.c", "feature.c", "needed.c", REPORT];
+pub const FILES: &[&str] = &["program.h", "program.c", "program.cs", "feature.c", "needed.c", REPORT];
 
 /// Announce the length of another file that follows the program in the input.
 /// These two are symbols, which the user chose or not.
@@ -122,8 +122,8 @@ pub struct Request<'a> {
     pub json: bool,
     pub all: bool,
     /// Machine code under each line of C.
-    asm: bool,
-    function: Option<&'a str>,
+    pub asm: bool,
+    pub function: Option<&'a str>,
     /// What to export.
     feature: Option<&'a str>,
     trigger: Option<&'a str>,
@@ -194,6 +194,12 @@ fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
             Err(e) if how == ASKED => return Err(e.to_string()),
             Err(e) => warning = Some(format!("the symbols next to the program are not used: {e}")),
         }
+    }
+    if image.dotnet.is_some() {
+        if project.is_some_and(|p| p != Project::new(input)) {
+            return Err("projects do not work on .NET programs yet".into());
+        }
+        return crate::managed::analyse(&image, fingerprint(input), command, &options);
     }
     let answer = analyse(image, sets, project.unwrap_or_else(|| Project::new(input)), command, &options)?;
     let warnings: Vec<String> = warning.into_iter().chain(answer.warning).collect();
@@ -277,8 +283,7 @@ pub fn json(value: Json) -> Answer {
 fn list_packs(options: &Request) -> Answer {
     let strings = |s: &[&'static str]| Json::list(s, |s| Json::text(*s));
     if options.json {
-        return json(Json::list(packs::all(), |p| {
-            let m = p.manifest();
+        return json(Json::list(packs::manifests(), |m| {
             Json::Object(vec![
                 ("name", Json::text(m.name)),
                 ("version", Json::text(m.version)),
@@ -289,7 +294,7 @@ fn list_packs(options: &Request) -> Answer {
         }));
     }
     let mut out = String::new();
-    for m in packs::all().iter().map(|p| p.manifest()) {
+    for m in packs::manifests() {
         let _ = writeln!(
             out,
             "{} {} (contract {}): {} on {}",
@@ -313,7 +318,7 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
             ("format", Json::text(image.format.describe())),
             ("architecture", Json::text(image.arch.describe())),
             ("library", Json::Bool(image.library)),
-            ("dotnet", Json::Bool(image.dotnet)),
+            ("dotnet", Json::Bool(false)),
             ("base", Json::address(image.base)),
         ];
         if let Some(e) = image.entry {
@@ -364,9 +369,6 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
         let _ = writeln!(out, "              {e}");
     }
     let _ = writeln!(out, "Symbols       {}", symbols(image));
-    if image.dotnet {
-        out.push_str("              This is a .NET program; this version cannot read its code\n");
-    }
     let _ = writeln!(out, "Libraries     {}", if image.libraries.is_empty() { "none".into() } else { image.libraries.join(", ") });
     for (i, (name, count)) in included.iter().enumerate() {
         let _ = writeln!(out, "{:<13} {name}, {count} functions recognised", if i == 0 { "Included" } else { "" });

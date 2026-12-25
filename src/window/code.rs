@@ -18,12 +18,29 @@ const KEYWORDS: &[&str] = &[
     "volatile", "while", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "size_t", "NULL",
 ];
 
+/// Those of the source of .NET programs.
+const KEYWORDS_OF_CLASSES: &[&str] = &[
+    "abstract", "as", "async", "await", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const", "continue",
+    "decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern", "false", "finally", "fixed", "float",
+    "for", "foreach", "get", "goto", "if", "implicit", "in", "init", "int", "interface", "internal", "is", "lock", "long", "namespace", "new",
+    "nint", "nuint", "null", "object", "operator", "out", "override", "params", "private", "protected", "public", "readonly", "record", "ref",
+    "return", "sbyte", "sealed", "set", "short", "sizeof", "stackalloc", "static", "string", "struct", "switch", "this", "throw", "true",
+    "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual", "void", "volatile", "when", "where", "while",
+    "with", "yield",
+];
+
 fn in_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
 /// Cuts a line of C into parts of one kind. The parts put together give the line.
 pub fn parts<'a>(line: &'a str, is_function: &dyn Fn(&str) -> bool) -> Vec<(Kind, &'a str)> {
+    parts_of(line, false, is_function)
+}
+
+/// The same, for a line of C or of a .NET program.
+pub fn parts_of<'a>(line: &'a str, managed: bool, is_function: &dyn Fn(&str) -> bool) -> Vec<(Kind, &'a str)> {
+    let keywords = if managed { KEYWORDS_OF_CLASSES } else { KEYWORDS };
     let mut out = Vec::new();
     let mut rest = line;
     while let Some(c) = rest.chars().next() {
@@ -37,7 +54,7 @@ pub fn parts<'a>(line: &'a str, is_function: &dyn Fn(&str) -> bool) -> Vec<(Kind
                 let word = &rest[..length];
                 let kind = match word {
                     _ if c.is_ascii_digit() => Kind::Number,
-                    _ if KEYWORDS.contains(&word) => Kind::Keyword,
+                    _ if keywords.contains(&word) => Kind::Keyword,
                     _ if is_function(word) => Kind::Function,
                     _ => Kind::Plain,
                 };

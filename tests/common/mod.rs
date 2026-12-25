@@ -106,3 +106,81 @@ pub fn compiler() -> Option<&'static str> {
     }
     found
 }
+
+pub fn dotnet_source(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/dotnet/{name}.cs"))
+}
+
+/// A compiler for .NET programs.
+pub struct DotNet {
+    pub name: &'static str,
+    /// The compiler, and the libraries that programs are made for. Without them,
+    /// the compiler is the one of Mono.
+    modern: Option<(PathBuf, Vec<PathBuf>)>,
+    /// Version of the runtime that starts the programs.
+    version: String,
+}
+
+impl DotNet {
+    /// Those that work here, the one of the .NET kit first.
+    pub fn all() -> Vec<DotNet> {
+        let Some(kit) = DotNet::kit() else {
+            eprintln!("skipped: no .NET kit");
+            return Vec::new();
+        };
+        let old = installed("mcs").then(|| DotNet { name: "mcs", modern: None, version: kit.version.clone() });
+        [kit].into_iter().chain(old).collect()
+    }
+
+    fn kit() -> Option<DotNet> {
+        let list = Command::new("dotnet").arg("--list-sdks").output().ok()?;
+        // Lines such as `8.0.134 [/usr/lib/dotnet/sdk]`. The oldest is enough.
+        let list = String::from_utf8_lossy(&list.stdout).into_owned();
+        list.lines().find_map(|line| {
+            let (version, dir) = line.split_once(" [")?;
+            let dir = Path::new(dir.trim_end().strip_suffix(']')?);
+            let compiler = dir.join(version).join("Roslyn/bincore/csc.dll");
+            let mut parts = version.split('.');
+            let major = parts.next()?;
+            let version = format!("{major}.{}", parts.next()?);
+            let packs = std::fs::read_dir(dir.parent()?.join("packs/Microsoft.NETCore.App.Ref")).ok()?;
+            let pack = packs.flatten().find(|p| p.file_name().to_string_lossy().starts_with(&format!("{version}.")))?;
+            let files = std::fs::read_dir(pack.path().join("ref").join(format!("net{version}"))).ok()?;
+            let libraries = files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "dll")).collect();
+            compiler.exists().then_some(DotNet { name: "csc", modern: Some((compiler, libraries)), version })
+        })
+    }
+
+    /// Whether it only knows the older versions of the language.
+    pub fn is_old(&self) -> bool {
+        self.modern.is_none()
+    }
+
+    pub fn compile(&self, source: &Path, out: &Path, release: bool) -> Result<(), String> {
+        let mut command = match &self.modern {
+            None => Command::new("mcs"),
+            Some((compiler, libraries)) => {
+                let mut command = Command::new("dotnet");
+                command.arg("exec").arg(compiler).args(["-nologo", "-noconfig", "-nostdlib", "-langversion:latest", "-debug-", "-warn:0"]);
+                command.args(libraries.iter().map(|l| format!("-r:{}", l.display())));
+                command
+            }
+        };
+        command.args(["-unsafe", if release { "-optimize+" } else { "-optimize-" }]);
+        let done = command.arg(format!("-out:{}", out.display())).arg(source).output().map_err(|e| e.to_string())?;
+        if !done.status.success() {
+            return Err(String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned());
+        }
+        let version = &self.version;
+        let config = format!(
+            r#"{{"runtimeOptions":{{"tfm":"net{version}","framework":{{"name":"Microsoft.NETCore.App","version":"{version}.0"}}}}}}"#
+        );
+        std::fs::write(out.with_extension("runtimeconfig.json"), config).map_err(|e| e.to_string())
+    }
+
+    /// What a program writes, and the code it ends with.
+    pub fn run(program: &Path) -> String {
+        let done = Command::new("dotnet").arg("exec").arg(program).output().unwrap();
+        format!("{}{}{:?}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr), done.status.code())
+    }
+}

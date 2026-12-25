@@ -158,8 +158,8 @@ pub struct Image {
     pub debug: BTreeMap<String, Vec<u8>>,
     /// Identifies this build, in the program and in its separate symbols.
     pub build: Vec<u8>,
-    /// The file contains .NET metadata.
-    pub dotnet: bool,
+    /// Address of the header of a .NET program.
+    pub dotnet: Option<u64>,
     /// Menus, dialogs and shortcuts.
     pub resources: resources::Resources,
 }

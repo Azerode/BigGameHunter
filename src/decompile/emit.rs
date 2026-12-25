@@ -45,6 +45,9 @@ pub struct Output {
     pub callbacks: Vec<Callback>,
     /// Definitions of the global data.
     pub data: Vec<String>,
+    /// First line, counted from 0, and number of lines of each function, for
+    /// languages where functions are inside something else.
+    pub places: BTreeMap<u64, (usize, usize)>,
 }
 
 /// What is known about all the functions together, for several writings.
@@ -1774,6 +1777,7 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
         links::references(cx.program, &body.func, &mut calls, &mut uses);
     }
     Output {
+        places: BTreeMap::new(),
         files: written,
         functions: functions.into_iter().map(|f| f.2).collect(),
         refused,

@@ -1,6 +1,6 @@
 # BigGameHunter
 
-BigGameHunter turns compiled programs into C that people can read. It opens Windows (PE) and Linux (ELF) programs, finds their functions, and rebuilds expressions, variables, types, loops and `switch` statements from the machine code.
+BigGameHunter turns compiled programs into C that people can read, and .NET programs into C#. It opens Windows (PE) and Linux (ELF) programs, finds their functions, and rebuilds expressions, variables, types, loops and `switch` statements from the machine code.
 
 It is one executable. It needs nothing else installed, never runs the program it studies, and does not use other decompilers.
 
@@ -20,24 +20,24 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, has started: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, is done: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [Phase 5](docs/plans/phase-5.md) has started: .NET programs come back as C#, with their classes and names. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
 | Processors | x64, x86, ARM64 | |
 | Symbols | DWARF, PDB | |
 | Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
-| Languages | C | C++, C#, VB6, and others through language packs |
+| Languages | C, C# | VB6, C++, and others through language packs |
 | Interface | Window and command line | |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 
 ## Use
 
-Start `bgh` without arguments, or drop a program on it. The window lists the functions on the left, with the C of the chosen one in the middle and its machine code on the right.
+Start `bgh` without arguments, or drop a program on it. The window lists the functions on the left, with the C of the chosen one in the middle and its machine code on the right. For a .NET program, it shows C# and the intermediate code.
 
 - A click on a line selects its instructions, and a click on an instruction selects its lines.
 - A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
-- `Ctrl+F` searches in names, strings and C. `Ctrl+O` opens another program.
+- `Ctrl+F` searches in names, strings and source. `Ctrl+O` opens another program.
 - A right click on a name, an instruction or a function changes it: `N` renames, `Y` changes the declaration, `;` writes a comment. `Edit > Structures` describes structures that declarations can use.
 - The `Features` tab groups functions by what they do, such as files, network or cryptography, and says why. A click on a group limits the list to it.
 - `Ctrl+Z` undoes and `Ctrl+Y` does again. `Ctrl+S` saves the project, and `File > Export the C` writes the source.
@@ -49,7 +49,7 @@ Everything also works from the command line:
 bgh identify app.exe                     format, architecture, sections, language
 bgh functions app.exe                    every function found, and how it was found
 bgh disasm app.exe --function main       machine code of one function
-bgh decompile app.exe --out ./app-src    write the C source
+bgh decompile app.exe --out ./app-src    write the source
 bgh packs list                           supported languages
 bgh signatures lua.lib --out lua.sig     learn to recognise a static library
 bgh calls app.exe                        who calls what
@@ -110,11 +110,11 @@ cargo build --release
 cargo test
 ```
 
-The result is `target/release/bgh`. On Windows it is a single file that needs nothing else. On Linux, the window needs a desktop with OpenGL, and a system at least as recent as the one that built it. For a Linux server, `cargo build --release --no-default-features --target x86_64-unknown-linux-musl` gives a version without window that runs on any distribution. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`, or `gcc-13-multilib` next to the ARM64 compiler), those for Windows need MinGW and Wine, and those for ARM64 need its GCC (`gcc-aarch64-linux-gnu`), QEMU and LLD. Those for PDB files need Clang, LLD and `llvm-dlltool`. Tests whose tools are missing are skipped.
+The result is `target/release/bgh`. On Windows it is a single file that needs nothing else. On Linux, the window needs a desktop with OpenGL, and a system at least as recent as the one that built it. For a Linux server, `cargo build --release --no-default-features --target x86_64-unknown-linux-musl` gives a version without window that runs on any distribution. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`, or `gcc-13-multilib` next to the ARM64 compiler), those for Windows need MinGW and Wine, and those for ARM64 need its GCC (`gcc-aarch64-linux-gnu`), QEMU and LLD. Those for .NET programs need the .NET kit (version 8 or later), and use the compiler of Mono too when it is there (`mono-mcs`). Those for PDB files need Clang, LLD and `llvm-dlltool`. Tests whose tools are missing are skipped.
 
 ## Add a language
 
-Everything that depends on a language is in a pack that implements the `LanguagePack` trait of [`src/packs/mod.rs`](src/packs/mod.rs). [`src/packs/c`](src/packs/c) is the first one.
+Everything that depends on a language is in a pack that implements the `LanguagePack` trait of [`src/packs/mod.rs`](src/packs/mod.rs). [`src/packs/c`](src/packs/c) is the first one. .NET programs have an engine of their own in [`src/dotnet`](src/dotnet), and [`src/packs/csharp`](src/packs/csharp) writes them.
 
 ## Licence
 

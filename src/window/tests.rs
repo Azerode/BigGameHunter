@@ -22,6 +22,7 @@ fn example() -> View {
     let member = |addr, why: &str| Member { addr, evidence: vec![why.into()], deduced: false };
     let group = |id: &str, members| Feature { id: id.into(), title: id.to_uppercase(), members };
     View {
+        managed: false,
         features: vec![group("text", vec![member(0x10, "calls puts at 0x1a")]), group("count", vec![member(0x20, "uses counter")])],
         triggers: vec![
             Finding { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Count".into(), places: vec![(0x20, 0x26)], ..Finding::default() },
@@ -119,6 +120,8 @@ impl Screen {
     fn find(&self, text: &str, part: &str) -> Pos2 {
         let exact = self.texts.iter().find(|t| t.0 == text);
         let (whole, rect) = exact.or_else(|| self.texts.iter().find(|t| t.0.contains(text))).unwrap_or_else(|| panic!("no {text:?} in {:?}", self.texts)).clone();
+        // The place of a text does not count the spaces before it.
+        let whole = whole.trim_start();
         let before = whole[..whole.find(text).unwrap() + text.find(part).unwrap()].chars().count();
         let at = (before as f32 + part.chars().count() as f32 / 2.0) / whole.chars().count() as f32;
         pos2(rect.left() + rect.width() * at, rect.center().y)
@@ -154,6 +157,38 @@ fn the_window_shows_a_program() {
     assert!(s.sees("3 functions"));
     s.click("Data and types", "Data");
     assert!(s.sees("struct item;") && s.sees("int counter;"));
+}
+
+#[test]
+fn a_dotnet_program_is_shown_with_its_classes() {
+    let source = "namespace Zoo\n{\n    class Dog\n    {\n        public override string Name\n        {\n            get\n            {\n                return Cry();\n            }\n        }\n\n        string Cry()\n        {\n            return \"wuff\";\n        }\n    }\n}\n";
+    let mut functions = vec![
+        function(0x10, "Zoo.Dog.get_Name", true, (4, 7), &[(0x10, "ldarg.0", None), (0x11, "call instance string Zoo.Dog::Cry()", Some(0x20))]),
+        function(0x20, "Zoo.Dog.Cry", true, (12, 4), &[(0x20, "ldstr \"wuff\"", None)]),
+    ];
+    functions[1].found = "entry point".into();
+    // The method of another class has the same name: only the call can tell.
+    functions.push(function(0x30, "Zoo.Cat.Cry", true, (0, 0), &[]));
+    let calls = vec![ShownCall { from: 0x10, site: 0x11, name: "Zoo.Dog.Cry".into(), to: Some(0x20) }];
+    let view = View { managed: true, calls, links: vec![(8, vec![0x11])], functions, source: source.into(), ..View::default() };
+    let shown = std::sync::Mutex::new(Some(view));
+    let mut s = Screen::new(move |_, _| Ok((shown.lock().unwrap().take().unwrap(), Vec::new())));
+    s.open("/x/zoo.dll");
+    s.wait();
+    // The method where the program starts, without the margin of its class.
+    assert!(s.texts.iter().any(|t| t.0.starts_with("string Cry()")) && s.sees("Intermediate code"), "{:?}", s.texts);
+    assert!(!s.sees("class Dog"));
+    s.click("Whole program", "Whole");
+    assert!(s.sees("class Dog") && s.sees("namespace Zoo"));
+    s.click("return Cry();", "Cry");
+    assert_eq!(s.app.page, Page::Function(1), "a click on a name opens the method");
+    s.typed("n");
+    assert!(s.sees("cannot be changed yet"), "{:?}", s.texts);
+    let folder = Folder::new("dotnet");
+    s.app.apply(&s.ctx.clone(), Action::Chosen(folder.0.clone(), Purpose::Export));
+    s.wait();
+    let written: Vec<_> = std::fs::read_dir(&folder.0).unwrap().map(|f| f.unwrap().file_name()).collect();
+    assert_eq!(written, ["program.cs"]);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 mod common;
 
+use bgh::dotnet::Assembly;
 use bgh::image::{Arch, Image};
 use bgh::model::Program;
 use bgh::project::Project;
@@ -146,6 +147,33 @@ fn damaged_libraries_never_crash() {
     assert!(used > 100, "only {used} damaged files were read");
 }
 
+#[test]
+fn damaged_dotnet_programs_never_crash() {
+    let dir = common::scratch("damaged-dotnet");
+    let mut originals = Vec::new();
+    for compiler in common::DotNet::all() {
+        for (name, release) in [("Flow", true), ("Values", false), ("Objects", true), ("Unsafe", false), ("Modern", true)] {
+            let out = dir.join(format!("{name}-{}.exe", compiler.name));
+            if name == "Modern" && compiler.is_old() {
+                continue;
+            }
+            compiler.compile(&common::dotnet_source(name), &out, release).unwrap();
+            let bytes = std::fs::read(out).unwrap();
+            // The code of the methods is before the tables.
+            let tables = bytes.windows(4).position(|w| w == b"BSJB").unwrap();
+            let areas = [HEADERS, (512, tables), (tables, tables + 256), (tables, bytes.len().min(tables + 8192))];
+            originals.push((bytes, areas));
+        }
+    }
+    if originals.is_empty() {
+        return;
+    }
+    try_damaged(&dir, originals.len(), 3000, &|i, r| {
+        let (bytes, areas) = &originals[i];
+        Image::load(&damage(bytes, areas, r)).ok().map(|i| (i, Project::default()))
+    });
+}
+
 /// Projects can be written by anybody, with any type at any place.
 #[test]
 fn damaged_projects_never_crash() {
@@ -215,6 +243,13 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         let start = Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some((image, project)) = make(i % originals, &mut r) else { return Vec::new() };
+            if image.dotnet.is_some() {
+                if let Ok(a) = Assembly::load(&image) {
+                    bgh::packs::managed(&a).0.write(&a, None);
+                    (0..a.methods.len()).filter_map(|m| a.body(m)).for_each(|b| b.code.iter().for_each(|i| drop(a.show(b.addr, i))));
+                }
+                return Vec::new();
+            }
             if !matches!(image.arch, Arch::X86 | Arch::X64 | Arch::Arm64) {
                 return Vec::new();
             }
