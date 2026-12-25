@@ -222,6 +222,9 @@ fn without_padding(code: &[u8], arch: Arch) -> usize {
     end
 }
 
+/// Most bytes of a function that does nothing, or only returns a constant.
+const EMPTY: u64 = 8;
+
 /// The public name that says most, among the names of one place.
 fn rank(name: &str, global: bool, known: &dyn Fn(&str) -> bool) -> (bool, bool, usize, usize, String) {
     let inner = name.len() - name.trim_start_matches('_').len();
@@ -239,6 +242,11 @@ fn functions(o: &Object, target: Target, known: &dyn Fn(&str) -> bool, out: &mut
     }
     for list in places.values_mut() {
         list.sort_by_key(|s| rank(&s.name, s.global, known));
+        // An empty function often stands for several others, and a program can
+        // replace each of them apart. They are not the same function.
+        if list.iter().any(|s| s.function && (1..=EMPTY).contains(&s.size)) {
+            continue;
+        }
         for s in list.iter().filter(|s| s.global) {
             out.aliases.insert(s.name.clone(), list[0].name.clone());
         }
