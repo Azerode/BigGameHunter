@@ -37,7 +37,7 @@ pub fn optimize(func: &mut Func, image: &Image) {
 fn join_stores(func: &mut Func) {
     let mut known: BTreeMap<VarId, Expr> = BTreeMap::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
-        if let Stmt::Assign(v, e) = s {
+        if let Stmt::Assign(v, e, _) = s {
             if !e.reads_memory() && !e.has_call() && e.nodes() < 12 {
                 known.insert(*v, e.clone());
             }
@@ -58,7 +58,7 @@ fn join_stores(func: &mut Func) {
     for b in &mut func.blocks {
         let mut i = 0;
         while i < b.stmts.len() {
-            let next = (i + 1..b.stmts.len()).find(|&j| !matches!(&b.stmts[j], Stmt::Assign(_, e) if !e.reads_memory() && !e.has_call()));
+            let next = (i + 1..b.stmts.len()).find(|&j| !matches!(&b.stmts[j], Stmt::Assign(_, e, _) if !e.reads_memory() && !e.has_call()));
             let joined = next.and_then(|j| {
                 let (Stmt::Store { addr: a, size: 4, value: x, .. }, Stmt::Store { addr: c, size: 4, value: y, .. }) = (&b.stmts[i], &b.stmts[j]) else {
                     return None;
@@ -70,9 +70,10 @@ fn join_stores(func: &mut Func) {
                 } else {
                     return None;
                 };
+                let from = b.stmts[i].origins().with(&b.stmts[j].origins());
                 Some((j, match whole {
-                    Expr::Cast(Cast::FloatToBits, 8, _, x) => Stmt::Store { addr: addr.clone(), size: 8, float: true, value: *x },
-                    whole => Stmt::Store { addr: addr.clone(), size: 8, float: false, value: whole },
+                    Expr::Cast(Cast::FloatToBits, 8, _, x) => Stmt::Store { addr: addr.clone(), size: 8, float: true, value: *x, from },
+                    whole => Stmt::Store { addr: addr.clone(), size: 8, float: false, value: whole, from },
                 }))
             });
             if let Some((j, s)) = joined {
@@ -174,7 +175,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new() };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -186,7 +187,8 @@ fn simplify_all(func: &mut Func) -> bool {
             let calls: Vec<Expr> = exprs.filter_map(|e| simplify_around_call(e, &shape, &mut changed)).collect();
             i += calls.len() + 1;
             let at = i - calls.len() - 1;
-            b.stmts.splice(at..at, calls.into_iter().map(Stmt::Eval));
+            let from = b.stmts[at].origins();
+            b.stmts.splice(at..at, calls.into_iter().map(|c| Stmt::Eval(c, from.clone())));
         }
         let exprs = b.term.exprs_mut().into_iter();
         let mut calls: Vec<Expr> = exprs.filter_map(|e| simplify_around_call(e, &shape, &mut changed)).collect();
@@ -195,7 +197,7 @@ fn simplify_all(func: &mut Func) -> bool {
                 calls.push(c.clone());
             }
         }
-        b.stmts.extend(calls.into_iter().map(Stmt::Eval));
+        b.stmts.extend(calls.into_iter().map(|c| Stmt::Eval(c, b.from.clone())));
     }
     func.vars = shape.vars;
     let mut cut: Vec<(BlockId, BlockId)> = Vec::new();
@@ -321,13 +323,13 @@ fn split_lanes(func: &mut Func) -> bool {
     for b in &mut func.blocks {
         let mut i = 0;
         while i < b.stmts.len() {
-            if let Stmt::Store { addr, size: 8, value, .. } = &b.stmts[i] {
+            if let Stmt::Store { addr, size: 8, value, from, .. } = &b.stmts[i] {
                 if let Some((size, values)) = pieces(value).filter(|_| !addr.reads_memory() && !value.reads_memory()) {
                     let at = |i: usize| Expr::bin(Bin::Add, word, addr.clone(), Expr::int(i as u64 * u64::from(size), word));
                     let new: Vec<Stmt> = values
                         .into_iter()
                         .enumerate()
-                        .map(|(i, value)| Stmt::Store { addr: at(i), size, float: false, value })
+                        .map(|(i, value)| Stmt::Store { addr: at(i), size, float: false, value, from: from.clone() })
                         .collect();
                     i += new.len();
                     b.stmts.splice(i - new.len()..=i - new.len(), new);
@@ -335,7 +337,7 @@ fn split_lanes(func: &mut Func) -> bool {
                     continue;
                 }
                 if let Some([low, high]) = halves(value).filter(|_| !addr.reads_memory()) {
-                    let store = |addr, value| Stmt::Store { addr, size: 4, float: false, value };
+                    let store = |addr, value| Stmt::Store { addr, size: 4, float: false, value, from: from.clone() };
                     let pair = [store(addr.clone(), low), store(next(addr), high)];
                     b.stmts.splice(i..=i, pair);
                     changed = true;
@@ -351,8 +353,8 @@ fn split_lanes(func: &mut Func) -> bool {
         let mut i = 0;
         while i < func.blocks[b].stmts.len() {
             i += 1;
-            let Stmt::Assign(v, e) = &func.blocks[b].stmts[i - 1] else { continue };
-            let v = *v;
+            let Stmt::Assign(v, e, from) = &func.blocks[b].stmts[i - 1] else { continue };
+            let (v, from) = (*v, from.clone());
             let vector = matches!(func.vars[v].origin, Origin::Register(n) if (VECTOR..FLAGS).contains(&(n as usize)));
             let bitwise = matches!(e, Expr::Bin(Bin::Or | Bin::And | Bin::Xor, 8, ..) | Expr::Un(Un::Not, 8, _));
             if !vector || !bitwise || e.reads_memory() || e.has_call() || halves(e).is_some() {
@@ -361,7 +363,7 @@ fn split_lanes(func: &mut Func) -> bool {
             let (Some(low), Some(high)) = (lane(e, 0, 4, func), lane(e, 32, 4, func)) else { continue };
             let (l, h) = (func.new_var(4, Origin::Temp), func.new_var(4, Origin::Temp));
             let both = super::vector::join(&[Expr::Var(l), Expr::Var(h)], 4);
-            let new = [Stmt::Assign(l, low), Stmt::Assign(h, high), Stmt::Assign(v, both)];
+            let new = [Stmt::Assign(l, low, from.clone()), Stmt::Assign(h, high, from.clone()), Stmt::Assign(v, both, from)];
             func.blocks[b].stmts.splice(i - 1..i, new);
             i += 2;
             changed = true;
@@ -404,7 +406,7 @@ fn split_lanes(func: &mut Func) -> bool {
     // Loop variables made of two halves.
     let mut joined: BTreeMap<VarId, [Expr; 2]> = BTreeMap::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
-        if let Stmt::Assign(v, e) = s {
+        if let Stmt::Assign(v, e, _) = s {
             if let Some(h) = halves(e) {
                 joined.insert(*v, h);
             }
@@ -462,7 +464,7 @@ fn split_lanes(func: &mut Func) -> bool {
                     value
                 } else {
                     let t = func.new_var(4, Origin::Temp);
-                    func.blocks[*from].stmts.push(Stmt::Assign(t, value));
+                    func.blocks[*from].stmts.push(Stmt::Assign(t, value, Origins::default()));
                     Expr::Var(t)
                 };
                 inputs.push((*from, value));
@@ -471,7 +473,7 @@ fn split_lanes(func: &mut Func) -> bool {
         }
         func.blocks[*b].phis.retain(|p| p.var != *v);
         let both = super::vector::join(&[Expr::Var(new[0]), Expr::Var(new[1])], 4);
-        func.blocks[*b].stmts.insert(0, Stmt::Assign(*v, both));
+        func.blocks[*b].stmts.insert(0, Stmt::Assign(*v, both, Origins::default()));
         changed = true;
     }
 
@@ -479,9 +481,9 @@ fn split_lanes(func: &mut Func) -> bool {
     let mut loads = Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
         for (i, s) in block.stmts.iter().enumerate() {
-            if let Stmt::Assign(v, Expr::Load { addr, size: 8, float: false }) = s {
+            if let Stmt::Assign(v, Expr::Load { addr, size: 8, float: false }, from) = s {
                 if seen_halved.get(*v) == Some(&true) && !whole[*v] && !addr.reads_memory() {
-                    loads.push((b, i, *v, (**addr).clone()));
+                    loads.push((b, i, *v, (**addr).clone(), from.clone()));
                 }
             }
         }
@@ -493,16 +495,16 @@ fn split_lanes(func: &mut Func) -> bool {
         .flat_map(|p| &p.args)
         .filter_map(|(_, e)| if let Expr::Var(v) = e { Some(*v) } else { None })
         .collect();
-    for (b, i, v, addr) in loads.into_iter().rev().filter(|l| !in_phi.contains(&l.2)) {
+    for (b, i, v, addr, from) in loads.into_iter().rev().filter(|l| !in_phi.contains(&l.2)) {
         let (low, high) = (func.new_var(4, Origin::Temp), func.new_var(4, Origin::Temp));
         let second = next(&addr);
         let both = super::vector::join(&[Expr::Var(low), Expr::Var(high)], 4);
         func.blocks[b].stmts.splice(
             i..=i,
             [
-                Stmt::Assign(low, Expr::load(addr, 4)),
-                Stmt::Assign(high, Expr::load(second, 4)),
-                Stmt::Assign(v, both),
+                Stmt::Assign(low, Expr::load(addr, 4), from.clone()),
+                Stmt::Assign(high, Expr::load(second, 4), from.clone()),
+                Stmt::Assign(v, both, from),
             ],
         );
         changed = true;
@@ -543,6 +545,8 @@ fn pieces(e: &Expr) -> Option<(u8, Vec<Expr>)> {
 
 fn propagate(func: &mut Func) -> bool {
     let mut value: BTreeMap<VarId, Expr> = BTreeMap::new();
+    // Block and origins of these values.
+    let mut sources: BTreeMap<VarId, (BlockId, Origins)> = BTreeMap::new();
     // The next value of a loop variable is an assignment of its own.
     let mut joined = vec![false; func.vars.len()];
     for p in func.blocks.iter().flat_map(|b| &b.phis) {
@@ -552,9 +556,9 @@ fn propagate(func: &mut Func) -> bool {
             }
         }
     }
-    for b in &func.blocks {
+    for (id, b) in func.blocks.iter().enumerate() {
         for s in &b.stmts {
-            if let Stmt::Assign(v, e) = s {
+            if let Stmt::Assign(v, e, from) = s {
                 let pure = !e.reads_memory() && !e.has_call();
                 // A source variable set to a constant keeps its name.
                 let named = matches!(e, Expr::Const(..) | Expr::Float(..))
@@ -563,6 +567,7 @@ fn propagate(func: &mut Func) -> bool {
                 let half = func.word == 4 && is_half(e);
                 if (is_trivial(e) || half) && pure && !named && !step && e.nodes() < if halves(e).is_some() { 80 } else { 24 } && !e.any(&mut |x| *x == Expr::Var(*v)) {
                     value.insert(*v, e.clone());
+                    sources.insert(*v, (id, from.clone()));
                 }
             }
         }
@@ -595,13 +600,14 @@ fn propagate(func: &mut Func) -> bool {
         }
     }
     // Follow chains of copies.
-    let replace = |e: &mut Expr, atoms_only: bool| {
+    let replace = |e: &mut Expr, atoms_only: bool, used: &mut Vec<VarId>| {
         let mut changed = false;
         for _ in 0..16 {
             let mut again = false;
             e.visit_mut(&mut |e| {
                 if let Expr::Var(v) = e {
                     if let Some(new) = value.get(v).filter(|n| !atoms_only || is_atom(n)) {
+                        used.push(*v);
                         *e = new.clone();
                         again = true;
                     }
@@ -615,16 +621,39 @@ fn propagate(func: &mut Func) -> bool {
         changed
     };
     let mut changed = false;
-    for b in &mut func.blocks {
-        // Phi arguments stay simple.
-        for a in b.phis.iter_mut().flat_map(|p| &mut p.args) {
-            changed |= replace(&mut a.1, true);
+    let addresses: Vec<u64> = func.blocks.iter().map(|b| b.addr).collect();
+    let mut used = Vec::new();
+    // Values prepared far away are not repeated at each place that uses them.
+    let near = |used: &mut Vec<VarId>, id: BlockId| {
+        let mut out = Origins::default();
+        for (_, from) in used.drain(..).filter_map(|v| sources.get(&v)).filter(|s| s.0 == id) {
+            out.add(from);
         }
-        for e in b.stmts.iter_mut().flat_map(Stmt::exprs_mut) {
-            changed |= replace(e, false);
+        out
+    };
+    for (id, b) in func.blocks.iter_mut().enumerate() {
+        // Phi arguments stay simple.
+        for p in &mut b.phis {
+            for a in &mut p.args {
+                changed |= replace(&mut a.1, true, &mut used);
+                for (_, from) in used.drain(..).filter_map(|v| sources.get(&v)) {
+                    func.inputs.entry((p.var, addresses[a.0])).or_default().add(from);
+                }
+            }
+        }
+        for s in &mut b.stmts {
+            for e in s.exprs_mut() {
+                changed |= replace(e, false, &mut used);
+            }
+            if !used.is_empty() {
+                s.add_origins(&near(&mut used, id));
+            }
         }
         for e in b.term.exprs_mut() {
-            changed |= replace(e, false);
+            changed |= replace(e, false, &mut used);
+        }
+        if !used.is_empty() {
+            b.from.add(&near(&mut used, id));
         }
     }
     changed
@@ -656,7 +685,7 @@ fn remove_dead(func: &mut Func) -> bool {
             definition.insert(p.var, (id, i, true));
         }
         for (i, s) in b.stmts.iter().enumerate() {
-            if let Stmt::Assign(v, _) = s {
+            if let Stmt::Assign(v, _, _) = s {
                 definition.insert(*v, (id, i, false));
             }
             if s.has_effect() {
@@ -679,17 +708,17 @@ fn remove_dead(func: &mut Func) -> bool {
     for b in &mut func.blocks {
         let before = b.phis.len() + b.stmts.len();
         b.phis.retain(|p| live[p.var]);
-        b.stmts.retain(|s| s.has_effect() || matches!(s, Stmt::Assign(v, _) if live[*v]));
+        b.stmts.retain(|s| s.has_effect() || matches!(s, Stmt::Assign(v, _, _) if live[*v]));
         changed |= before != b.phis.len() + b.stmts.len();
         for s in &mut b.stmts {
-            if let Stmt::Assign(v, e) = s {
+            if let Stmt::Assign(v, e, from) = s {
                 if !live[*v] {
                     // Only the call matters, not its result.
                     let mut value = std::mem::replace(e, Expr::Const(0, 1));
                     while let Expr::Cast(_, _, _, x) = value {
                         value = *x;
                     }
-                    *s = Stmt::Eval(value);
+                    *s = Stmt::Eval(value, std::mem::take(from));
                     changed = true;
                 }
             }
@@ -754,7 +783,7 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
     for b in &mut func.blocks {
         let mut i = 0;
         while i < b.stmts.len() {
-            let Stmt::Assign(v, value) = &b.stmts[i] else {
+            let Stmt::Assign(v, value, _) = &b.stmts[i] else {
                 i += 1;
                 continue;
             };
@@ -804,7 +833,7 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
                 i += 1;
                 continue;
             };
-            let Stmt::Assign(_, value) = b.stmts.remove(i) else { continue };
+            let Stmt::Assign(_, value, from) = b.stmts.remove(i) else { continue };
             let mut value = Some(value);
             let mut put = |e: &mut Expr| {
                 e.visit_mut(&mut |e| {
@@ -816,8 +845,14 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
                 })
             };
             match b.stmts.get_mut(j - 1) {
-                Some(s) => s.exprs_mut().into_iter().for_each(&mut put),
-                None => b.term.exprs_mut().into_iter().for_each(&mut put),
+                Some(s) => {
+                    s.exprs_mut().into_iter().for_each(&mut put);
+                    s.add_origins(&from);
+                }
+                None => {
+                    b.term.exprs_mut().into_iter().for_each(&mut put);
+                    b.from.add(&from);
+                }
             }
             changed = true;
             i = i.saturating_sub(1);
@@ -883,7 +918,7 @@ fn retype_floats(func: &mut Func) {
                 Stmt::Store { addr, value: Expr::Var(_), .. } => uses(addr, &mut votes),
                 _ => s.exprs().into_iter().for_each(|e| uses(e, &mut votes)),
             }
-            if let Stmt::Assign(v, e) = s {
+            if let Stmt::Assign(v, e, _) = s {
                 let bits = match e {
                     Expr::Cast(Cast::Zext, _, _, x) => x,
                     _ => e,
@@ -963,7 +998,7 @@ fn retype_floats(func: &mut Func) {
         };
         for s in &mut b.stmts {
             s.exprs_mut().into_iter().for_each(change);
-            if let Stmt::Assign(v, e) = s {
+            if let Stmt::Assign(v, e, _) = s {
                 if let Some(size) = size_of[*v] {
                     let value = std::mem::replace(e, Expr::Const(0, 8));
                     *e = as_float(value, size, old[*v]);
@@ -1001,7 +1036,7 @@ fn drop_leftovers(func: &mut Func) {
         meant[v] = !matches!(func.vars[v].origin, Origin::Register(_));
     }
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
-        if let Stmt::Assign(v, e) = s {
+        if let Stmt::Assign(v, e, _) = s {
             meant[*v] = !matches!(e, Expr::Call(_));
         }
     }
@@ -1104,7 +1139,7 @@ fn narrow(func: &mut Func) {
         };
         for s in &mut b.stmts {
             s.exprs_mut().into_iter().for_each(change);
-            if let Stmt::Assign(v, e) = s {
+            if let Stmt::Assign(v, e, _) = s {
                 let value = std::mem::replace(e, Expr::Const(0, 8));
                 *e = match value {
                     // The result of a call keeps its own size.
@@ -1181,6 +1216,8 @@ fn recover_switches(func: &mut Func) {
                 }
                 func.blocks[b].term = Term::Switch(e, values, default);
                 func.blocks[inner].term = Term::Stop;
+                let from = std::mem::take(&mut func.blocks[inner].from);
+                func.blocks[b].from.add(&from);
                 break;
             }
         }
@@ -1338,6 +1375,8 @@ fn comparison_switches(func: &mut Func) {
             absorbed[b] = true;
             if b != root {
                 func.blocks[b].term = Term::Stop;
+                let from = std::mem::take(&mut func.blocks[b].from);
+                func.blocks[root].from.add(&from);
             }
         }
         func.blocks[root].term = Term::Switch(subject, cases, default);
@@ -1362,7 +1401,7 @@ pub fn sink_updates(func: &mut Func) {
     };
     for b in &mut func.blocks {
         for i in (0..b.stmts.len()).rev() {
-            let Stmt::Assign(v, e) = &b.stmts[i] else { continue };
+            let Stmt::Assign(v, e, _) = &b.stmts[i] else { continue };
             let v = *v;
             if e.reads_memory() || e.has_call() {
                 continue;
@@ -1400,7 +1439,7 @@ pub fn sink_updates(func: &mut Func) {
             continue;
         }
         for i in (0..func.blocks[b].stmts.len()).rev() {
-            let Stmt::Assign(v, e) = &func.blocks[b].stmts[i] else { continue };
+            let Stmt::Assign(v, e, _) = &func.blocks[b].stmts[i] else { continue };
             if e.reads_memory() || e.has_call() {
                 continue;
             }
@@ -1420,7 +1459,7 @@ pub fn advance_before_test(func: &mut Func) {
     let preds = func.predecessors();
     let live = super::graph::live_in(func);
     for step in 0..func.blocks.len() {
-        let ([test], [Stmt::Assign(v, next)], Term::Jump(_)) =
+        let ([test], [Stmt::Assign(v, next, _)], Term::Jump(_)) =
             (&preds[step][..], &func.blocks[step].stmts[..], &func.blocks[step].term)
         else {
             continue;
@@ -1456,7 +1495,7 @@ pub fn advance_before_test(func: &mut Func) {
         if live[exit].get(v) {
             // The code after the loop can only follow when it is short.
             let block = &func.blocks[exit];
-            let assigned = block.stmts.iter().any(|s| matches!(s, Stmt::Assign(x, _) if *x == v));
+            let assigned = block.stmts.iter().any(|s| matches!(s, Stmt::Assign(x, _, _) if *x == v));
             let kept = block.term.targets().iter().any(|&t| live[t].get(v));
             if preds[exit].len() != 1 || assigned || kept {
                 continue;
@@ -1502,10 +1541,11 @@ pub fn duplicate_returns(func: &mut Func) {
                     let term = func.blocks[b].term.clone();
                     let Term::Return(values) = &term else { continue };
                     let last = func.blocks[p].stmts.last();
-                    let sets = matches!((last, values.first()), (Some(Stmt::Assign(v, _)), Some(Expr::Var(r))) if v == r);
+                    let sets = matches!((last, values.first()), (Some(Stmt::Assign(v, _, _)), Some(Expr::Var(r))) if v == r);
                     if sets {
-                        let Some(Stmt::Assign(_, value)) = func.blocks[p].stmts.pop() else { continue };
+                        let Some(Stmt::Assign(_, value, from)) = func.blocks[p].stmts.pop() else { continue };
                         func.blocks[p].term = Term::Return(vec![value]);
+                        func.blocks[p].from.add(&from);
                         changed = true;
                     }
                 }
@@ -1539,14 +1579,14 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new() };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;
             }
-            let last = func.blocks[p].stmts.iter().rposition(|s| matches!(s, Stmt::Assign(x, _) if *x == v));
+            let last = func.blocks[p].stmts.iter().rposition(|s| matches!(s, Stmt::Assign(x, _, _) if *x == v));
             let Some(i) = last else { continue };
-            let Stmt::Assign(_, value) = &func.blocks[p].stmts[i] else { continue };
+            let Stmt::Assign(_, value, _) = &func.blocks[p].stmts[i] else { continue };
             let alone = i + 1 == func.blocks[p].stmts.len();
             if !(alone || value.as_const().is_some()) {
                 continue;
@@ -1559,7 +1599,8 @@ pub fn thread_conditions(func: &mut Func) {
                 }
             });
             simplify(&mut test, &shape);
-            func.blocks[p].stmts.remove(i);
+            let from = func.blocks[p].stmts.remove(i).origins().with(&func.blocks[b].from);
+            func.blocks[p].from.add(&from);
             func.blocks[p].term = match test.as_const() {
                 Some(0) => Term::Jump(no),
                 Some(_) => Term::Jump(yes),
@@ -1609,6 +1650,7 @@ pub fn merge_blocks(func: &mut Func) {
                 let stmts = std::mem::take(&mut func.blocks[t].stmts);
                 func.blocks[b].stmts.extend(stmts);
                 func.blocks[b].term = next;
+                func.blocks[b].from = std::mem::take(&mut func.blocks[t].from);
                 changed = true;
             }
             // `if (a) if (b) x` is `if (a && b) x`.
@@ -1636,6 +1678,8 @@ pub fn merge_blocks(func: &mut Func) {
                 };
                 func.blocks[b].term = term;
                 func.blocks[inner].term = Term::Stop;
+                let from = std::mem::take(&mut func.blocks[inner].from);
+                func.blocks[b].from.add(&from);
                 changed = true;
                 break;
             }

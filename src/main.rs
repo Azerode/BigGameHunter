@@ -2,6 +2,7 @@
 
 mod commands;
 mod json;
+mod links;
 mod sandbox;
 
 use sandbox::Limits;
@@ -17,6 +18,8 @@ Usage:
   bgh functions FILE                every function found, and how it was found
   bgh disasm FILE --function NAME   machine code of one function
   bgh decompile FILE --out DIR      write the C source into DIR
+  bgh calls FILE                    who calls what, with the address of each call
+  bgh search FILE TEXT              look for a text in names, strings and C
   bgh packs list                    supported languages
   bgh signatures LIBRARY... --out FILE
                                     learn to recognise static libraries (.a, .lib)
@@ -34,6 +37,7 @@ Options:
                       made; can be repeated
   --project FILE      apply the names, types and comments of a project
   --name NAME         name of the library, for `bgh signatures`
+  --asm               write the machine code of each line under it, in comments
   --all               also show functions of libraries and those added by the compiler
   --out DIR           where `decompile` writes; without it, C goes to the screen
   --force             replace files that exist
@@ -107,7 +111,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             _ => Err(format!("`{v}` is not a valid number")),
         };
         match a.as_str() {
-            "--json" | "--all" => flags.push(a),
+            "--json" | "--all" | "--asm" => flags.push(a),
             "--function" | "--name" => {
                 let name = value()?;
                 flags.extend([a, name]);
@@ -152,15 +156,24 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "project-set"
         }
         ["signatures"] => return Err("which library? See `bgh --help`".into()),
-        [c @ ("identify" | "functions" | "disasm" | "decompile"), file] => {
+        ["search", file, text] => {
+            options.file = Some(file.into());
+            flags.extend([commands::TEXT.to_string(), text.to_string()]);
+            "search"
+        }
+        ["search", ..] => return Err("`search` needs a file and a text. See `bgh --help`".into()),
+        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls"), file] => {
             options.file = Some(file.into());
             c
         }
-        ["identify" | "functions" | "disasm" | "decompile"] => return Err("which file? See `bgh --help`".into()),
+        ["identify" | "functions" | "disasm" | "decompile" | "calls"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
     if options.out.is_some() && !matches!(command, "decompile" | "signatures" | "project-new") {
         return Err("--out only applies to `decompile`, `signatures` and `project new`".into());
+    }
+    if flags.iter().any(|f| f == "--asm") && command != "decompile" {
+        return Err("--asm only applies to `decompile`".into());
     }
     options.request.push(command.to_string());
     options.request.extend(flags);

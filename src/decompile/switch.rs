@@ -74,7 +74,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         return None;
     }
 
-    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new() };
+    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
     for _ in 0..LOCATIONS {
         func.new_var(func.word, Origin::Temp);
     }
@@ -106,7 +106,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         })
     };
     for s in stmts {
-        if let Stmt::Assign(v, mut e) = s {
+        if let Stmt::Assign(v, mut e, _) = s {
             resolve(&mut e, &state);
             simplify(&mut e, &func);
             state.insert(v, e);

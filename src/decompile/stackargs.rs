@@ -201,6 +201,8 @@ struct Written {
 /// Values one block has written to the stack.
 #[derive(Default)]
 pub struct Outgoing {
+    /// Where the values come from that `take` gave.
+    pub taken: Origins,
     slots: BTreeMap<i64, Written>,
     last_call: usize,
 }
@@ -266,10 +268,12 @@ impl Outgoing {
             let high = self.slots.get(&(at + 4)).filter(|w| w.size == 4)?.stmt;
             let low = w.stmt;
             if let Some(whole) = loaded_whole(stmts, low, high) {
-                let whole = Stmt::Assign(func.new_var(8, Origin::Temp), whole);
-                let Stmt::Assign(v, _) = whole else { return None };
+                let from = stmts[low].origins().with(&stmts[high].origins());
+                self.taken.add(&from);
+                let whole = Stmt::Assign(func.new_var(8, Origin::Temp), whole, from);
+                let Stmt::Assign(v, _, _) = whole else { return None };
                 stmts[low.max(high)] = whole;
-                stmts[low.min(high)] = Stmt::Eval(Expr::int(0, 4));
+                stmts[low.min(high)] = Stmt::Eval(Expr::int(0, 4), Origins::default());
                 self.slots.remove(&at);
                 self.slots.remove(&(at + 4));
                 return Some(Expr::Var(v));
@@ -283,15 +287,16 @@ impl Outgoing {
 
     fn take_one(&mut self, func: &mut Func, stmts: &mut [Stmt], at: i64) -> Option<Expr> {
         let w = self.slots.get(&at).filter(|w| !w.read)?;
-        let Stmt::Store { value, .. } = &stmts[w.stmt] else { return None };
+        let Stmt::Store { value, from, .. } = &stmts[w.stmt] else { return None };
+        self.taken.add(from);
         if let Expr::Const(..) | Expr::Addr(_) | Expr::Stack(_) = value {
             let value = value.clone();
-            stmts[w.stmt] = Stmt::Eval(Expr::int(0, 4));
+            stmts[w.stmt] = Stmt::Eval(Expr::int(0, 4), Origins::default());
             self.slots.remove(&at);
             return Some(value);
         }
         let v = func.new_var(w.size, Origin::Temp);
-        stmts[w.stmt] = Stmt::Assign(v, value.clone());
+        stmts[w.stmt] = Stmt::Assign(v, value.clone(), from.clone());
         self.slots.remove(&at);
         Some(Expr::Var(v))
     }
@@ -331,8 +336,8 @@ pub fn source(stmts: &[Stmt], mut value: Expr, mut before: usize) -> Option<(Exp
                 return Some((*addr, before));
             }
             Expr::Var(v) => {
-                let i = stmts[..before].iter().rposition(|s| matches!(s, Stmt::Assign(x, _) if *x == v))?;
-                let Stmt::Assign(_, e) = &stmts[i] else { return None };
+                let i = stmts[..before].iter().rposition(|s| matches!(s, Stmt::Assign(x, _, _) if *x == v))?;
+                let Stmt::Assign(_, e, _) = &stmts[i] else { return None };
                 value = e.clone();
                 before = i;
             }
@@ -526,11 +531,11 @@ pub fn widen(func: &mut Func, escapes: &dyn Fn(i64) -> bool) {
         })
     });
     for s in func.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
-        let Stmt::Store { addr: Expr::Stack(k), size: 4, float, value } = s else { continue };
+        let Stmt::Store { addr: Expr::Stack(k), size: 4, float, value, from } = s else { continue };
         let Some((w, high)) = half(*k) else { continue };
         let value = if *float { Expr::cast(Cast::FloatToBits, 4, 4, value.clone()) } else { value.clone() };
         let value = if high { join(part(w, false), value) } else { join(value, part(w, true)) };
-        *s = Stmt::Store { addr: Expr::Stack(w), size: 8, float: false, value };
+        *s = Stmt::Store { addr: Expr::Stack(w), size: 8, float: false, value, from: from.clone() };
     }
 }
 

@@ -15,6 +15,7 @@ mod graph;
 mod imports;
 pub mod ir;
 mod lift;
+mod links;
 mod optimize;
 mod pairs;
 mod records;
@@ -30,6 +31,7 @@ mod vector;
 mod x87;
 
 pub use emit::{Output, SourceFile};
+pub use links::{Called, Link};
 
 use crate::arm64::{Op, LAST};
 use crate::ctype::{CType, Prototype};
@@ -287,7 +289,7 @@ pub fn decompile(program: &Program, only: Option<&BTreeSet<u64>>) -> Output {
 fn name_ends(body: &mut Body) {
     let mut pointers: BTreeMap<VarId, i64> = BTreeMap::new();
     for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
-        if let Stmt::Assign(v, Expr::Stack(k)) = s {
+        if let Stmt::Assign(v, Expr::Stack(k), _) = s {
             pointers.insert(*v, *k);
         }
     }
@@ -318,7 +320,7 @@ fn name_global_ends(func: &mut Func, program: &Program) {
     // Where each pointer starts; `None` when there are several places.
     let mut starts: BTreeMap<VarId, Option<u64>> = BTreeMap::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
-        if let Stmt::Assign(v, Expr::Addr(a)) = s {
+        if let Stmt::Assign(v, Expr::Addr(a), _) = s {
             starts.entry(*v).and_modify(|x| *x = x.filter(|x| x == a)).or_insert(Some(*a));
         }
     }
@@ -348,7 +350,7 @@ fn name_global_ends(func: &mut Func, program: &Program) {
 fn count_from_starts(func: &mut Func, program: &Program) {
     let mut firsts: BTreeMap<VarId, Option<i64>> = BTreeMap::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
-        let Stmt::Assign(v, e) = s else { continue };
+        let Stmt::Assign(v, e, _) = s else { continue };
         let first = match e {
             Expr::Const(c, size) => Some(sign_extend(*c, *size)),
             Expr::Bin(Bin::Add, _, x, c) if **x == Expr::Var(*v) && c.as_const().is_some() => continue,
@@ -623,7 +625,7 @@ fn returns_copy(func: &Func) -> bool {
         let Term::Return(values) = &b.term else { return None };
         let (Some(Expr::Var(int)), Some(float)) = (values.first(), values.get(1)) else { return Some(false) };
         let value = func.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match s {
-            Stmt::Assign(v, e) if v == int => Some(e),
+            Stmt::Assign(v, e, _) if v == int => Some(e),
             _ => None,
         });
         Some(value.is_some_and(|e| matches!(e, Expr::Cast(..) | Expr::Var(_)) && e.any(&mut |e| e == float)))
@@ -643,7 +645,7 @@ fn result_leaves(func: &Func, which: usize, got: Option<u64>) -> Leaves {
             phi.insert(p.var, p);
         }
         for s in &b.stmts {
-            if let Stmt::Assign(v, e) = s {
+            if let Stmt::Assign(v, e, _) = s {
                 definition.insert(*v, s);
                 if let Expr::Call(c) = e {
                     if let Callee::Address(a) = c.callee {
@@ -687,7 +689,7 @@ fn result_leaves(func: &Func, which: usize, got: Option<u64>) -> Leaves {
             queue.extend(p.args.iter().map(|a| &a.1));
             continue;
         }
-        let Some(Stmt::Assign(_, value)) = definition.get(v) else {
+        let Some(Stmt::Assign(_, value, _)) = definition.get(v) else {
             certain = false;
             continue;
         };
@@ -742,7 +744,7 @@ fn is_upper_half(value: &Expr, definition: &BTreeMap<VarId, &Stmt>) -> bool {
             Expr::Cast(Cast::Trunc, 8, 4, x) => x,
             Expr::Bin(Bin::Shr, 8, x, _) => x,
             Expr::Var(v) => match definition.get(v) {
-                Some(Stmt::Assign(_, e)) => e,
+                Some(Stmt::Assign(_, e, _)) => e,
                 _ => return true,
             },
             Expr::Bin(Bin::Mul, 8, x, _) => return !matches!(**x, Expr::Cast(_, 4, 8, _)),
@@ -880,7 +882,7 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     };
     for b in &func.blocks {
         for s in &b.stmts {
-            if let Stmt::Assign(v, Expr::Call(c)) = s {
+            if let Stmt::Assign(v, Expr::Call(c), _) = s {
                 if let Callee::Address(a) = c.callee {
                     result.insert(*v, a);
                 }
@@ -889,7 +891,7 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     }
     for b in &func.blocks {
         for s in &b.stmts {
-            let top = matches!(s, Stmt::Assign(..) | Stmt::Eval(_));
+            let top = matches!(s, Stmt::Assign(..) | Stmt::Eval(_, _));
             s.exprs().into_iter().for_each(|e| look(e, &result, top));
         }
         if !matches!(b.term, Term::Return(_)) {

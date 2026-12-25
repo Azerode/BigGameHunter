@@ -69,3 +69,32 @@ local 0x401136 v1 total
 - Adding one variable to Bash (1.4 MB) first changed 12,244 lines that had nothing to do with it, because the presence of declarations changed how types were guessed everywhere. Only structures now travel before guesses are made: 3 lines change, those that use the variable.
 - On x86, compilers pass parameters of `static` functions in registers. Declared parameters are now placed where the code reads them; before that, the C read variables that had no value.
 - 600 projects with random types, wrong addresses and damaged text cause no crash.
+
+## Part 2 in detail: links between C and machine code
+
+### Approach
+
+Each statement remembers the instructions that it comes from, from the moment they are read. When a value moves into the statement that uses it, its instructions go with it. The printer then knows the instructions of every line, and everything else of this part comes from that: showing them, placing comments, and later, in the window, selecting both sides together.
+
+### Steps
+
+1. **Origins.** The addresses that a statement, a condition or a `return` comes from follow it through every pass. An address that is far away, such as a constant prepared at the start of the function, is not repeated on each line that uses it.
+2. **Lines.** `bgh decompile --json` gives, for each line of C, its addresses. `bgh decompile --asm` writes the instructions as comments under each line.
+3. **Comments inside functions.** `comment 0x401152 text` appears above the line that this instruction belongs to. When the instruction has no line of its own, the comment goes to the closest one before it.
+4. **Who calls what.** `bgh calls app.exe` lists, for each function, the functions and libraries that it calls and those that call it, with the address of each call.
+5. **Search.** `bgh search app.exe text` looks in the names, the strings and the C, and gives the function, the address and the line.
+6. **Tests.** Every call and every write to memory in the C must lead to instructions that do that, on each processor. Lines are compared with the line table that compilers write in their symbols.
+
+### Limits accepted in this part
+
+- An instruction that only prepares the function, saves a register or was removed by the simplification has no line.
+- When two paths of a function meet, the C can need a copy, `v1 = v2;`, that is no instruction. It has no address.
+- A call through a pointer that is not known until the program runs does not appear in the lists of calls.
+- `search` and `calls` decompile the whole program first: 9 seconds for Bash.
+
+### Results of part 2
+
+- On four real programs without symbols (Make for x64, BusyBox for x86 and ARM64, a Windows version of zlib), between 99.3 and 99.6% of the statements lead to their instructions, about two for each line. All the 22,559 calls between their own functions lead to the instruction that makes the call.
+- 66 to 82% of the instructions belong to a line. The others mostly save registers, prepare the function or jump from one block to the next.
+- On a program with symbols, the functions and variables of each line of C are on the lines of the source that the compiler gives for the same addresses.
+- The C of Bash and Make is exactly the same as before, 6% slower for Bash and with 23% more memory.

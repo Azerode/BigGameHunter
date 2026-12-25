@@ -41,7 +41,7 @@ pub struct Built {
 }
 
 pub fn build(source: &Function, cx: &Context) -> Built {
-    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new() };
+    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
@@ -116,7 +116,7 @@ fn start_at_arrays(func: &mut Func, locals: &[NamedSlot]) {
         // Variables that hold a place of the stack, a constant and another variable.
         let mut sums: BTreeMap<VarId, (Option<i64>, i64, VarId)> = BTreeMap::new();
         for s in &mut b.stmts {
-            let Stmt::Assign(v, e) = s else { continue };
+            let Stmt::Assign(v, e, _) = s else { continue };
             // Only temporaries keep their value until the subtraction.
             let of = |x: &VarId| sums.get(x).copied().or((*x >= LOCATIONS).then_some((None, 0, *x)));
             let sum = match e {
@@ -169,7 +169,7 @@ fn drop_debug_fill(func: &mut Func) {
     let mut total = 0;
     for (i, s) in b.stmts.iter().enumerate() {
         match s {
-            Stmt::Assign(v, e) => match constant_value(e, &known) {
+            Stmt::Assign(v, e, _) => match constant_value(e, &known) {
                 Some(c) => {
                     known.insert(*v, c);
                 }
@@ -183,7 +183,7 @@ fn drop_debug_fill(func: &mut Func) {
             }
             // Saved registers.
             Stmt::Store { addr: Expr::Stack(_), value, .. } if saved(value).is_some_and(|v| !known.contains_key(&v)) => {}
-            Stmt::Eval(Expr::Call(c)) if matches!(&c.callee, Callee::Import(n) if n == "bgh_fill32") => {
+            Stmt::Eval(Expr::Call(c), _) if matches!(&c.callee, Callee::Import(n) if n == "bgh_fill32") => {
                 let [_, value, bytes] = &c.args[..] else { break };
                 let bytes = constant_value(bytes, &known).filter(|_| constant_value(value, &known) == Some(FILL));
                 let Some(bytes) = bytes else { break };
@@ -209,7 +209,7 @@ fn show_constant_sizes(func: &mut Func) {
         let mut known: BTreeMap<VarId, u64> = BTreeMap::new();
         for s in &mut b.stmts {
             match s {
-                Stmt::Assign(v, e) => match constant_value(e, &known) {
+                Stmt::Assign(v, e, _) => match constant_value(e, &known) {
                     Some(c) => {
                         known.insert(*v, c);
                     }
@@ -217,7 +217,7 @@ fn show_constant_sizes(func: &mut Func) {
                         known.remove(v);
                     }
                 },
-                Stmt::Eval(Expr::Call(c)) if matches!(c.callee, Callee::Import(_)) => {
+                Stmt::Eval(Expr::Call(c), _) if matches!(c.callee, Callee::Import(_)) => {
                     let size = func.word;
                     for a in c.args.iter_mut().filter(|a| matches!(a, Expr::Var(_))) {
                         if let Some(value) = constant_value(a, &known) {
@@ -249,7 +249,7 @@ fn constant_value(e: &Expr, known: &BTreeMap<VarId, u64>) -> Option<u64> {
 fn frame_registers(func: &Func, abi: Abi, inputs: &[Option<State>]) -> [Option<i64>; 3] {
     let frame = if abi.is_arm64() { usize::from(crate::arm64::location(29)) } else { usize::from(RBP) };
     let aligned = |s: &Stmt| match s {
-        Stmt::Assign(v, Expr::Bin(Bin::And, size, _, m)) if m.as_const().is_some_and(|m| sign_extend(m, *size) < 0) => Some(*v),
+        Stmt::Assign(v, Expr::Bin(Bin::And, size, _, m), _) if m.as_const().is_some_and(|m| sign_extend(m, *size) < 0) => Some(*v),
         _ => None,
     };
     let first = func.blocks.first().zip(inputs.first().cloned().flatten()).and_then(|(b, mut state)| {
@@ -358,7 +358,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
         let source = &program.functions[&addr];
-        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new() };
+        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
         (0..LOCATIONS).for_each(|n| {
             func.new_var(func.word, Origin::Register(n as u8));
         });
@@ -379,7 +379,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
             }
             for s in lifter.stmts.drain(..) {
                 match s {
-                    Stmt::Assign(v, _) if v < LOCATIONS => changes |= 1 << v,
+                    Stmt::Assign(v, _, _) if v < LOCATIONS => changes |= 1 << v,
                     Stmt::Asm(..) => changes = volatile,
                     _ => {}
                 }
@@ -475,6 +475,8 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
         let mut lifter = Lifter::new(func).with_image(&cx.program.image);
+        // First statement of each instruction.
+        let mut origins: Vec<(usize, u64)> = Vec::new();
         lifter.depth = depths.before.get(&start).copied().unwrap_or(0);
         let mut term = Term::Stop;
         let mut written: BTreeSet<usize> = BTreeSet::new();
@@ -485,13 +487,14 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 break;
             };
             let first = lifter.stmts.len();
+            origins.push((first, insn.addr));
             lifter.compares = abi == Abi::X86 && insn.name == "sbb" && compares_next(source, insn);
             let flow = match tail {
                 Some(jump) => Flow::Jump(jump.target(), None),
                 None => lifter.insn(insn),
             };
             for s in &lifter.stmts[first..] {
-                if let Stmt::Assign(v, _) = s {
+                if let Stmt::Assign(v, _, _) = s {
                     if *v < LOCATIONS {
                         written.insert(*v);
                     }
@@ -538,9 +541,9 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 lifter.func.vars[result].float = float;
                 pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail, limit: cleanup.limit });
                 lifter.stmts.push(if returns == Returns::Nothing {
-                    Stmt::Eval(call)
+                    Stmt::Eval(call, Origins::default())
                 } else {
-                    Stmt::Assign(result, call)
+                    Stmt::Assign(result, call, Origins::default())
                 });
                 for r in clobbered(abi) {
                     // The result is assigned even when it only passes through.
@@ -573,7 +576,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         _ if r == VECTOR => Expr::Unknown(8, insn.addr),
                         _ => Expr::Unknown(lifter.func.vars[r].size, 0),
                     };
-                    lifter.stmts.push(Stmt::Assign(r, value));
+                    lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));
                 }
                 if on_x87 {
                     lifter.push_st(Expr::cast(Cast::FloatToFloat, size, 8, Expr::Var(result)));
@@ -651,8 +654,17 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             }
             at = next;
         }
-        let stmts = std::mem::take(&mut lifter.stmts);
-        func.blocks.push(Block { addr: start, phis: Vec::new(), stmts, term });
+        let mut stmts = std::mem::take(&mut lifter.stmts);
+        for (i, &(first, addr)) in origins.iter().enumerate() {
+            let end = origins.get(i + 1).map_or(stmts.len(), |o| o.0);
+            // What follows a call only gives its result a name.
+            let call = stmts[first..end].iter().position(|s| s.exprs().iter().any(|e| e.has_call()));
+            let end = call.map_or(end, |c| first + c + 1);
+            stmts[first..end].iter_mut().for_each(|s| s.add_origins(&Origins::at(addr)));
+        }
+        let last = origins.last().map(|o| o.1).filter(|a| tail.is_some() || source.code[a].stops() || source.code[a].name == "j");
+        let from = last.map(Origins::at).unwrap_or_default();
+        func.blocks.push(Block { addr: start, phis: Vec::new(), stmts, term, from });
     }
     pending
 }
@@ -792,7 +804,7 @@ impl State {
 
     fn apply(&mut self, s: &Stmt, word: u8) {
         match s {
-            Stmt::Assign(v, e) => self.set(*v, evaluate(e, self, word)),
+            Stmt::Assign(v, e, _) => self.set(*v, evaluate(e, self, word)),
             Stmt::Store { addr, size, value, .. } => {
                 let Some(Known::Stack(k)) = evaluate(addr, self, word) else { return };
                 let end = k + i64::from(*size);
@@ -887,7 +899,7 @@ fn lowest_address(func: &Func, inputs: &[Option<State>]) -> i64 {
         let Some(mut state) = input.clone() else { continue };
         for s in &b.stmts {
             state.apply(s, func.word);
-            if let Stmt::Assign(v, e) = s {
+            if let Stmt::Assign(v, e, _) = s {
                 // A copy of the stack pointer serves to write arguments.
                 let frame = *v == RSP as usize || matches!(e, Expr::Var(x) if *x == RSP as usize);
                 if let (true, Some(Known::Stack(k))) = (*v < VECTOR && !frame, state[*v]) {
@@ -897,6 +909,24 @@ fn lowest_address(func: &Func, inputs: &[Option<State>]) -> i64 {
         }
     }
     lowest
+}
+
+/// Collects where the known values come from that are about to replace the
+/// variables of an expression. Moves of the stack pointer say nothing, nor does
+/// the address that position independent code starts from.
+fn computed(e: &Expr, state: &State, written: &BTreeMap<VarId, Origins>, got: Option<u64>, from: &mut Origins) {
+    e.visit(&mut |e| {
+        let Expr::Var(v) = e else { return };
+        let base = match state[*v] {
+            None => true,
+            Some(Known::Stack(_)) => [RSP, RBP].map(usize::from).contains(v),
+            Some(Known::Addr(a)) => Some(a) == got,
+            _ => false,
+        };
+        if let Some(o) = written.get(v).filter(|_| !base) {
+            from.add(o);
+        }
+    });
 }
 
 fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> [Option<i64>; 3] {
@@ -919,15 +949,19 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
         state.vars.resize(count, None);
         let mut stmts = std::mem::take(&mut func.blocks[b].stmts);
         let mut outgoing = Outgoing::default();
+        // Where the value of each variable was computed in this block.
+        let mut written: BTreeMap<VarId, Origins> = BTreeMap::new();
         for i in 0..stmts.len() {
             let (before, rest) = stmts.split_at_mut(i);
             let s = &mut rest[0];
+            let mut from = Origins::default();
             if let Some(p) = pending.iter_mut().find(|p| p.block == b && p.stmt == i) {
-                let (Stmt::Assign(_, Expr::Call(call)) | Stmt::Eval(Expr::Call(call))) = s else { continue };
+                let (Stmt::Assign(_, Expr::Call(call), _) | Stmt::Eval(Expr::Call(call), _)) = s else { continue };
                 if abi == Abi::X86 && p.signature.is_none() {
                     prepare_stack(p, &outgoing, &state);
                 }
                 fill_arguments(cx, abi, call, p, &state, &outgoing);
+                call.args.iter().for_each(|a| computed(a, &state, &written, got, &mut from));
                 for a in &mut call.args {
                     let (Expr::Load { .. } | Expr::Cast(Cast::BitsToFloat, ..)) = a else { continue };
                     let load = if let Expr::Cast(_, _, _, x) = a { &mut **x } else { a };
@@ -937,6 +971,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
                         *load = value;
                     }
                 }
+                from.add(&std::mem::take(&mut outgoing.taken));
                 for a in &mut call.args {
                     let size = func.size_of(a);
                     if let Some(Known::Const(v)) = evaluate(a, &state, word) {
@@ -944,16 +979,21 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
                     }
                 }
             }
-            if let Stmt::Assign(_, e @ Expr::Call(_)) = s {
+            if let Stmt::Assign(_, e @ Expr::Call(_), _) = s {
                 if let Some(whole) = support_operation(cx, e) {
                     *e = whole;
                 }
             }
             for e in s.exprs_mut() {
+                computed(e, &state, &written, got, &mut from);
                 substitute(e, &state, word, cx.program.image.got);
                 simplify(e, func);
             }
-            if let Stmt::Assign(v, e) = s {
+            s.add_origins(&from);
+            if let Stmt::Assign(v, _, from) = s {
+                written.insert(*v, from.clone());
+            }
+            if let Stmt::Assign(v, e, _) = s {
                 let known = evaluate(e, &state, word);
                 match known {
                     Some(Known::Stack(k)) => *e = Expr::Stack(k),
@@ -975,10 +1015,11 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
             }
         }
         // The stack pointer has no meaning in the output.
-        stmts.retain(|s| !matches!(s, Stmt::Assign(v, _) if *v == RSP as usize) && !matches!(s, Stmt::Eval(Expr::Const(..))));
+        stmts.retain(|s| !matches!(s, Stmt::Assign(v, _, _) if *v == RSP as usize) && !matches!(s, Stmt::Eval(Expr::Const(..), _)));
         func.blocks[b].stmts = stmts;
         let mut term = std::mem::replace(&mut func.blocks[b].term, Term::Stop);
         for e in term.exprs_mut() {
+            computed(e, &state, &written, got, &mut func.blocks[b].from);
             substitute(e, &state, word, cx.program.image.got);
             simplify(e, func);
         }
@@ -1155,7 +1196,7 @@ fn remove_dead_assignments(func: &mut Func) {
         live
     };
     let step = |s: &Stmt, live: &mut Vec<bool>| -> bool {
-        if let Stmt::Assign(v, e) = s {
+        if let Stmt::Assign(v, e, _) = s {
             if !live[*v] && !e.has_call() {
                 return false;
             }
@@ -1226,13 +1267,13 @@ fn join_indexed_addresses(func: &mut Func) {
             }
             match &mut s {
                 Stmt::Store { addr, .. } => join(addr, &sums),
-                Stmt::Assign(v, e) => {
+                Stmt::Assign(v, e, from) => {
                     let v = *v;
                     sums.remove(&v);
                     // The index is often a counter that changes before the access.
                     for (_, index) in sums.values_mut().filter(|s| s.1.any(&mut |e| *e == Expr::Var(v))) {
                         let kept = func.new_var(8, Origin::Temp);
-                        out.push(Stmt::Assign(kept, std::mem::replace(index, Expr::Var(kept))));
+                        out.push(Stmt::Assign(kept, std::mem::replace(index, Expr::Var(kept)), from.clone()));
                     }
                     if let Expr::Bin(Bin::Add, 8, array, index) = e {
                         let plain = !index.reads_memory() && !index.has_call() && !index.any(&mut |e| *e == Expr::Var(v));
@@ -1255,7 +1296,7 @@ fn save_order(func: &Func, abi: Abi) -> Vec<(usize, u8)> {
     let mut out = Vec::new();
     let mut changed: BTreeSet<VarId> = BTreeSet::new();
     for s in &func.blocks[0].stmts {
-        if let Stmt::Assign(v, _) = s {
+        if let Stmt::Assign(v, _, _) = s {
             changed.insert(*v);
         }
         match s {
@@ -1267,8 +1308,8 @@ fn save_order(func: &Func, abi: Abi) -> Vec<(usize, u8)> {
                     }
                 }
             }
-            Stmt::Assign(_, e) if e.has_call() => break,
-            Stmt::Eval(_) => break,
+            Stmt::Assign(_, e, _) if e.has_call() => break,
+            Stmt::Eval(_, _) => break,
             _ => {}
         }
     }
@@ -1447,9 +1488,9 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<St
     });
     for b in &mut func.blocks {
         for s in &mut b.stmts {
-            if let Stmt::Store { addr: Expr::Stack(k), value, .. } = s {
+            if let Stmt::Store { addr: Expr::Stack(k), value, from, .. } = s {
                 if let Some(&v) = variables.get(k) {
-                    *s = Stmt::Assign(v, value.clone());
+                    *s = Stmt::Assign(v, value.clone(), from.clone());
                 }
             }
         }
@@ -1541,7 +1582,7 @@ fn collect_slots(func: &Func, frame_end: i64) -> BTreeMap<i64, Slot> {
     let mut changed: BTreeSet<VarId> = BTreeSet::new();
     for (id, b) in func.blocks.iter().enumerate() {
         for s in &b.stmts {
-            if let (0, Stmt::Assign(v, e)) = (id, s) {
+            if let (0, Stmt::Assign(v, e, _)) = (id, s) {
                 changed.insert(*v);
                 if matches!(e, Expr::Var(r) if *r < LOCATIONS && !changed.contains(r)) {
                     saved.insert(*v);
@@ -1569,12 +1610,12 @@ fn collect_slots(func: &Func, frame_end: i64) -> BTreeMap<i64, Slot> {
                 });
             }
             match s {
-                Stmt::Assign(v, Expr::Load { addr, .. }) => {
+                Stmt::Assign(v, Expr::Load { addr, .. }, _) => {
                     if let (Expr::Stack(k), true) = (&**addr, *v >= LOCATIONS) {
                         loaded.insert(*v, *k);
                     }
                 }
-                Stmt::Assign(v, Expr::Bin(_, _, a, _)) => {
+                Stmt::Assign(v, Expr::Bin(_, _, a, _), _) => {
                     if let Expr::Var(x) = &**a {
                         if let Some(&k) = loaded.get(x) {
                             derived.insert(*v, k);
@@ -1672,7 +1713,7 @@ fn addresses_only_kept(func: &Func, escapes: &BTreeMap<i64, (u64, bool)>) -> BTr
     let mut accessed: BTreeSet<i64> = BTreeSet::new();
     let mut compared: BTreeSet<i64> = BTreeSet::new();
     let mut note = |s: &Stmt| {
-        if let Stmt::Assign(_, Expr::Stack(k)) = s {
+        if let Stmt::Assign(_, Expr::Stack(k), _) = s {
             kept.insert(*k);
             return;
         }

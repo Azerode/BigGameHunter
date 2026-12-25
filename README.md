@@ -18,7 +18,7 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, has started with projects. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, has started: projects, and links between C and machine code. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
@@ -38,12 +38,23 @@ bgh disasm app.exe --function main       machine code of one function
 bgh decompile app.exe --out ./app-src    write the C source
 bgh packs list                           supported languages
 bgh signatures lua.lib --out lua.sig     learn to recognise a static library
+bgh calls app.exe                        who calls what
+bgh search app.exe password              look in names, strings and C
 bgh project new app.exe --out app.bgh    keep names, types and comments in a file
 ```
 
 When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused.
 
 A program can include whole libraries. BigGameHunter recognises the functions of common C libraries, names them and hides them, so that only the program's own code is left. `--all` shows them. To recognise another library, make its signatures once from its `.a` or `.lib` file, then add `--signatures lua.sig` to any command.
+
+Each line of C knows the instructions that it comes from. `bgh decompile app.exe --asm` writes them under it:
+
+```c
+made->count = v1;
+//   0x1202  mov dword ptr [rax+0x10], edx
+```
+
+With `--json`, they come as a list for other tools.
 
 What you understand about a program goes in a project, a small text file:
 
@@ -55,7 +66,7 @@ bgh project set app.bgh "local 0x401136 v1 total" "comment 0x401136 Called once 
 bgh decompile app.exe --project app.bgh --out ./app-src
 ```
 
-Declarations are written in C, and the whole program follows them. The file can also be changed with any editor, and works the same on Windows and Linux.
+Declarations are written in C, and the whole program follows them. A comment can have the address of any instruction, and appears above its line. The file can also be changed with any editor, and works the same on Windows and Linux.
 
 `decompile` writes `program.c`, `program.h` and `report.json`, which says what could not be recovered in each function and how many `goto` it has. Every command accepts `--json`. `bgh --help` lists all options.
 

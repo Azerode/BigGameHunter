@@ -325,12 +325,39 @@ pub fn sign_extend(value: u64, size: u8) -> i64 {
     ((value << shift) as i64) >> shift
 }
 
+/// Addresses of the instructions that something comes from, in order.
+#[derive(Debug, Clone, Default)]
+pub struct Origins(Vec<u64>);
+
+impl Origins {
+    pub fn at(addr: u64) -> Origins {
+        Origins(vec![addr])
+    }
+
+    pub fn add(&mut self, other: &Origins) {
+        for a in &other.0 {
+            if let Err(i) = self.0.binary_search(a) {
+                self.0.insert(i, *a);
+            }
+        }
+    }
+
+    pub fn with(mut self, other: &Origins) -> Origins {
+        self.add(other);
+        self
+    }
+
+    pub fn addresses(&self) -> &[u64] {
+        &self.0
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Stmt {
-    Assign(VarId, Expr),
-    Store { addr: Expr, size: u8, float: bool, value: Expr },
+    Assign(VarId, Expr, Origins),
+    Store { addr: Expr, size: u8, float: bool, value: Expr, from: Origins },
     /// An expression evaluated for its side effects.
-    Eval(Expr),
+    Eval(Expr, Origins),
     /// An instruction that was not translated, shown as a comment.
     Asm(u64, String),
 }
@@ -338,7 +365,7 @@ pub enum Stmt {
 impl Stmt {
     pub fn exprs(&self) -> Vec<&Expr> {
         match self {
-            Stmt::Assign(_, e) | Stmt::Eval(e) => vec![e],
+            Stmt::Assign(_, e, _) | Stmt::Eval(e, _) => vec![e],
             Stmt::Store { addr, value, .. } => vec![addr, value],
             Stmt::Asm(..) => Vec::new(),
         }
@@ -346,15 +373,29 @@ impl Stmt {
 
     pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
         match self {
-            Stmt::Assign(_, e) | Stmt::Eval(e) => vec![e],
+            Stmt::Assign(_, e, _) | Stmt::Eval(e, _) => vec![e],
             Stmt::Store { addr, value, .. } => vec![addr, value],
             Stmt::Asm(..) => Vec::new(),
         }
     }
 
+    pub fn origins(&self) -> Origins {
+        match self {
+            Stmt::Assign(_, _, o) | Stmt::Eval(_, o) | Stmt::Store { from: o, .. } => o.clone(),
+            Stmt::Asm(addr, _) => Origins::at(*addr),
+        }
+    }
+
+    pub fn add_origins(&mut self, new: &Origins) {
+        match self {
+            Stmt::Assign(_, _, o) | Stmt::Eval(_, o) | Stmt::Store { from: o, .. } => o.add(new),
+            Stmt::Asm(..) => {}
+        }
+    }
+
     pub fn has_effect(&self) -> bool {
         match self {
-            Stmt::Assign(_, e) => e.has_call(),
+            Stmt::Assign(_, e, _) => e.has_call(),
             _ => true,
         }
     }
@@ -427,6 +468,8 @@ pub struct Block {
     pub phis: Vec<Phi>,
     pub stmts: Vec<Stmt>,
     pub term: Term,
+    /// Where `term` comes from.
+    pub from: Origins,
 }
 
 /// Where a variable came from.
@@ -469,6 +512,9 @@ pub struct Func {
     pub named: BTreeSet<i64>,
     /// Declared sizes of parameters, which narrowing keeps.
     pub widths: BTreeMap<VarId, u8>,
+    /// Where the values come from that a phi takes, once they are constants:
+    /// by variable and address of the block before.
+    pub inputs: BTreeMap<(VarId, u64), Origins>,
 }
 
 impl Func {

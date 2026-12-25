@@ -195,12 +195,12 @@ impl Lifter<'_> {
                 if a.vector && a.size == 16 {
                     for (part, place) in [(0, VECTOR), (8, VECTOR_HIGH)] {
                         let addr = at(self, by + part);
-                        self.stmts.push(Stmt::Store { addr, size: 8, float: false, value: Expr::Var(place + usize::from(t)) });
+                        self.stmts.push(Stmt::Store { addr, size: 8, float: false, value: Expr::Var(place + usize::from(t)), from: Origins::default() });
                     }
                     continue;
                 }
                 let value = if a.vector { self.vector_low(t, a.size) } else { self.general(t, a.size) };
-                self.stmts.push(Stmt::Store { addr: at(self, by), size: a.size, float: false, value });
+                self.stmts.push(Stmt::Store { addr: at(self, by), size: a.size, float: false, value, from: Origins::default() });
             }
         }
         if let Some((n, to)) = after {
@@ -311,7 +311,7 @@ impl Lifter<'_> {
             Atomic::Compare => select(bin(Bin::Eq), self.general(t, size), old.clone(), size),
         };
         let value = self.temp(value);
-        self.stmts.push(Stmt::Store { addr, size, float: false, value });
+        self.stmts.push(Stmt::Store { addr, size, float: false, value, from: Origins::default() });
         self.set_general(if op == Atomic::Compare { s } else { t }, size, old);
     }
 

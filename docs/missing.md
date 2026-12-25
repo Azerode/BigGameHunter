@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with projects.
+Last update: 25 December 2026, with links between C and machine code.
 
 ## Reading programs
 
@@ -29,11 +29,11 @@ Last update: 25 December 2026, with projects.
 
 ## Using the application
 
-- [ ] Desktop interface: machine code and C side by side, search
+- [ ] Desktop interface: machine code and C side by side, search. The command line gives both already
 - [ ] Renaming, changing types and comments from a window. Projects do it from the command line
-- [ ] Projects: comments inside functions, types of local variables, enumerations, bit fields, structures passed by value or declared inside another one
+- [ ] Projects: types of local variables, enumerations, bit fields, structures passed by value or declared inside another one
 - [ ] Projects: a local variable is known by the name that this version gives it, such as `v1`, and another version can number them differently
-- [ ] List of who calls each function
+- [ ] Calls through a pointer in the list of who calls what, and search with patterns
 - [ ] Source written as several files, by feature or module. Everything is in one `program.c` for now
 - [ ] Published version to download
 
