@@ -198,10 +198,7 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
         }
     }
     if image.dotnet.is_some() {
-        if project.is_some_and(|p| p != Project::new(input)) {
-            return Err("projects do not work on .NET programs yet".into());
-        }
-        return crate::managed::analyse(&image, fingerprint(input), command, &options);
+        return crate::managed::analyse(&image, &project.unwrap_or_else(|| Project::new(input)), command, &options);
     }
     let answer = analyse(image, sets, project.unwrap_or_else(|| Project::new(input)), command, &options)?;
     let warnings: Vec<String> = warning.into_iter().chain(answer.warning).collect();
@@ -258,7 +255,7 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
 }
 
 /// A warning about decisions of the project that nothing can use.
-fn unusable(refused: &[String]) -> Option<String> {
+pub fn unusable(refused: &[String]) -> Option<String> {
     let lines: Vec<String> = refused.iter().map(|r| format!("the project says something that cannot be used: {r}")).collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }

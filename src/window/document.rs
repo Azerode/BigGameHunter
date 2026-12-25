@@ -2,7 +2,7 @@
 
 use super::code;
 use super::edit::Rename;
-use crate::view::View;
+use crate::view::{ItemKind, ShownItem, View};
 use std::collections::{BTreeSet, HashMap};
 
 /// Most results that a search shows.
@@ -208,6 +208,9 @@ impl Document {
 
     /// Where a comment about a line goes: its instruction, or the function.
     pub fn commented(&self, page: Page, line: usize, known: impl Fn(u64) -> bool) -> Option<u64> {
+        if self.view.managed {
+            return self.commented_item(page, line, known);
+        }
         let Page::Function(f) = page else { return None };
         // A line without instructions, such as a comment, leads to the next one.
         let at = (line..self.length(page)).map(|l| self.addresses(page, l)).find(|a| !a.is_empty());
@@ -216,6 +219,60 @@ impl Document {
             Some(a) if !head => a.iter().copied().find(|a| known(*a)).or(a.first().copied()),
             _ => Some(self.view.functions[f].addr),
         }
+    }
+
+    /// The line of the source, counted from 0, behind a line of a page of a
+    /// .NET program.
+    fn source_place(&self, page: Page, line: usize) -> usize {
+        match page {
+            Page::Function(f) => self.view.functions[f].lines.0 + line,
+            Page::Data => line,
+        }
+    }
+
+    /// What a name in a line of a .NET program stands for. Many members share
+    /// a name, so what the line declares or uses decides.
+    pub fn item(&self, page: Page, line: usize, name: &str) -> Option<&ShownItem> {
+        let name = name.trim_start_matches('@');
+        let all: Vec<&ShownItem> = self.view.items.iter().filter(|i| i.name == name).collect();
+        let place = self.source_place(page, line) as u64;
+        let sites = self.addresses(page, line);
+        let declared = || all.iter().find(|i| i.line == Some(place));
+        let used = || all.iter().find(|i| i.uses.iter().any(|u| sites.contains(u)));
+        declared().or_else(used).or(all.first().filter(|_| all.len() == 1)).copied()
+    }
+
+    /// The method that a line of a .NET program belongs to.
+    pub fn method(&self, page: Page, line: usize) -> Option<usize> {
+        match page {
+            Page::Function(f) => Some(f),
+            Page::Data => self.owner(line),
+        }
+    }
+
+    /// Whether a method of a .NET program has a variable of this name.
+    pub fn has_local(&self, function: usize, name: &str) -> bool {
+        let addr = self.view.functions[function].addr;
+        self.view.locals.iter().any(|l| l.0 == addr && l.1.iter().any(|n| n == name))
+    }
+
+    /// What a method of a .NET program is a part of: itself, or a property.
+    pub fn whole_item(&self, function: usize) -> Option<&ShownItem> {
+        let f = &self.view.functions[function];
+        let itself = self.view.items.iter().find(|i| i.addr == f.addr);
+        let inside = |i: &&ShownItem| i.name == short_name(&f.name) && i.line.is_some_and(|l| (f.lines.0..f.lines.0 + f.lines.1).contains(&(l as usize)));
+        itself.or_else(|| self.view.items.iter().find(inside))
+    }
+
+    /// Where a comment about a line of a .NET program goes: what it declares,
+    /// its instruction, or the method.
+    fn commented_item(&self, page: Page, line: usize, known: impl Fn(u64) -> bool) -> Option<u64> {
+        let line = (line..self.length(page)).find(|l| !self.line(page, *l).trim_start().starts_with("//"))?;
+        let place = self.source_place(page, line) as u64;
+        let declared = self.view.items.iter().filter(|i| i.line == Some(place)).map(|i| i.addr);
+        let all: Vec<u64> = declared.chain(self.addresses(page, line).iter().copied()).collect();
+        let method = || if let Page::Function(f) = page { Some(self.view.functions[f].addr) } else { None };
+        all.iter().copied().find(|a| known(*a)).or(all.first().copied()).or_else(method)
     }
 
     /// The same program where something has another name, until the analysis
@@ -292,6 +349,13 @@ impl Document {
         let matches = |t: &str| t.to_lowercase().contains(&wanted);
         for (i, f) in self.view.functions.iter().enumerate().filter(|(_, f)| f.own && matches(&f.name)) {
             out.push(Hit { kind: "function", text: f.name.clone(), place: format!("0x{:x}", f.addr), page: Page::Function(i), line: None });
+        }
+        for i in self.view.items.iter().filter(|i| matches(&i.name)) {
+            // Those with code are already there.
+            if let Some(line) = i.line.filter(|_| self.function(i.addr).is_none()) {
+                let kind = if i.kind == ItemKind::Type { "type" } else { "member" };
+                out.push(Hit { kind, text: i.name.clone(), place: format!("0x{:x}", i.addr), page: Page::Data, line: Some(line as usize) });
+            }
         }
         for (kind, data) in [("variable", &self.view.variables), ("string", &self.view.strings)] {
             for d in data.iter().filter(|d| matches(&d.text)) {

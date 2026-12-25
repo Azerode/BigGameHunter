@@ -6,6 +6,7 @@ pub mod attributes;
 pub mod code;
 pub mod disasm;
 pub mod flow;
+pub mod given;
 pub mod lift;
 pub mod made;
 pub mod names;
@@ -185,6 +186,8 @@ pub struct Assembly<'a> {
     local_names: BTreeMap<u32, Vec<LocalName>>,
     /// The method where the program starts.
     pub entry: Option<usize>,
+    /// What a project changes.
+    pub given: given::Given,
 }
 
 struct Known<'a> {
@@ -239,6 +242,7 @@ impl<'a> Assembly<'a> {
             entry: None,
             tables,
             metadata,
+            given: given::Given::default(),
         };
         if out.name.is_empty() {
             out.name = out.tables.text(tables::MODULE, 1, 1).trim_end_matches(".dll").trim_end_matches(".exe").to_string();
@@ -695,14 +699,27 @@ impl<'a> Assembly<'a> {
     /// Full name of a method, as errors of .NET write it: `Space.Type.Method`.
     pub fn title(&self, method: usize) -> String {
         let m = &self.methods[method];
-        if m.owner == 0 { m.name.clone() } else { format!("{}.{}", self.type_title(TypeId::Own(m.owner)), m.name) }
+        let name = self.method_name(method);
+        if m.owner == 0 { name.to_string() } else { format!("{}.{name}", self.type_title(TypeId::Own(m.owner))) }
     }
 
     pub fn type_title(&self, id: TypeId) -> String {
+        self.title_with(id, true)
+    }
+
+    /// The full name of a type, as the program itself has it.
+    pub fn first_title(&self, id: TypeId) -> String {
+        self.title_with(id, false)
+    }
+
+    fn title_with(&self, id: TypeId, given: bool) -> String {
         let (space, name, outer) = self.names_of(id);
+        let given_name = if let (TypeId::Own(i), true) = (id, given) { self.given.types.get(&i) } else { None };
+        // The number of generic parameters stays.
+        let name = given_name.map_or(name.to_string(), |n| format!("{n}{}", name.find('`').map_or("", |i| &name[i..])));
         match outer {
-            Some(o) => format!("{}.{name}", self.type_title(o)),
-            None if space.is_empty() => name.to_string(),
+            Some(o) => format!("{}.{name}", self.title_with(o, given)),
+            None if space.is_empty() => name,
             None => format!("{space}.{name}"),
         }
     }

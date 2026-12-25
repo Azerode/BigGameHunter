@@ -2,8 +2,9 @@
 
 use super::infer::extensions;
 use super::library::spaces;
+use crate::dotnet::given::Item;
 use crate::dotnet::signature::{Signature, Type, TypeId};
-use crate::dotnet::Assembly;
+use crate::dotnet::{Assembly, Event};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -58,6 +59,9 @@ pub struct Names<'a> {
     pub extensions: HashSet<&'a str>,
     /// `nint` is the usual name since .NET 7.
     recent: bool,
+    /// Local variables that the project names, by method and first name, when
+    /// they are there.
+    pub renamed: RefCell<BTreeSet<(usize, String)>>,
 }
 
 /// A name that C# accepts. The compiler gives others to what it adds.
@@ -101,8 +105,8 @@ impl<'a> Names<'a> {
         let mut out = Names {
             a,
             types: Vec::new(),
-            fields: a.fields.iter().map(|f| valid(&f.name)).collect(),
-            methods: a.methods.iter().map(|m| valid(m.name.rsplit_once('.').filter(|_| !m.name.starts_with('.')).map_or(m.name.as_str(), |n| n.1))).collect(),
+            fields: (0..a.fields.len()).map(|f| valid(a.item_name(Item::Field(f)))).collect(),
+            methods: (0..a.methods.len()).map(|m| a.method_name(m)).map(|m| valid(m.rsplit_once('.').filter(|_| !m.starts_with('.')).map_or(m, |n| n.1))).collect(),
             properties: Vec::new(),
             events: Vec::new(),
             unclear: HashSet::new(),
@@ -112,6 +116,7 @@ impl<'a> Names<'a> {
             needed: RefCell::default(),
             extensions: extensions(a),
             recent: runtime(a) >= 7,
+            renamed: RefCell::default(),
         };
         out.name_types();
         for i in 0..a.types.len() {
@@ -133,7 +138,7 @@ impl<'a> Names<'a> {
         let mut taken: HashSet<(Option<usize>, String, String, usize)> = HashSet::new();
         for (i, t) in self.a.types.iter().enumerate() {
             let (name, count) = bare(&t.name);
-            let base = valid(name);
+            let base = valid(self.a.given.types.get(&i).map_or(name, String::as_str));
             let mut name = base.clone();
             let mut n = 1;
             // A type cannot have the name of the one that contains it.
@@ -168,18 +173,24 @@ impl<'a> Names<'a> {
         let short = |n: &str| valid(n.rsplit_once('.').map_or(n, |n| n.1));
         let is_explicit = |n: &str| n.contains('.');
         let mut properties = Vec::new();
-        for p in &def.properties {
+        for (n, p) in def.properties.iter().enumerate() {
             // `this[...]` is not a name.
             let free_name = p.signature.params.is_empty() && !is_explicit(&p.name);
-            properties.push(if free_name { free(&short(&p.name), true) } else { short(&p.name) });
+            let name = short(self.a.item_name(Item::Property(index, n)));
+            properties.push(if free_name { free(&name, true) } else { name });
         }
-        let events: Vec<String> = def.events.iter().map(|e| if is_explicit(&e.name) { short(&e.name) } else { free(&short(&e.name), true) }).collect();
-        let event_names: HashSet<&str> = def.events.iter().map(|e| e.name.as_str()).collect();
+        let name_event = |(n, e): (usize, &Event)| {
+            let name = short(self.a.item_name(Item::Event(index, n)));
+            if is_explicit(&e.name) { name } else { free(&name, true) }
+        };
+        let events: Vec<String> = def.events.iter().enumerate().map(name_event).collect();
+        let event_names: HashMap<&str, &String> = def.events.iter().zip(&events).map(|(e, n)| (e.name.as_str(), n)).collect();
         for f in def.fields.clone() {
             // The delegate behind an event has its name.
-            if !event_names.contains(self.a.fields[f].name.as_str()) {
-                self.fields[f] = free(&self.fields[f], true);
-            }
+            self.fields[f] = match event_names.get(self.a.fields[f].name.as_str()) {
+                Some(name) => name.to_string(),
+                None => free(&self.fields[f], true),
+            };
         }
         // Methods can share a name between them.
         let mut given: HashMap<String, String> = HashMap::new();
@@ -188,7 +199,7 @@ impl<'a> Names<'a> {
             if method.name.starts_with('.') || is_explicit(&method.name) {
                 continue;
             }
-            let name = given.entry(method.name.clone()).or_insert_with(|| free(&valid(&method.name), false)).clone();
+            let name = given.entry(self.a.method_name(m).to_string()).or_insert_with(|| free(&valid(self.a.method_name(m)), false)).clone();
             self.methods[m] = name;
         }
         self.properties.push(properties);
@@ -254,11 +265,10 @@ impl<'a> Names<'a> {
 
     fn find_unclear(&mut self) {
         let mut seen: HashMap<(String, usize), &str> = HashMap::new();
-        let own = self.a.types.iter().filter(|t| t.outer.is_none()).map(|t| (&t.space, &t.name));
-        let library = self.a.library_types.iter().filter(|t| t.outer.is_none()).map(|t| (&t.space, &t.name));
+        let own = (0..self.a.types.len()).filter(|i| self.a.types[*i].outer.is_none()).map(|i| (&self.a.types[i].space, self.a.given.types.get(&i).map(|n| (n.as_str(), bare(&self.a.types[i].name).1)).unwrap_or(bare(&self.a.types[i].name))));
+        let library = self.a.library_types.iter().filter(|t| t.outer.is_none()).map(|t| (&t.space, bare(&t.name)));
         let mut words: HashSet<&str> = HashSet::new();
-        for (space, name) in own.chain(library) {
-            let (name, count) = bare(name);
+        for (space, (name, count)) in own.chain(library) {
             if *seen.entry((valid(name), count)).or_insert(space) != space {
                 self.unclear.insert(valid(name));
             }

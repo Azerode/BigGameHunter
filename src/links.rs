@@ -54,6 +54,8 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         strings,
         variables,
         calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
+        items: Vec::new(),
+        locals: Vec::new(),
         features,
         triggers,
         behaviours,

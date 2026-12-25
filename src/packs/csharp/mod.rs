@@ -3,6 +3,7 @@
 
 mod body;
 mod coerce;
+mod comments;
 mod declare;
 mod hidden;
 mod infer;
@@ -84,10 +85,21 @@ impl ManagedPack for CSharpPack {
                 out.text.push_str(&part.text);
                 out.count += part.count;
                 out.methods.extend(part.methods.into_iter().map(|m| (m.0, m.1 + start, m.2)));
+                out.items.extend(part.items.into_iter().map(|i| (i.0, i.1 + start)));
                 out.links.extend(part.links.into_iter().map(|l| Link { line: l.line + start, ..l }));
             }
         }
-        Output { files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, types, calls: written.calls, pieces: written.pieces, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
+        let mut refused = Vec::new();
+        let lost = comments::add(a, &mut out, &mut types);
+        if only.is_none() {
+            refused.extend(lost.into_iter().map(|at| format!("0x{at:x}: this comment belongs to nothing that the source shows")));
+            let renamed = names.renamed.borrow();
+            let asked = a.given.locals.iter().flat_map(|(m, l)| l.keys().map(|old| (*m, old.clone())));
+            refused.extend(asked.filter(|l| !renamed.contains(l)).map(|(m, old)| format!("{}: its variable `{old}` cannot have this name, or is not there", a.title(m))));
+        }
+        let mut items: Vec<(u64, usize)> = out.items;
+        items.sort_unstable();
+        Output { refused, items: items.into_iter().collect(), locals: written.locals, files: vec![SourceFile { name: FILE.into(), text: out.text, links: out.links }], functions: written.summaries, types, calls: written.calls, pieces: written.pieces, places: out.methods.into_iter().map(|m| (m.0, (m.1, m.2))).collect(), ..Output::default() }
     }
 }
 

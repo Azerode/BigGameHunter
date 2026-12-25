@@ -1,6 +1,7 @@
 //! Text of the intermediate code, as `ildasm` and the documentation write it.
 
 use super::code::{Insn, Op, Operand};
+use super::given::Item;
 use super::signature::{Signature, Type};
 use super::{Assembly, Member};
 use std::fmt::Write as _;
@@ -57,11 +58,11 @@ impl Assembly<'_> {
         let owner = |t: &Type| if *t == Type::Unknown { String::new() } else { format!("{}::", self.show_type(t)) };
         match member {
             Member::Type(t) => self.show_type(t),
-            Member::Field(f) => format!("{} {}{}", self.show_type(&f.ty), owner(&f.owner), f.name),
+            Member::Field(f) => format!("{} {}{}", self.show_type(&f.ty), owner(&f.owner), f.own.map_or(f.name.as_str(), |i| self.item_name(Item::Field(i)))),
             Member::Method(m) => {
                 let args: Vec<String> = m.args.iter().map(|a| self.show_type(a)).collect();
                 let args = if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) };
-                self.show_signature(&format!("{}{}{args}", owner(&m.owner), m.name), &m.signature)
+                self.show_signature(&format!("{}{}{args}", owner(&m.owner), m.own.map_or(m.name.as_str(), |i| self.method_name(i))), &m.signature)
             }
         }
     }

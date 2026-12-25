@@ -108,10 +108,10 @@ pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alon
 }
 
 /// The same for a .NET program.
-pub fn managed(a: &Assembly, language: &str, name: &str, summary: &str, wanted: Option<&Selection>, size: Option<&str>) -> Result<Answer, String> {
+pub fn managed(a: &Assembly, project: &Project, language: &str, name: &str, summary: &str, wanted: Option<&Selection>, size: Option<&str>) -> Result<Answer, String> {
     let limit = limit(size)?;
-    let (whole, project) = (Whole::new(a, None), Project::default());
-    let subject = whole.subject(a, &project);
+    let whole = Whole::new(a, None);
+    let subject = whole.subject(a, project);
     let features = features(&subject);
     let findings = crate::links::findings(&subject);
     let some = wanted.map(|w| Whole::new(a, Some(w)));
@@ -129,7 +129,8 @@ pub fn managed(a: &Assembly, language: &str, name: &str, summary: &str, wanted: 
     };
     let b = Bundle { subject: &subject, name, words: &words, functions, down, features: &features, findings: &findings };
     let parts = cut::parts(output, limit).into_iter().map(|p| (Part { titles: p.titles, functions: p.functions, size: p.code.len() }, p.code));
-    Ok(b.write(parts.collect(), Vec::new(), summary, wanted.is_some(), limit))
+    let answer = b.write(parts.collect(), Vec::new(), summary, wanted.is_some(), limit);
+    Ok(Answer { warning: crate::commands::unusable(&whole.output.refused), ..answer })
 }
 
 fn file(kind: &str, i: usize, end: &str) -> String {

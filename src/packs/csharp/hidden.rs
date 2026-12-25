@@ -7,6 +7,7 @@
 use super::body::all_uses;
 use super::machine::{follow, is_machine, started, Form};
 use super::locals::{mentioned_in, starts_with};
+pub use crate::dotnet::given::local_function as local_name;
 use crate::dotnet::code::Body;
 use crate::dotnet::lift::{lift, End, Lifted};
 use crate::dotnet::signature::{Signature, Type, TypeId};
@@ -32,12 +33,6 @@ pub fn closure_of(a: &Assembly, ty: &Type) -> Option<usize> {
         Type::Ref(t) | Type::Pointer(t) => closure_of(a, t),
         _ => None,
     }
-}
-
-/// The name of a function written inside a method: `<Method>g__Name|1_0`.
-pub fn local_name(name: &str) -> Option<&str> {
-    let rest = &name[name.find(">g__")? + 4..];
-    Some(rest.split('|').next().unwrap_or(rest))
 }
 
 /// Whether a method is a function that was inside another one. Those of other

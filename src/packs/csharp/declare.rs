@@ -7,6 +7,7 @@ use super::names::{space_name, valid, Names, Scope};
 use super::record::{is_record, Head};
 use super::print::{character, declared_operator, float, quoted, Made, Printer};
 use crate::decompile::{guarded, Called, Summary, TypePlace};
+use crate::dotnet::given::Item;
 use crate::dotnet::needs::Selection;
 use crate::dotnet::attributes::{Attribute, Value};
 use crate::dotnet::signature::{Type, TypeId};
@@ -46,6 +47,7 @@ pub struct Written {
     /// Address of each method that is written inside another, and of that one.
     pub pieces: BTreeMap<u64, u64>,
     pub types: Vec<TypePlace>,
+    pub locals: BTreeMap<u64, BTreeSet<String>>,
 }
 
 pub struct Declarer<'a> {
@@ -173,9 +175,26 @@ impl<'a> Declarer<'a> {
         }
         let name = p.ty(&attribute.made_by.owner);
         let mut given: Vec<String> = attribute.values.iter().map(|v| self.value(v, p)).collect();
-        given.extend(attribute.named.iter().map(|(n, v)| format!("{} = {}", valid(n), self.value(v, p))));
+        given.extend(attribute.named.iter().map(|(n, v)| format!("{} = {}", self.named_value(&attribute.made_by.owner, n), self.value(v, p))));
         let given = if given.is_empty() { String::new() } else { format!("({})", given.join(", ")) };
         Some(format!("[{target}{}{given}]", name.strip_suffix("Attribute").filter(|n| !n.is_empty() && !n.ends_with('.')).unwrap_or(&name)))
+    }
+
+    /// The name of a field or a property that an attribute fills.
+    fn named_value(&self, attribute: &Type, name: &str) -> String {
+        let mut next = Some(attribute);
+        for _ in 0..50 {
+            let Some(Type::Named(TypeId::Own(i), _)) = next else { break };
+            let def = &self.a.types[*i];
+            if let Some(n) = def.properties.iter().position(|p| p.name == name) {
+                return self.names.properties[*i][n].clone();
+            }
+            if let Some(f) = def.fields.clone().find(|f| self.a.fields[*f].name == name) {
+                return self.names.fields[f].clone();
+            }
+            next = def.base.as_ref();
+        }
+        valid(name)
     }
 
     fn attributes(&self, table: u8, index: usize, p: &Printer, out: &mut Lines) {
@@ -262,6 +281,7 @@ impl<'a> Declarer<'a> {
         let name = format!("{}{}", self.names.type_name(index), self.generics(&t.generics, skip, a.is_interface(index) || a.is_delegate(index)));
         let access = self.type_access(t);
         if a.is_enum(index) {
+            out.names(a.item_address(Item::Type(index)));
             return self.enumeration(index, &format!("{access}enum {name}"), &p, out);
         }
         let constraints = self.constraints(&t.generics, skip, &p);
@@ -271,6 +291,7 @@ impl<'a> Declarer<'a> {
                 let returns = self.returned(m, &p);
                 let params = self.parameters(m, &p);
                 let word = if p.is_unsafe.get() { "unsafe " } else { "" };
+                out.names(a.item_address(Item::Type(index)));
                 out.line(&format!("{access}{word}delegate {returns} {name}({params}){constraints};"));
                 return;
             }
@@ -305,6 +326,10 @@ impl<'a> Declarer<'a> {
         let above = if above.is_empty() { String::new() } else { format!(" : {}", above.join(", ")) };
         self.layout(index, out);
         let line = format!("{access}{kind} {name}{}{above}{constraints}", head.params);
+        out.names(a.item_address(Item::Type(index)));
+        for n in &head.properties {
+            out.names(a.item_address(Item::Property(index, *n)));
+        }
         self.place([head.made_by], out, |_, out| out.push(&line, head.made_by.and_then(|m| codes.get(&m)).map(|c| c.addr).into_iter().collect()));
         out.open();
         self.members(index, only, codes, &head, out);
@@ -350,6 +375,7 @@ impl<'a> Declarer<'a> {
                 Some(v) => self.value(&v, p),
                 None => continue,
             };
+            out.names(self.a.item_address(Item::Field(f)));
             out.line(&format!("{} = {value},", self.names.fields[f]));
         }
         out.close("");
@@ -549,6 +575,7 @@ impl<'a> Declarer<'a> {
                 out.line(&format!("[FieldOffset({offset})]"));
             }
             p.is_unsafe.set(false);
+            out.names(a.item_address(Item::Field(f)));
             if let Some((element, count)) = a.buffer(f) {
                 out.line(&format!("{}unsafe fixed {} {}[{count}];", access(field.flags), p.ty(&element), self.names.fields[f]));
                 continue;
@@ -707,6 +734,8 @@ impl<'a> Declarer<'a> {
     fn code(&mut self, mut code: Code, head: impl Fn(bool) -> String, out: &mut Lines) -> bool {
         self.sum_up(&code);
         let names = name_variables(self.a, self.names, &mut code);
+        let from = self.a.address(code.method).unwrap_or(code.addr);
+        self.out.locals.insert(from, names.0.iter().chain(&names.1).filter(|n| !matches!(n.as_str(), "this" | "_")).cloned().collect());
         let mut inside = Lines::default();
         let notes = code.notes.clone();
         let first = code.first.take();
@@ -731,7 +760,6 @@ impl<'a> Declarer<'a> {
         out.open();
         out.append(inside);
         out.close("");
-        let from = self.a.address(code.method).unwrap_or(code.addr);
         self.calls(from, &p.calls.take());
         p.is_unsafe.get()
     }
@@ -811,7 +839,10 @@ impl<'a> Declarer<'a> {
                 }
                 _ = self.code(c, head, out);
             }
-            None => out.line(&format!("{};", head(false))),
+            None => {
+                out.names(a.item_address(Item::Method(method)));
+                out.line(&format!("{};", head(false)));
+            }
         }
     }
 
@@ -821,7 +852,7 @@ impl<'a> Declarer<'a> {
         let Some((library, name, flags)) = &m.native else { return };
         self.names.spaces.borrow_mut().insert("System.Runtime.InteropServices".into());
         let mut text = quoted(&library.encode_utf16().collect::<Vec<_>>());
-        if *name != m.name {
+        if *name != m.name || self.names.methods[method] != *name {
             text.push_str(&format!(", EntryPoint = {}", quoted(&name.encode_utf16().collect::<Vec<_>>())));
         }
         match flags & 6 {
@@ -892,6 +923,7 @@ impl<'a> Declarer<'a> {
             })
             .collect();
         let empty = shown.iter().all(|(m, _)| !codes.contains_key(m));
+        out.names(a.item_address(Item::Property(index, n)));
         if field.is_some() || empty {
             let accessors: Vec<String> = shown.iter().map(|(_, w)| format!("{w};")).collect();
             let value = field.and_then(|f| first.get(&f));
@@ -938,6 +970,7 @@ impl<'a> Declarer<'a> {
         // The compiler writes the code of an event that has a field of its name.
         let field = a.types[index].fields.clone().any(|f| a.fields[f].name == e.name);
         let parts = [(e.add, "add"), (e.remove, "remove")];
+        out.names(a.item_address(Item::Event(index, n)));
         if field || parts.iter().all(|(m, _)| m.is_none_or(|m| !codes.contains_key(&m))) {
             let all: Vec<Code> = parts.iter().filter_map(|(m, _)| m.and_then(|m| codes.remove(&m))).collect();
             out.push(&format!("{};", head(false)), all.iter().map(|c| c.addr).collect());

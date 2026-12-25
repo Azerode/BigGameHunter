@@ -23,6 +23,8 @@ fn example() -> View {
     let group = |id: &str, members| Feature { id: id.into(), title: id.to_uppercase(), members };
     View {
         managed: false,
+        items: Vec::new(),
+        locals: Vec::new(),
         features: vec![group("text", vec![member(0x10, "calls puts at 0x1a")]), group("count", vec![member(0x20, "uses counter")])],
         triggers: vec![
             Finding { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Count".into(), places: vec![(0x20, 0x26)], ..Finding::default() },
@@ -182,8 +184,8 @@ fn a_dotnet_program_is_shown_with_its_classes() {
     assert!(s.sees("class Dog") && s.sees("namespace Zoo"));
     s.click("return Cry();", "Cry");
     assert_eq!(s.app.page, Page::Function(1), "a click on a name opens the method");
-    s.typed("n");
-    assert!(s.sees("cannot be changed yet"), "{:?}", s.texts);
+    s.typed("y");
+    assert!(s.sees("the types of a .NET program are known"), "{:?}", s.texts);
     let folder = Folder::new("dotnet");
     s.app.apply(&s.ctx.clone(), Action::Chosen(folder.0.clone(), Purpose::Export));
     s.wait();
@@ -645,6 +647,61 @@ fn a_real_program_can_be_changed() {
     assert_eq!(project.functions[&at], "int grow(int amount)");
     assert_eq!(project.comments.len(), 1);
     assert!(!s.app.edit.unsaved());
+}
+
+/// Names, comments and features of a real .NET program, and what is saved.
+#[test]
+fn a_real_dotnet_program_can_be_changed() {
+    use crate::links::tests::common;
+    let Some(compiler) = common::DotNet::all().into_iter().next() else { return };
+    let folder = Folder::new("real-dotnet");
+    let program = folder.0.join("zoo.exe");
+    compiler.compile(&common::dotnet_source("Objects"), &program, true).unwrap();
+    let mut s = Screen::new(|asked, _| {
+        let mut input = std::fs::read(&asked.program).unwrap();
+        let mut request = vec!["view".to_string()];
+        if let Some(project) = asked.project.as_ref().map(Project::write) {
+            request.extend([crate::commands::PROJECT.to_string(), project.len().to_string()]);
+            input.extend(project.as_bytes());
+        }
+        let answer = crate::commands::answer(&input, &request)?;
+        Ok((View::decode(&answer.data)?, answer.warning.into_iter().collect()))
+    });
+    s.app.open(&s.ctx.clone(), program.clone(), None);
+    s.wait();
+    let d = s.app.document.as_ref().unwrap();
+    assert!(d.warnings.is_empty());
+    let add = d.view.functions.iter().position(|f| f.name == "Zoo.Cage`1.Add").unwrap();
+    s.app.apply(&s.ctx.clone(), Action::Go(Page::Function(add), None));
+    s.frame(Vec::new());
+    // A field, a parameter, the method itself, then its class.
+    s.click("content[count++] = one;", "count");
+    s.typed("n");
+    s.answer("filled");
+    s.click("content[filled++] = one;", "one");
+    s.typed("n");
+    s.answer("guest");
+    assert!(s.sees("content[filled++] = guest;") && s.sees("public void Add(T guest)"), "{:?}", s.texts);
+    s.typed(";");
+    s.answer("one more");
+    assert!(s.sees("// one more"));
+    s.click("Whole program", "Whole");
+    let line = |s: &Screen, text: &str| (0..).find(|l| s.app.document.as_ref().unwrap().line(Page::Data, *l).contains(text)).unwrap();
+    for (text, word, new) in [("class Cage<", "Cage", "Pen"), ("IEnumerator<T> GetEnumerator()", "GetEnumerator", "Walk")] {
+        let line = line(&s, text);
+        let word = Word { text: word.into(), member: false };
+        let question = wishes(s.app.document.as_ref().unwrap(), Page::Data, line, Some(&word), &s.app.edit.project).rename.unwrap();
+        s.app.apply(&s.ctx.clone(), Action::Ask(question));
+        s.answer(new);
+    }
+    let d = s.app.document.as_ref().unwrap();
+    assert!(d.view.source.contains("class Pen<T>") && d.view.source.contains("private int filled;"));
+    // The language needs this one.
+    assert!(d.warnings.iter().any(|w| w.contains("GetEnumerator") || w.contains("Walk")), "{:?}", d.warnings);
+    let file = folder.0.join("zoo.bgh");
+    s.app.apply(&s.ctx.clone(), Action::Chosen(file.clone(), Purpose::SaveProject));
+    let project = Project::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!((project.types.len(), project.variables.len(), project.functions.len(), project.comments.len(), project.locals.len()), (1, 1, 1, 1, 1));
 }
 
 #[test]

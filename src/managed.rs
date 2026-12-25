@@ -1,48 +1,58 @@
 //! The commands for .NET programs. Their functions are methods, known by the
 //! address of their first instruction.
 
-use crate::commands::{json, text, Answer, Request, REPORT};
+use crate::commands::{json, text, unusable, Answer, Request, REPORT};
 use crate::json::Json;
 use crate::links::{list_calls, shorten, show_found, Found};
-use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, View};
+use crate::view::{ItemKind, ShownItem, ShownCall, ShownData, ShownFunction, ShownInsn, View};
 use bgh::decompile::{Output, SourceFile};
 use bgh::dotnet::needs::{needs, Selection};
 use bgh::dotnet::whole::{listed, Listed, Whole};
-use bgh::dotnet::Assembly;
+use bgh::dotnet::code::Operand;
+use bgh::dotnet::given::{local_function, Item};
+use bgh::dotnet::signature::{Type, TypeId};
+use bgh::dotnet::{Assembly, Member};
 use bgh::image::Image;
 use bgh::packs;
 use bgh::project::Project;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Request) -> Result<Answer, String> {
-    let a = Assembly::load(image)?;
+pub fn analyse(image: &Image, project: &Project, command: &str, options: &Request) -> Result<Answer, String> {
+    let mut a = Assembly::load(image)?;
+    let refused = a.apply(project);
+    let answer = answer(&a, project, command, options)?;
+    let warnings: Vec<String> = unusable(&refused).into_iter().chain(answer.warning).collect();
+    Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
+}
+
+fn answer(a: &Assembly, project: &Project, command: &str, options: &Request) -> Result<Answer, String> {
     if command == "identify" {
-        return Ok(identify(&a, options));
+        return Ok(identify(a, options));
     }
-    let all = listed(&a);
+    let all = listed(a);
     let chosen = options.function.map(|name| find(&all, name)).transpose()?;
     let shown: Vec<&Listed> = all.iter().filter(|m| chosen.as_ref().is_none_or(|c| c.contains(&m.index))).collect();
     Ok(match command {
-        "functions" => functions(&a, &shown, options),
-        "disasm" => disassemble(&a, &shown, options),
-        "decompile" => source(&a, packs::managed(&a).0.write(&a, chosen.map(Selection::of).as_ref()), options),
+        "functions" => functions(a, &shown, options),
+        "disasm" => disassemble(a, &shown, options),
+        "decompile" => source(a, packs::managed(a).0.write(a, chosen.map(Selection::of).as_ref()), options),
         "calls" => {
             // Any method can call the chosen one, so the whole program is needed.
-            let output = Whole::new(&a, None).output;
+            let output = Whole::new(a, None).output;
             let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
             let shown: Vec<(u64, &str)> = shown.iter().map(|m| (m.addr, m.name.as_str())).collect();
             list_calls(&output, &shown, &|at| names.get(&at).map_or(String::new(), |n| n.to_string()), options)
         }
         "triggers" => {
-            let whole = Whole::new(&a, None);
-            let found = bgh::dotnet::triggers::triggers(&a, &whole);
+            let whole = Whole::new(a, None);
+            let found = bgh::dotnet::triggers::triggers(a, &whole);
             let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
             crate::links::triggers(&found, &|at| names.get(&at).copied().unwrap_or(""), options)
         }
         "features" | "behaviours" => {
-            let (whole, project) = (Whole::new(&a, None), Project::default());
-            let subject = whole.subject(&a, &project);
+            let whole = Whole::new(a, None);
+            let subject = whole.subject(a, project);
             if command == "behaviours" {
                 return Ok(crate::links::behaviours(&subject, options));
             }
@@ -50,18 +60,18 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
             let method = chosen.iter().flatten().find_map(|m| a.address(*m)).map(|m| whole.home(m));
             crate::links::features(&subject, method, options)
         }
-        "export" if options.for_ai && chosen.is_none() && options.feature.is_none() && options.trigger.is_none() => for_ai(&a, None, options)?,
+        "export" if options.for_ai && chosen.is_none() && options.feature.is_none() && options.trigger.is_none() => for_ai(a, project, None, options)?,
         "export" => {
-            let methods = wanted(&a, chosen, options)?;
+            let methods = wanted(a, project, chosen, options)?;
             let depth = options.depth.map(|d| d.parse().map_err(|_| format!("`{d}` is not a valid number"))).transpose()?;
-            let selection = needs(&a, &methods, depth);
+            let selection = needs(a, &methods, depth);
             if options.for_ai {
-                return for_ai(&a, Some(&selection), options);
+                return for_ai(a, project, Some(&selection), options);
             }
-            let output = packs::managed(&a).0.write(&a, Some(&selection));
+            let output = packs::managed(a).0.write(a, Some(&selection));
             let asked: BTreeSet<u64> = methods.iter().filter_map(|m| a.address(*m)).collect();
             let needed = output.functions.iter().filter(|f| !asked.contains(&f.addr)).count();
-            let mut answer = source(&a, output, options);
+            let mut answer = source(a, output, options);
             if !options.json {
                 let _ = writeln!(answer.text, "{needed} of them are there because the others need them.");
                 if !selection.stubs.is_empty() {
@@ -70,25 +80,28 @@ pub fn analyse(image: &Image, program: (u64, u64), command: &str, options: &Requ
             }
             answer
         }
-        "search" => search(&a, chosen.as_ref(), options)?,
-        "view" => Answer { data: View { program, ..view(&a, options) }.encode(), ..Answer::default() },
-        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features`, `triggers` and `behaviours` do")),
+        "search" => search(a, chosen.as_ref(), options)?,
+        "view" => {
+            let (view, refused) = view(a, project, options);
+            Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
+        }
+        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features`, `triggers`, `behaviours` and `export` do")),
     })
 }
 
-fn for_ai(a: &Assembly, wanted: Option<&Selection>, options: &Request) -> Result<Answer, String> {
+fn for_ai(a: &Assembly, project: &Project, wanted: Option<&Selection>, options: &Request) -> Result<Answer, String> {
     let summary = identify(a, &Request { json: false, ..*options }).text;
-    crate::bundle::managed(a, packs::managed(a).0.manifest().name, options.program, &summary, wanted, options.part_size)
+    crate::bundle::managed(a, project, packs::managed(a).0.manifest().name, options.program, &summary, wanted, options.part_size)
 }
 
 /// The methods to export: those of a feature or of a trigger, or a chosen one.
-fn wanted(a: &Assembly, chosen: Option<BTreeSet<usize>>, options: &Request) -> Result<BTreeSet<usize>, String> {
+fn wanted(a: &Assembly, project: &Project, chosen: Option<BTreeSet<usize>>, options: &Request) -> Result<BTreeSet<usize>, String> {
     let named = |addresses: BTreeSet<u64>| listed(a).into_iter().filter(|m| addresses.contains(&m.addr)).map(|m| m.index).collect();
     match (chosen, options.feature, options.trigger) {
         (Some(methods), None, None) => Ok(methods),
         (None, Some(name), None) => {
-            let (whole, project) = (Whole::new(a, None), Project::default());
-            let all = bgh::features::features(&whole.subject(a, &project));
+            let whole = Whole::new(a, None);
+            let all = bgh::features::features(&whole.subject(a, project));
             Ok(named(crate::commands::feature(&all, name)?.members.iter().map(|m| m.addr).collect()))
         }
         (None, None, Some(id)) => {
@@ -146,6 +159,18 @@ fn search(a: &Assembly, chosen: Option<&BTreeSet<usize>>, options: &Request) -> 
         for (name, functions) in callers {
             found.push(Found { kind: "library", text: name.into(), functions: functions.into_iter().collect(), ..Found::default() });
         }
+        for item in a.items().into_iter().filter(|i| a.part_of(*i) == *i && matches(a.item_name(*i))) {
+            let kind = match item {
+                Item::Type(_) => "type",
+                Item::Field(_) => "field",
+                Item::Property(..) => "property",
+                Item::Event(..) => "event",
+                // Those with code are already there.
+                Item::Method(m) if a.address(m).is_none() => "method",
+                Item::Method(_) => continue,
+            };
+            found.push(Found { kind, address: Some(a.item_address(item)), text: a.item_title(item), line: output.items.get(&a.item_address(item)).map(|l| l + 1), ..Found::default() });
+        }
         for s in strings(a, &whole).into_iter().filter(|s| matches(&s.text)) {
             let functions = s.users.iter().filter_map(|u| names.get(u)).map(|n| n.to_string()).collect();
             found.push(Found { kind: "string", address: Some(s.addr), text: s.text, functions, ..Found::default() });
@@ -170,10 +195,17 @@ fn search(a: &Assembly, chosen: Option<&BTreeSet<usize>>, options: &Request) -> 
 }
 
 /// Everything the window shows.
-fn view(a: &Assembly, options: &Request) -> View {
+/// With it, what the project says and nothing can use.
+fn view(a: &Assembly, project: &Project, options: &Request) -> (View, Vec<String>) {
     let summary = identify(a, options).text;
     let mut whole = Whole::new(a, None);
     let strings = strings(a, &whole);
+    let subject = whole.subject(a, project);
+    let features = bgh::features::features(&subject);
+    let behaviours = crate::links::findings(&subject);
+    let triggers = crate::links::shown_triggers(bgh::dotnet::triggers::triggers(a, &whole));
+    drop(subject);
+    let items = items(a, &whole);
     let entry = a.entry.and_then(|e| a.address(e));
     let mut pieces: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for m in &whole.methods {
@@ -198,7 +230,8 @@ fn view(a: &Assembly, options: &Request) -> View {
     functions.dedup_by_key(|f| f.addr);
     let source = whole.output.files.pop();
     let (source, links) = source.map(|f| (f.text, f.links)).unwrap_or_default();
-    View {
+    let view = View {
+        program: project.program,
         managed: true,
         summary,
         functions,
@@ -206,7 +239,83 @@ fn view(a: &Assembly, options: &Request) -> View {
         links: links.into_iter().map(|l| (l.line - 1, l.addresses)).collect(),
         strings,
         calls: whole.output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
+        items,
+        locals: whole.output.locals.into_iter().map(|(at, names)| (at, names.into_iter().collect())).collect(),
+        features,
+        triggers,
+        behaviours,
         ..View::default()
+    };
+    (view, whole.output.refused)
+}
+
+/// What has a name, where it is declared, and the instructions that use it.
+fn items(a: &Assembly, whole: &Whole) -> Vec<ShownItem> {
+    let mut uses: BTreeMap<Item, BTreeSet<u64>> = BTreeMap::new();
+    for body in whole.methods.iter().filter_map(|m| a.body(m.index)) {
+        for i in &body.code {
+            let Operand::Token(token) = i.operand else { continue };
+            let mut used = Vec::new();
+            match a.member(token) {
+                Some(Member::Type(t)) => types_of(&t, &mut used),
+                Some(Member::Field(f)) => {
+                    used.extend(f.own.map(|f| a.part_of(Item::Field(f))));
+                    types_of(&f.owner, &mut used);
+                }
+                Some(Member::Method(m)) => {
+                    used.extend(m.own.map(|m| a.part_of(Item::Method(m))));
+                    types_of(&m.owner, &mut used);
+                    m.args.iter().for_each(|t| types_of(t, &mut used));
+                }
+                None => {}
+            }
+            used.into_iter().for_each(|u| _ = uses.entry(u).or_default().insert(body.addr + u64::from(i.at)));
+        }
+    }
+    // The first line of a method leads to its address.
+    let lines = whole.output.files.iter().flat_map(|f| &f.links).flat_map(|l| l.addresses.iter().map(|at| (*at, l.line - 1)));
+    let mut first: BTreeMap<u64, usize> = BTreeMap::new();
+    lines.for_each(|(at, line)| _ = first.entry(at).or_insert(line));
+    let shown = a.items().into_iter().filter(|i| a.part_of(*i) == *i).map(|item| {
+        let addr = a.item_address(item);
+        ShownItem {
+            addr,
+            kind: match item {
+                Item::Type(_) => ItemKind::Type,
+                Item::Method(_) => ItemKind::Function,
+                _ => ItemKind::Variable,
+            },
+            name: item_name(a, item),
+            line: whole.output.items.get(&addr).or_else(|| first.get(&addr).filter(|_| matches!(item, Item::Method(_)))).map(|l| *l as u64),
+            uses: uses.remove(&item).into_iter().flatten().collect(),
+        }
+    });
+    shown.collect()
+}
+
+/// The short name of something, without the interface that it answers for.
+fn item_name(a: &Assembly, item: Item) -> String {
+    let name = a.item_name(item);
+    if let (Item::Method(_), Some(local)) = (item, local_function(name)) {
+        return local.into();
+    }
+    match name.rsplit_once('.') {
+        Some((_, last)) if !last.is_empty() && !name.starts_with('.') => last.into(),
+        _ => name.into(),
+    }
+}
+
+/// The types of the program that a type is made of.
+fn types_of(t: &Type, out: &mut Vec<Item>) {
+    match t {
+        Type::Named(id, args) => {
+            if let TypeId::Own(i) = id {
+                out.push(Item::Type(*i));
+            }
+            args.iter().for_each(|t| types_of(t, out));
+        }
+        Type::Array(t, _) | Type::Ref(t) | Type::Pointer(t) => types_of(t, out),
+        _ => {}
     }
 }
 
@@ -287,7 +396,6 @@ const FOUND: &str = "metadata";
 
 /// The instructions of a method: address, text, and the method that it calls.
 fn code(a: &Assembly, method: usize) -> Vec<(u64, String, Option<u64>)> {
-    use bgh::dotnet::{code::Operand, Member};
     let Some(body) = a.body(method) else { return Vec::new() };
     let target = |o: &Operand| match o {
         Operand::Token(t) => match a.member(*t) {
@@ -317,7 +425,8 @@ fn disassemble(a: &Assembly, shown: &[&Listed], options: &Request) -> Answer {
     text(out)
 }
 
-fn source(a: &Assembly, output: Output, options: &Request) -> Answer {
+fn source(a: &Assembly, mut output: Output, options: &Request) -> Answer {
+    let refused = std::mem::take(&mut output.refused);
     let total = output.functions.len();
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let report = vec![
@@ -349,7 +458,7 @@ fn source(a: &Assembly, output: Output, options: &Request) -> Answer {
     let shown = |f: SourceFile| if options.asm { with_code(a, &f) } else { f.text };
     let mut files: Vec<(String, String)> = output.files.into_iter().map(|f| (f.name.clone(), shown(f))).collect();
     files.push((REPORT.to_string(), report));
-    Answer { text, files, ..Answer::default() }
+    Answer { text, files, warning: unusable(&refused), ..Answer::default() }
 }
 
 /// The source with the intermediate code of each line under it.
@@ -399,6 +508,8 @@ mod tests {
         assert!(linked.len() > 5 && linked.iter().all(|at| sum.code.iter().any(|i| i.addr == *at)));
         let machine = |f: &ShownFunction| f.name.contains("MoveNext");
         assert!(view.functions.iter().any(machine) && !view.functions.iter().any(|f| f.own && machine(f)));
+        let view = shown("Features").unwrap();
+        assert!(view.features.iter().any(|f| f.id == "network") && !view.behaviours.is_empty());
         for name in ["Objects", "Lambdas", "Sugar"] {
             assert!(shown(name).unwrap().functions.iter().any(|f| f.lines.1 > 0));
         }

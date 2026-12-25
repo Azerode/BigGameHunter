@@ -27,6 +27,8 @@ pub struct Project {
     /// Name or declaration in C of each function and variable, by address.
     pub functions: BTreeMap<u64, String>,
     pub variables: BTreeMap<u64, String>,
+    /// Name of each type that the program describes itself, by address.
+    pub types: BTreeMap<u64, String>,
     pub comments: BTreeMap<u64, String>,
     /// For each function, new names of its parameters and local variables.
     pub locals: BTreeMap<u64, BTreeMap<String, String>>,
@@ -101,7 +103,7 @@ impl Project {
         if line.contains(['\n', '\r']) {
             return Err("a decision is written on one line".into());
         }
-        let count = self.structures.len() + self.functions.len() + self.variables.len() + self.comments.len() + self.locals.len() + self.features.len() + self.groups.len();
+        let count = self.structures.len() + self.functions.len() + self.variables.len() + self.types.len() + self.comments.len() + self.locals.len() + self.features.len() + self.groups.len();
         if count > MOST {
             return Err("this project is too large".into());
         }
@@ -128,8 +130,8 @@ impl Project {
             self.groups.insert(id.to_string(), title.to_string());
             return Ok(());
         }
-        if !matches!(kind, "function" | "variable" | "comment" | "local" | "feature") {
-            return Err(format!("`{}` is not known. Lines start with function, variable, local, comment, feature, group, struct or union", printable(kind)));
+        if !matches!(kind, "function" | "variable" | "type" | "comment" | "local" | "feature") {
+            return Err(format!("`{}` is not known. Lines start with function, variable, type, local, comment, feature, group, struct or union", printable(kind)));
         }
         let (at, rest) = first_word(rest);
         let at = address(at)?;
@@ -139,14 +141,14 @@ impl Project {
         match kind {
             "function" => drop(self.functions.insert(at, rest.to_string())),
             "variable" => drop(self.variables.insert(at, rest.to_string())),
+            "type" => drop(self.types.insert(at, rest.to_string())),
             "comment" => drop(self.comments.insert(at, rest.to_string())),
             "feature" => drop(self.features.insert(at, rest.to_string())),
             _ => {
                 let (old, new) = first_word(rest);
-                for name in [old, new] {
-                    if !is_identifier(name) {
-                        return Err(format!("`{}` cannot be a name", printable(name)));
-                    }
+                // The first name comes from the program, which has its own rules.
+                if !is_identifier(new) {
+                    return Err(format!("`{}` cannot be a name", printable(new)));
                 }
                 let names = self.locals.entry(at).or_default();
                 if names.len() >= MOST {
@@ -173,6 +175,7 @@ impl Project {
             "feature" => self.features.remove(&address(at)?).is_some(),
             "function" => self.functions.remove(&address(at)?).is_some(),
             "variable" => self.variables.remove(&address(at)?).is_some(),
+            "type" => self.types.remove(&address(at)?).is_some(),
             "comment" => self.comments.remove(&address(at)?).is_some(),
             "local" => {
                 let at = address(at)?;
@@ -203,11 +206,11 @@ impl Project {
         for (id, title) in &self.groups {
             let _ = writeln!(out, "group {id} {title}");
         }
-        let addresses = self.functions.keys().chain(self.variables.keys()).chain(self.comments.keys()).chain(self.locals.keys()).chain(self.features.keys());
+        let addresses = self.functions.keys().chain(self.variables.keys()).chain(self.types.keys()).chain(self.comments.keys()).chain(self.locals.keys()).chain(self.features.keys());
         let addresses: std::collections::BTreeSet<u64> = addresses.copied().collect();
         for at in addresses {
             out.push('\n');
-            for (kind, list) in [("function", &self.functions), ("variable", &self.variables), ("comment", &self.comments), ("feature", &self.features)] {
+            for (kind, list) in [("function", &self.functions), ("variable", &self.variables), ("type", &self.types), ("comment", &self.comments), ("feature", &self.features)] {
                 if let Some(text) = list.get(&at) {
                     let _ = writeln!(out, "{kind} 0x{at:x} {text}");
                 }

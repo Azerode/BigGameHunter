@@ -306,3 +306,68 @@ fn symbols_name_the_variables() {
     let (ok, _, error) = bgh(&["decompile", program.to_str().unwrap(), "--symbols", other.to_str().unwrap()]);
     assert!(!ok && error.contains("belong to another program"), "{error}");
 }
+
+/// A project that gives another name to all that has one, with a comment on
+/// each.
+fn all_renamed(program: &Path) -> bgh::project::Project {
+    use bgh::dotnet::{given::Item, Assembly};
+    let bytes = std::fs::read(program).unwrap();
+    let image = bgh::image::Image::load(&bytes).unwrap();
+    let a = Assembly::load(&image).unwrap();
+    let mut project = bgh::project::Project::new(&bytes);
+    let word = |n: &str| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    for item in a.items() {
+        let (at, name) = (a.item_address(item), a.item_name(item));
+        if !word(name) || a.part_of(item) != item {
+            continue;
+        }
+        let list = match item {
+            Item::Type(_) => &mut project.types,
+            Item::Method(_) => &mut project.functions,
+            _ => &mut project.variables,
+        };
+        list.insert(at, format!("{name}Zq"));
+        project.comments.insert(at, format!("Here is {name}."));
+    }
+    for (at, names) in bgh::packs::managed(&a).0.write(&a, None).locals {
+        project.locals.insert(at, names.into_iter().filter(|n| word(n)).map(|n| (n.clone(), format!("{n}Zq"))).collect());
+    }
+    project
+}
+
+/// Every name of a program can change, and it still does the same.
+#[test]
+fn names_can_change() {
+    let dir = common::scratch("dotnet-names");
+    let Some(compiler) = DotNet::all().into_iter().next() else { return };
+    let mut failures = Vec::new();
+    for some in PROGRAMS.chunks(4) {
+        std::thread::scope(|s| {
+            let started: Vec<_> = some.iter().map(|(name, _)| s.spawn({
+                let (dir, compiler) = (dir.join(name), &compiler);
+                move || {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let (first, second) = (dir.join("first.exe"), dir.join("second.exe"));
+                    compiler.compile(&common::dotnet_source(name), &first, true)?;
+                    let project = all_renamed(&first);
+                    std::fs::write(dir.join("names.txt"), project.write()).unwrap();
+                    let (ok, _, error) = bgh(&["decompile", first.to_str().unwrap(), "--project", dir.join("names.txt").to_str().unwrap(), "--out", dir.to_str().unwrap()]);
+                    std::fs::write(dir.join("warnings.txt"), &error).unwrap();
+                    if !ok {
+                        return Err(error);
+                    }
+                    let text = std::fs::read_to_string(dir.join("program.cs")).unwrap();
+                    if text.matches("Zq").count() < 20 || text.matches("// Here is ").count() < 10 {
+                        return Err(format!("{name}: few names changed"));
+                    }
+                    compiler.compile(&dir.join("program.cs"), &second, true).map_err(|e| format!("{name}: {e}"))?;
+                    // Some programs write their names.
+                    let (expected, found) = (DotNet::run(&first), DotNet::run(&second).replace("Zq", ""));
+                    if expected == found { Ok(()) } else { Err(format!("{name}, expected:\n{expected}\nfound:\n{found}")) }
+                }
+            })).collect();
+            failures.extend(started.into_iter().filter_map(|t| t.join().unwrap().err()));
+        });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
