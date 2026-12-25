@@ -714,7 +714,8 @@ pub fn name_variables(a: &Assembly, names: &Names, code: &mut Code) -> (Vec<Stri
     (code.in_for, code.local_names) = (in_for, locals);
     let out = code.vars.iter().enumerate().map(|(v, var)| match var.origin {
         Origin::This => "this".to_string(),
-        Origin::Param(n) => params[n].clone(),
+        // Those of a function inside that is not shown can still be in the list.
+        Origin::Param(n) => params.get(n).cloned().unwrap_or_else(|| "_".into()),
         _ => given.remove(&v).unwrap_or_else(|| "_".into()),
     });
     let out = out.collect();

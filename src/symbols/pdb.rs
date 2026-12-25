@@ -910,3 +910,94 @@ fn built_in(t: u32) -> CType {
     };
     if t >> 8 & 7 == 0 { plain } else { plain.pointer() }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLOCK: usize = 512;
+
+    /// A file with these streams, one after the other.
+    fn file(streams: &[Vec<u8>]) -> Vec<u8> {
+        let word = |n: usize| (n as u32).to_le_bytes();
+        // The header and the two blocks of the directory come first.
+        let mut next = 3;
+        let mut directory = word(streams.len()).to_vec();
+        streams.iter().for_each(|s| directory.extend(word(s.len())));
+        let mut content = Vec::new();
+        for s in streams {
+            for part in s.chunks(BLOCK) {
+                directory.extend(word(next));
+                next += 1;
+                content.extend_from_slice(part);
+                content.resize(content.len().next_multiple_of(BLOCK), 0);
+            }
+        }
+        assert!(directory.len() <= BLOCK);
+        let mut out = MAGIC.to_vec();
+        for n in [BLOCK, 1, next, directory.len(), 0, 1] {
+            out.extend(word(n));
+        }
+        out.resize(BLOCK, 0);
+        out.extend(word(2));
+        out.resize(2 * BLOCK, 0);
+        out.extend(directory);
+        out.resize(3 * BLOCK, 0);
+        out.extend(content);
+        out
+    }
+
+    fn record(out: &mut Vec<u8>, kind: u16, words: &[u32], rest: &[u8]) {
+        let mut body: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        body.extend_from_slice(rest);
+        out.extend((body.len() as u16 + 2).to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(body);
+    }
+
+    /// The symbols of a method with a variable, and another in a smaller part.
+    fn symbols() -> Vec<u8> {
+        let mut out = vec![4, 0, 0, 0];
+        record(&mut out, kind::GLOBAL_MANAGED, &[0, 0, 0, 40, 0, 0, 0x0600_0002, 1000], b"\x01\0\0\0\0Main\0");
+        record(&mut out, kind::MANAGED_LOCAL, &[0, 0, 0, 0], b"total\0");
+        record(&mut out, kind::BLOCK, &[0, 0, 10, 1005], b"\x01\0\0");
+        record(&mut out, kind::MANAGED_LOCAL, &[1, 0, 0, 0], b"part\0");
+        record(&mut out, kind::END, &[], b"");
+        record(&mut out, kind::MANAGED_LOCAL, &[2, 0, 0, 0], b"last\0");
+        record(&mut out, kind::END, &[], b"");
+        out
+    }
+
+    /// The list of modules, with one, and the stream that orders the methods.
+    fn modules(size: usize, order: u16) -> Vec<u8> {
+        let mut module = vec![0; 64];
+        module[34..36].copy_from_slice(&5u16.to_le_bytes());
+        module[36..40].copy_from_slice(&(size as u32).to_le_bytes());
+        module.extend(b"m\0m\0");
+        let mut out = vec![0; 64];
+        out[24..28].copy_from_slice(&(module.len() as u32).to_le_bytes());
+        out.extend(module);
+        for i in 0..11 {
+            out.extend(if i == 6 { order } else { u16::MAX }.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn variables_of_managed_methods() {
+        let symbols = symbols();
+        let order: Vec<u8> = [0u32, 1, 7].iter().flat_map(|n| n.to_le_bytes()).collect();
+        for (stream, method) in [(u16::MAX, 2), (4, 7)] {
+            let modules = modules(symbols.len(), stream);
+            let bytes = file(&[Vec::new(), vec![7; 28], Vec::new(), modules, order.clone(), symbols.clone()]);
+            assert_eq!(build(&bytes), Some(vec![7; 16]));
+            let found: Vec<_> = managed_locals(&bytes).into_iter().map(|l| (l.method, l.slot, l.start, l.end, l.name)).collect();
+            let expected = [(0, 0, 40, "total"), (1, 5, 15, "part"), (2, 0, 40, "last")];
+            assert_eq!(found, expected.map(|(slot, start, end, name)| (method, slot, start, end, name.to_string())));
+            // Damaged files give less, and never stop the program.
+            for cut in 0..bytes.len() {
+                managed_locals(&bytes[..cut]);
+            }
+        }
+    }
+}

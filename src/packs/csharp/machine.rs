@@ -350,13 +350,19 @@ impl Machine<'_, '_, '_> {
         let first_addr = self.body.addr;
         for (n, (state, method)) in methods.iter().enumerate() {
             let (body, lifted, own) = self.h.raw(*method, false)?;
-            self.own.extend(own);
             let main = std::mem::replace(&mut self.lifted, lifted);
             self.defs.extend(values(&self.lifted));
-            let parent = self.lifted.blocks[&0].stmts.iter().find_map(|e| self.sets_state(e)).flatten().ok_or("a `finally` that is not clear")?;
+            let first = self.lifted.blocks.get(&0).ok_or("a `finally` without code")?;
+            let parent = first.stmts.iter().find_map(|e| self.sets_state(e)).flatten().ok_or("a `finally` that is not clear")?;
             around.insert(*state, parent);
             // Places are from the start of the main method.
             let shift = u32::try_from(body.addr as i64 - first_addr as i64).unwrap_or(0);
+            for v in &own {
+                for n in &mut self.h.vars[*v].names {
+                    (n.start, n.end) = (n.start.saturating_add(shift), n.end.saturating_add(shift));
+                }
+            }
+            self.own.extend(own);
             for b in self.lifted.blocks.values_mut() {
                 b.stmts.iter_mut().chain(b.end.expr_mut()).for_each(|e| moved(e, shift));
                 if let End::Return(..) = b.end {

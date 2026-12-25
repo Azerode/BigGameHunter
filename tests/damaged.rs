@@ -152,9 +152,9 @@ fn damaged_dotnet_programs_never_crash() {
     let dir = common::scratch("damaged-dotnet");
     let mut originals = Vec::new();
     for compiler in common::DotNet::all() {
-        for (name, release) in [("Flow", true), ("Values", false), ("Objects", true), ("Unsafe", false), ("Modern", true)] {
+        for (name, release) in [("Flow", true), ("Values", false), ("Objects", true), ("Unsafe", false), ("Sugar", true), ("Lambdas", false), ("Modern", true), ("Made", true), ("Machines", true)] {
             let out = dir.join(format!("{name}-{}.exe", compiler.name));
-            if name == "Modern" && compiler.is_old() {
+            if matches!(name, "Modern" | "Made" | "Machines") && compiler.is_old() {
                 continue;
             }
             compiler.compile(&common::dotnet_source(name), &out, release).unwrap();
@@ -171,6 +171,22 @@ fn damaged_dotnet_programs_never_crash() {
     try_damaged(&dir, originals.len(), 3000, &|i, r| {
         let (bytes, areas) = &originals[i];
         Image::load(&damage(bytes, areas, r)).ok().map(|i| (i, Project::default()))
+    });
+}
+
+/// The names of variables come from a file that can be damaged too.
+#[test]
+fn damaged_names_never_crash() {
+    let dir = common::scratch("damaged-names");
+    let Some(compiler) = common::DotNet::all().into_iter().next() else { return };
+    let program = dir.join("program.exe");
+    compiler.compile_with(&common::dotnet_source("Flow"), &program, true, "portable").unwrap();
+    let (bytes, names) = (std::fs::read(&program).unwrap(), std::fs::read(program.with_extension("pdb")).unwrap());
+    let areas = [(0, 256), (0, 256), (0, names.len()), (names.len() / 2, names.len())];
+    try_damaged(&dir, 1, 1000, &|_, r| {
+        let mut image = Image::load(&bytes).ok()?;
+        image.debug.insert(bgh::dotnet::names::PORTABLE.to_string(), damage(&names, &areas, r));
+        Some((image, Project::default()))
     });
 }
 
@@ -244,11 +260,10 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some((image, project)) = make(i % originals, &mut r) else { return Vec::new() };
             if image.dotnet.is_some() {
-                if let Ok(a) = Assembly::load(&image) {
-                    bgh::packs::managed(&a).0.write(&a, None);
-                    (0..a.methods.len()).filter_map(|m| a.body(m)).for_each(|b| b.code.iter().for_each(|i| drop(a.show(b.addr, i))));
-                }
-                return Vec::new();
+                let Ok(a) = Assembly::load(&image) else { return Vec::new() };
+                (0..a.methods.len()).filter_map(|m| a.body(m)).for_each(|b| b.code.iter().for_each(|i| drop(a.show(b.addr, i))));
+                let output = bgh::packs::managed(&a).0.write(&a, None);
+                return output.functions.into_iter().filter(|f| f.notes.iter().any(|n| n.starts_with("this program made an error"))).map(|f| f.name).collect();
             }
             if !matches!(image.arch, Arch::X86 | Arch::X64 | Arch::Arm64) {
                 return Vec::new();

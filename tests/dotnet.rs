@@ -20,12 +20,35 @@ fn build(test: &str, name: &str) -> Option<PathBuf> {
     Some(out)
 }
 
+/// The programs of the tests, and whether the compiler of Mono knows enough of
+/// the language for them.
+const PROGRAMS: [(&str, bool); 10] = [
+    ("Flow", true),
+    ("Values", true),
+    ("Objects", true),
+    ("Unsafe", true),
+    ("Lambdas", true),
+    ("Sugar", true),
+    ("Local", false),
+    ("Machines", false),
+    ("Made", false),
+    ("Modern", false),
+];
+
+/// How to compile a program.
+#[derive(Clone, Copy, Debug)]
+struct How {
+    release: bool,
+    symbols: &'static str,
+}
+
 /// Compiles, decompiles, compiles again, and compares what both programs write.
-fn round_trip(dir: &Path, compiler: &DotNet, last: &DotNet, name: &str, release: bool) -> Result<(), String> {
-    let dir = dir.join(format!("{name}-{}-{release}", compiler.name));
+fn round_trip(dir: &Path, compiler: &DotNet, last: &DotNet, name: &str, how: How) -> Result<(), String> {
+    let How { release, symbols } = how;
+    let dir = dir.join(format!("{name}-{}-{release}-{symbols}", compiler.name));
     std::fs::create_dir_all(&dir).unwrap();
     let (first, second) = (dir.join("first.exe"), dir.join("second.exe"));
-    compiler.compile(&common::dotnet_source(name), &first, release)?;
+    compiler.compile_with(&common::dotnet_source(name), &first, release, symbols)?;
     let expected = DotNet::run(&first);
     if !expected.ends_with("Some(0)") {
         return Err(format!("the test program does not work: {expected}"));
@@ -45,14 +68,21 @@ fn round_trip(dir: &Path, compiler: &DotNet, last: &DotNet, name: &str, release:
 fn programs_do_the_same_once_compiled_again() {
     let dir = common::scratch("dotnet-round-trip");
     let compilers = DotNet::all();
-    let names = ["Flow", "Values", "Objects", "Unsafe"];
-    let cases: Vec<_> = compilers.iter().flat_map(|c| names.iter().flat_map(move |n| [true, false].map(|release| (c, *n, release)))).collect();
+    let mut cases = Vec::new();
+    for c in &compilers {
+        for (name, _) in PROGRAMS.iter().filter(|p| p.1 || !c.is_old()) {
+            cases.extend([true, false].map(|release| (c, *name, How { release, symbols: "none" })));
+            if !c.is_old() {
+                cases.extend([(true, "embedded"), (false, "portable")].map(|(release, symbols)| (c, *name, How { release, symbols })));
+            }
+        }
+    }
     let mut failures = Vec::new();
     for some in cases.chunks(4) {
         std::thread::scope(|s| {
-            let started: Vec<_> = some.iter().map(|&(c, n, release)| s.spawn({
+            let started: Vec<_> = some.iter().map(|&(c, n, how)| s.spawn({
                 let (dir, last) = (&dir, &compilers[0]);
-                move || round_trip(dir, c, last, n, release).map_err(|e| format!("{n}, {}, optimised: {release}\n{e}", c.name))
+                move || round_trip(dir, c, last, n, how).map_err(|e| format!("{n}, {}, {how:?}\n{e}", c.name))
             })).collect();
             failures.extend(started.into_iter().filter_map(|t| t.join().unwrap().err()));
         });
@@ -93,4 +123,65 @@ fn sources_have_names_of_the_libraries() {
     let Some(file) = build("dotnet-names", "Values") else { return };
     let (ok, text, _) = bgh(&["decompile", file.to_str().unwrap()]);
     assert!(ok && text.contains(".IndexOf(\"b\", StringComparison.OrdinalIgnoreCase)"), "{text}");
+}
+
+/// Compilers cut some statements into pieces. The source has the statements.
+#[test]
+fn sources_read_as_they_were_written() {
+    let dir = common::scratch("dotnet-written");
+    let Some(compiler) = DotNet::all().into_iter().next() else { return };
+    for (name, expected) in [
+        ("Lambdas", &["return n * factor + total + calls;", "() => total", "Items.ForEach(x => "][..]),
+        ("Machines", &["yield break;", "yield return n * 2;", "await Task.Yield();", "async n =>", ".ConfigureAwait(false)", "using (Resource "]),
+        ("Sugar", &["foreach (DictionaryEntry ", "lock (gate)", "lock (typeof(Program))", "using (new Door(\"one\"))", "using (Key "]),
+        ("Made", &[
+            "{(n > 3 ? \"many\" : \"few\")}",
+            "record Person(string Name, int Age)",
+            " with { Age = 31, Town = \"Nice\" }",
+            "new { Name = \"x\", Size = 3 }",
+            "?.Year}",
+            "int.TryParse(s, out int ",
+            ".Where(x => x.Odd)",
+        ]),
+        ("Local", &["foreach (int ", ".Where("]),
+    ] {
+        for release in [true, false] {
+            let program = dir.join(format!("{name}-{release}.exe"));
+            compiler.compile(&common::dotnet_source(name), &program, release).unwrap();
+            let (ok, text, _) = bgh(&["decompile", program.to_str().unwrap()]);
+            assert!(ok);
+            for e in expected {
+                assert!(text.contains(e), "{name}, optimised: {release}: no `{e}` in\n{text}");
+            }
+            // Names that only compilers can give, and the methods of machines.
+            for hidden in ["<>", "DisplayClass", "MoveNextAsync", "__builder", "b__"] {
+                assert!(!text.contains(hidden), "{name}, optimised: {release}: `{hidden}` in\n{text}");
+            }
+        }
+    }
+}
+
+/// Symbols give their names back to the local variables.
+#[test]
+fn symbols_name_the_variables() {
+    let dir = common::scratch("dotnet-symbols");
+    let Some(compiler) = DotNet::all().into_iter().next() else { return };
+    let source = common::dotnet_source("Flow");
+    let names = ["int steps = 0;", "bool prime = true;", "List<int> found = new List<int>();"];
+    for symbols in ["none", "portable", "embedded"] {
+        let program = dir.join(format!("{symbols}.exe"));
+        compiler.compile_with(&source, &program, true, symbols).unwrap();
+        let (ok, text, _) = bgh(&["decompile", program.to_str().unwrap()]);
+        assert!(ok);
+        for n in names {
+            assert_eq!(text.contains(n), symbols != "none", "{symbols}: `{n}` in\n{text}");
+        }
+        let (_, text, _) = bgh(&["identify", program.to_str().unwrap()]);
+        let expected = if symbols == "none" { "Symbols       none" } else { "Symbols       names of the local variables" };
+        assert!(text.contains(expected), "{text}");
+    }
+    // Those of another program are not used.
+    let (program, other) = (dir.join("none.exe"), dir.join("portable.pdb"));
+    let (ok, _, error) = bgh(&["decompile", program.to_str().unwrap(), "--symbols", other.to_str().unwrap()]);
+    assert!(!ok && error.contains("belong to another program"), "{error}");
 }

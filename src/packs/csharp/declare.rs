@@ -669,8 +669,8 @@ impl<'a> Declarer<'a> {
         self.out.summaries.push(Summary { name: self.a.title(code.method), addr: code.addr, level: "L2", notes: code.notes.clone(), gotos, size: 0 });
     }
 
-    /// Writes the code of a method under its first line.
-    /// Whether it uses pointers.
+    /// Writes the code of a method under its first line, and tells whether it
+    /// uses pointers.
     fn code(&mut self, mut code: Code, head: impl Fn(bool) -> String, out: &mut Lines) -> bool {
         self.sum_up(&code);
         let names = name_variables(self.a, self.names, &mut code);
@@ -682,6 +682,7 @@ impl<'a> Declarer<'a> {
         if guarded(|| w.code(&code.stmts, &mut inside)).is_none() {
             inside = Lines::default();
             inside.line(&format!("// {FAILED}"));
+            self.out.summaries.last_mut().unwrap().notes.push(FAILED.into());
         }
         let mut line = head(false);
         if let Some(c) = &first {
