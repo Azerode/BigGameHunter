@@ -5,6 +5,7 @@ use crate::commands::{json, text, Answer, Request};
 use crate::json::Json;
 use crate::view::{ShownCall, ShownData, ShownFunction, ShownInsn, View};
 use bgh::decompile::{decompile, Called, Link, Output, SourceFile, Summary};
+use bgh::features::{texts, users};
 use bgh::model::{Function, Program};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -13,6 +14,7 @@ use std::fmt::Write as _;
 /// With it, what the project says and nothing can use.
 pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     let mut output = decompile(program, None);
+    let features = bgh::features::features(program, &output);
     let mut found = Vec::new();
     strings(program, &output, "", &mut found);
     let shown = |found: Vec<Found>| found.into_iter().map(|f| ShownData { addr: f.address.unwrap_or(0), text: f.text, users: f.users }).collect();
@@ -44,6 +46,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         strings,
         variables,
         calls: output.calls.into_iter().map(|c| ShownCall { from: c.from, site: c.site, name: c.name, to: c.to }).collect(),
+        features,
     };
     (view, output.refused)
 }
@@ -83,8 +86,6 @@ fn places(source: &str, links: &[Link], functions: &[Summary]) -> BTreeMap<u64, 
     out
 }
 
-/// Shortest string of the data worth showing.
-const SHORTEST: usize = 4;
 /// Longest part of a string or line that is shown.
 const LONGEST: usize = 160;
 
@@ -218,13 +219,6 @@ pub fn search(program: &Program, chosen: Option<&Function>, options: &Request) -
     text(out)
 }
 
-/// Functions that use an address between two others.
-fn users(output: &Output, start: u64, end: u64) -> Vec<u64> {
-    let first = output.uses.partition_point(|u| u.0 < start);
-    let functions: BTreeSet<u64> = output.uses[first..].iter().take_while(|u| u.0 < end).map(|u| u.1).collect();
-    functions.into_iter().collect()
-}
-
 fn named(program: &Program, functions: &[u64]) -> Vec<String> {
     functions.iter().filter_map(|a| Some(program.functions.get(a)?.name.clone())).collect()
 }
@@ -251,41 +245,47 @@ fn names(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Found
     }
 }
 
-/// Printable texts of the data, in one byte or two for each letter.
+/// Printable texts of the data that contain another one.
 fn strings(program: &Program, output: &Output, wanted: &str, found: &mut Vec<Found>) {
-    let plain = |b: u8| matches!(b, b' '..=b'~' | b'\t' | b'\n' | b'\r') || b >= 0x80;
-    for s in program.image.sections.iter().filter(|s| !s.exec) {
-        let bytes = program.image.bytes_at(s.addr);
-        let bytes = &bytes[..bytes.len().min(usize::try_from(s.size).unwrap_or(usize::MAX))];
-        let mut add = |start: usize, end: usize, text: &str| {
-            if text.chars().count() >= SHORTEST && text.to_lowercase().contains(wanted) {
-                let (from, to) = (s.addr + start as u64, s.addr + end as u64);
-                let users = users(output, from, to);
-                found.push(Found { kind: "string", address: Some(from), text: shorten(&format!("{text:?}")), functions: named(program, &users), users, line: None });
-            }
-        };
-        let mut at = 0;
-        while at < bytes.len() {
-            let length = bytes[at..].iter().take_while(|b| plain(**b)).count();
-            if length >= SHORTEST {
-                if let Ok(text) = std::str::from_utf8(&bytes[at..at + length]) {
-                    add(at, at + length, text);
-                }
-            }
-            at += length + 1;
-        }
-        let wide = |at: usize| bytes.get(at..at + 2).is_some_and(|b| b[1] == 0 && plain(b[0]) && b[0] < 0x80);
-        let mut at = 0;
-        while at < bytes.len() {
-            let length = (at..bytes.len()).step_by(2).take_while(|&a| wide(a)).count();
-            if length >= SHORTEST {
-                let text: String = (0..length).map(|i| char::from(bytes[at + 2 * i])).collect();
-                add(at, at + 2 * length, &text);
-            }
-            // Windows and compilers put them at even addresses.
-            at += 2 * length + 2;
-        }
+    for (from, to, text) in texts(&program.image).into_iter().filter(|t| t.2.to_lowercase().contains(wanted)) {
+        let users = users(output, from, to);
+        found.push(Found { kind: "string", address: Some(from), text: shorten(&format!("{text:?}")), functions: named(program, &users), users, line: None });
     }
+}
+
+/// `bgh features`: groups of functions and why they are there.
+pub fn features(program: &Program, chosen: Option<&Function>, options: &Request) -> Answer {
+    let output = decompile(program, None);
+    let mut groups = bgh::features::features(program, &output);
+    if let Some(f) = chosen {
+        groups.iter_mut().for_each(|g| g.members.retain(|m| m.addr == f.addr));
+        groups.retain(|g| !g.members.is_empty());
+    }
+    let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
+    if options.json {
+        return json(Json::list(&groups, |g| {
+            let members = Json::list(&g.members, |m| {
+                let evidence = Json::list(&m.evidence, Json::text);
+                Json::Object(vec![("name", Json::text(name(m.addr))), ("address", Json::address(m.addr)), ("deduced", Json::Bool(m.deduced)), ("evidence", evidence)])
+            });
+            Json::Object(vec![("id", Json::text(&g.id)), ("title", Json::text(&g.title)), ("functions", members)])
+        }));
+    }
+    let mut out = String::new();
+    for g in &groups {
+        let _ = writeln!(out, "{} ({}), {} functions", g.title, g.id, g.members.len());
+        for m in &g.members {
+            let _ = writeln!(out, "  0x{:<12x} {}", m.addr, name(m.addr));
+            for e in &m.evidence {
+                let _ = writeln!(out, "  {:14} {e}", "");
+            }
+        }
+        out.push('\n');
+    }
+    if groups.is_empty() {
+        out.push_str("no known feature was found\n");
+    }
+    text(out)
 }
 
 fn lines(program: &Program, chosen: Option<&Function>, output: &Output, wanted: &str, found: &mut Vec<Found>) {

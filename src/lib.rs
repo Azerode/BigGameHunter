@@ -3,6 +3,7 @@
 pub mod arm64;
 pub mod ctype;
 pub mod decompile;
+pub mod features;
 pub mod image;
 pub mod machine;
 pub mod model;

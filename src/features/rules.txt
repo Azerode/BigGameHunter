@@ -1,0 +1,162 @@
+# What tells the features of a program. Each feature starts with its short name
+# and its title. The lines after it, until the next feature, say what shows it:
+#
+#   call NAME...       a library function. A star at the end stands for any end.
+#                      `A`, `W`, `64` and `_chk` at the end are ignored
+#   except NAME...     functions that these names cover, but that say nothing
+#   library NAME...    any function of this library
+#   text TEXT          a string that contains this text, in any case. `^` in
+#                      front: that starts with it
+#   table NAME HEX     bytes in the data
+#   number NAME HEX... all these numbers in the code of one function
+
+feature files Files and folders
+call fopen fdopen freopen open openat creat fread fwrite fseek fseeko ftell ftello rewind ftruncate truncate
+call fgets fgetc getline tmpfile mkstemp mkdtemp unlink unlinkat remove rename renameat link symlink readlink
+call stat fstat lstat fstatat statx __xstat __fxstat __lxstat access faccessat chmod fchmod chown fchown lchown utime utimes utimensat futimens
+call opendir fdopendir readdir closedir scandir nftw ftw glob mkdir mkdirat rmdir chdir fchdir getcwd realpath canonicalize_file_name
+call lseek pread pwrite fallocate posix_fallocate sendfile copy_file_range statfs statvfs mount umount fsync inotify_*
+call CreateFile CreateFile2 ReadFile ReadFileEx WriteFile WriteFileEx SetFilePointer SetFilePointerEx SetEndOfFile GetFileSize GetFileSizeEx FlushFileBuffers
+call DeleteFile CopyFile CopyFileEx MoveFile MoveFileEx ReplaceFile CreateDirectory CreateDirectoryEx RemoveDirectory
+call FindFirstFile FindFirstFileEx FindNextFile FindClose GetFileAttributes GetFileAttributesEx SetFileAttributes GetFileTime SetFileTime
+call GetTempPath GetTempFileName GetCurrentDirectory SetCurrentDirectory GetFullPathName GetDriveType GetLogicalDrives GetDiskFreeSpace GetDiskFreeSpaceEx GetVolumeInformation
+call SHGetFolderPath SHGetKnownFolderPath SHGetSpecialFolderPath SHFileOperation PathFileExists ReadDirectoryChangesW NtCreateFile NtReadFile NtWriteFile
+call _wfopen wfopen wfopen_s fopen_s sopen wsopen wopen findfirst* findnext* wfindfirst* wfindnext* _wstat* wstat* stat32 stat32i64 stat64i32 wunlink wremove wrename wmkdir
+
+feature network Network
+call socket connect bind listen accept accept4 send sendto sendmsg recv recvfrom recvmsg shutdown getpeername getsockname setsockopt getsockopt socketpair
+call getaddrinfo getnameinfo gethostbyname gethostbyname_r gethostbyaddr getservbyname gethostname inet_* htons ntohs htonl ntohl getifaddrs if_nametoindex res_* ns_*
+call WSAStartup WSASocket WSAConnect WSASend WSARecv WSASendTo WSARecvFrom WSAIoctl WSAEventSelect WSAAsyncSelect closesocket ioctlsocket GetAddrInfoEx
+call Internet* Http* Ftp* WinHttp* URLDownloadToFile URLDownloadToCacheFile URLOpenStream URLOpenBlockingStream DnsQuery* GetAdaptersInfo GetAdaptersAddresses GetTcpTable* IcmpSendEcho
+call curl_easy_* curl_multi_* curl_global_* ldap_* nghttp2_* evhttp_* mosquitto_*
+library ws2_32.dll wsock32.dll wininet.dll winhttp.dll urlmon.dll dnsapi.dll iphlpapi.dll libcurl.dll
+text ^http://
+text ^https://
+text ^ftp://
+text ^wss://
+text User-Agent:
+text HTTP/1.
+text Content-Length
+text Content-Type:
+text ^GET /
+text ^POST /
+text ^EHLO
+text ^HELO
+text MAIL FROM:
+
+feature cryptography Cryptography
+call EVP_* AES_* DES_* RSA_* SHA1* SHA224* SHA256* SHA384* SHA512* MD5* HMAC* BF_* RC4* EC_KEY_* ECDSA_* ECDH_* X509_* SSL_* PEM_* RAND_* PKCS*
+call crypt crypt_r getrandom getentropy arc4random* gcry_* gnutls_* crypto_* mbedtls_* nettle_* sodium_* randombytes*
+call CryptAcquireContext CryptCreateHash CryptHashData CryptDeriveKey CryptEncrypt CryptDecrypt CryptGenKey CryptGenRandom CryptImportKey CryptExportKey CryptSignHash CryptVerifySignature
+call CryptProtectData CryptUnprotectData CryptStringToBinary CryptBinaryToString BCrypt* NCrypt* CertOpenStore CertFindCertificateInStore CertVerifyCertificateChainPolicy WinVerifyTrust SystemFunction036 RtlGenRandom
+except gcry_free gcry_xfree gcry_malloc* gcry_xmalloc* gcry_calloc* gcry_xcalloc* gcry_realloc gcry_xrealloc gcry_strerror gcry_strsource gcry_err* crypto_free
+library bcrypt.dll ncrypt.dll crypt32.dll wintrust.dll libssl.so* libcrypto.so* libssl-1_1.dll libcrypto-1_1.dll libssl-3.dll libcrypto-3.dll libeay32.dll ssleay32.dll
+text -----BEGIN
+text OpenSSL
+table AES 637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0
+table AES 52096ad53036a538bf40a39e81f3d7fb7ce339829b2fff87
+table AES a56363c6847c7cf8997777ee8d7b7bf6
+table AES c66363a5f87c7c84ee777799f67b7b8d
+table SHA-256 982f8a4291443771cffbc0b5a5dbb5e9
+table SHA-512 22ae28d7982f8a42cd65ef2391443771
+table MD5 78a46ad756b7c7e8db702024eecebdc1
+table MD5/SHA-1 0123456789abcdeffedcba9876543210
+table SHA-256 67e6096a85ae67bb72f36e3c3af54fa5
+table SHA-512 08c9bcf367e6096a3ba7ca8485ae67bb
+table DES 3a322a221a120a023c342c241c140c04
+table Blowfish 886a3f24d308a3852e8a191344737003
+table ChaCha20/Salsa20 657870616e642033322d62797465206b
+number MD5/SHA-1 67452301 efcdab89 98badcfe 10325476
+number SHA-256 6a09e667 bb67ae85 3c6ef372
+number TEA 9e3779b9 c6ef3720
+number ChaCha20/Salsa20 61707865 3320646e 79622d32 6b206574
+
+feature compression Compression and archives
+call deflate* inflate* compress compress2 uncompress uncompress2 gzopen gzread gzwrite gzclose gzgets gzdopen BZ2_* lzma_* LZ4_* LZ4F_* ZSTD_* Brotli* archive_* zip_* unz* lzo1*
+call RtlCompressBuffer RtlDecompressBuffer FDICreate FDICopy FCICreate LZOpenFile LZCopy
+library cabinet.dll zlib1.dll zlib.dll zlibwapi.dll
+text incorrect data check
+text incorrect header check
+text invalid distance too far back
+text inflate 1.
+text deflate 1.
+table CRC-32 00000000963007772c610eeeba51099919c46d07
+table deflate 030004000500060007000800090a000b000d000f001100130017001b001f002300
+table deflate 030000000400000005000000060000000700000008000000090000000a0000000b0000000d0000000f00000011000000
+
+feature database Databases
+call sqlite3_* mysql_* PQ* OCI* SQLAllocHandle SQLConnect* SQLDriverConnect* SQLExecDirect* SQLPrepare* SQLExecute SQLFetch SQLGetData SQLBindCol dbm_* gdbm_* db_create mdb_* leveldb_* redis*
+library odbc32.dll sqlite3.dll winsqlite3.dll libmysql.dll libpq.dll oci.dll
+text ^SELECT 
+text ^INSERT INTO
+text ^CREATE TABLE
+text ^UPDATE %
+text ^DELETE FROM
+text ^DROP TABLE
+text SQLite format 3
+
+feature windows Windows, menus and dialogs
+call CreateWindow CreateWindowEx RegisterClass RegisterClassEx DefWindowProc ShowWindow UpdateWindow DestroyWindow GetMessage PeekMessage DispatchMessage TranslateMessage TranslateAccelerator PostQuitMessage
+call DialogBoxParam DialogBoxIndirectParam CreateDialogParam CreateDialogIndirectParam EndDialog GetDlgItem GetDlgItemText SetDlgItemText GetDlgItemInt SetDlgItemInt SendDlgItemMessage IsDialogMessage CheckDlgButton IsDlgButtonChecked
+call MessageBox MessageBoxEx MessageBoxIndirect TaskDialog* SetWindowText GetWindowText SendMessage PostMessage EnableWindow SetWindowPos MoveWindow SetFocus GetClientRect GetWindowRect
+call LoadMenu CreateMenu CreatePopupMenu AppendMenu InsertMenu InsertMenuItem SetMenu TrackPopupMenu TrackPopupMenuEx EnableMenuItem CheckMenuItem LoadAccelerators LoadIcon LoadCursor LoadString Shell_NotifyIcon
+call GetOpenFileName GetSaveFileName ChooseColor ChooseFont InitCommonControls* ImageList_* PropertySheet CreateStatusWindow CreateToolbarEx SHBrowseForFolder
+call gtk_* gdk_* XOpenDisplay XCreateWindow XCreateSimpleWindow XMapWindow XNextEvent xcb_* wl_display_* glfw* SDL_CreateWindow* SDL_PollEvent glut*
+library comctl32.dll comdlg32.dll
+
+feature drawing Drawing and images
+call BeginPaint EndPaint BitBlt StretchBlt CreateCompatibleDC CreateCompatibleBitmap CreateDIBSection TextOut ExtTextOut DrawText DrawTextEx CreateFont CreateFontIndirect Rectangle Ellipse LineTo MoveToEx Polygon FillRect CreatePen CreateSolidBrush SelectObject SetPixel GetPixel LoadBitmap LoadImage
+call Gdip* glBegin glClear glDraw* glCreateShader glViewport wglCreateContext Direct3DCreate9* D3D11CreateDevice* D3D12CreateDevice CreateDXGIFactory* D2D1CreateFactory
+call XDraw* XFillRectangle* cairo_* pango_* png_* jpeg_* TIFF* FT_* SDL_Render*
+library gdiplus.dll opengl32.dll d3d9.dll d3d11.dll d3d12.dll dxgi.dll d2d1.dll dwrite.dll
+
+feature printing Printing
+call StartDoc StartPage EndPage EndDoc AbortDoc PrintDlg PrintDlgEx OpenPrinter ClosePrinter WritePrinter StartDocPrinter EndDocPrinter EnumPrinters GetDefaultPrinter DocumentProperties cups* ippNew*
+library winspool.drv libcups.so*
+
+feature sound Sound and video
+call PlaySound sndPlaySound waveOut* waveIn* midiOut* midiIn* mciSendString mciSendCommand mixer* DirectSoundCreate* XAudio2Create snd_pcm_* snd_mixer_* pa_* SDL_OpenAudio* alcOpenDevice alSource* av_* avcodec_* avformat_*
+library dsound.dll
+
+feature settings Settings and registry
+call RegOpenKey RegOpenKeyEx RegCreateKey RegCreateKeyEx RegQueryValue RegQueryValueEx RegSetValue RegSetValueEx RegGetValue RegDeleteKey RegDeleteKeyEx RegDeleteValue RegEnumKey RegEnumKeyEx RegEnumValue RegQueryInfoKey RegNotifyChangeKeyValue
+call SHGetValue SHSetValue SHDeleteKey GetPrivateProfileString GetPrivateProfileInt GetPrivateProfileSection WritePrivateProfileString GetProfileString WriteProfileString g_settings_* g_key_file_* config_read_file
+call getenv secure_getenv setenv putenv unsetenv GetEnvironmentVariable SetEnvironmentVariable ExpandEnvironmentStrings GetEnvironmentStrings
+text ^SOFTWARE\
+text ^HKEY_
+
+feature processes Processes
+call fork vfork execl execlp execle execv execvp execvpe execve posix_spawn* system popen pclose wait waitpid wait3 wait4 waitid kill killpg setsid setpgid getpgrp getpgid tcsetpgrp daemon ptrace prctl clone nice setpriority
+call CreateProcess CreateProcessAsUser CreateProcessWithLogonW ShellExecute ShellExecuteEx WinExec OpenProcess TerminateProcess GetExitCodeProcess CreateToolhelp32Snapshot Process32First Process32Next EnumProcesses CreateJobObject AssignProcessToJobObject
+call ReadProcessMemory WriteProcessMemory CreateRemoteThread VirtualAllocEx NtCreateThreadEx QueueUserAPC DebugActiveProcess spawn* wspawn* wsystem wpopen
+
+feature threads Threads and waiting
+call pthread_create pthread_join pthread_detach pthread_cancel pthread_cond_* pthread_rwlock_* pthread_barrier_* thrd_* sem_wait sem_post sem_init sem_open epoll_* poll ppoll select pselect eventfd timerfd_*
+call CreateThread beginthread beginthreadex ExitThread SuspendThread ResumeThread TerminateThread CreateMutex CreateMutexEx CreateEvent CreateEventEx CreateSemaphore CreateSemaphoreEx WaitForSingleObject WaitForSingleObjectEx WaitForMultipleObjects WaitForMultipleObjectsEx
+call CreateThreadpool* QueueUserWorkItem SetTimer KillTimer CreateWaitableTimer SetWaitableTimer CreateTimerQueueTimer
+
+feature messages Messages between programs
+call pipe pipe2 mkfifo mkfifoat shmget shmat shm_open msgget msgsnd msgrcv mq_open semget semop dbus_* g_dbus_* g_bus_*
+call CreatePipe CreateNamedPipe ConnectNamedPipe CallNamedPipe TransactNamedPipe PeekNamedPipe WaitNamedPipe CreateFileMapping OpenFileMapping MapViewOfFile MapViewOfFileEx OpenClipboard GetClipboardData SetClipboardData DdeInitialize RpcServer* RpcString* CoCreateInstance CoCreateInstanceEx CoInitialize CoInitializeEx CoRegisterClassObject
+text ^\\.\pipe\
+
+feature terminal Terminal and command line
+call getopt getopt_long getopt_long_only argp_parse popt* isatty ttyname ttyname_r tcgetattr tcsetattr tcflush cfsetispeed cfsetospeed openpty forkpty posix_openpt initscr endwin newterm wgetch wprintw mvprintw tgetent tgetstr tgetnum tgetflag tputs tgoto setupterm tigetstr readline add_history
+call GetCommandLine CommandLineToArgvW AllocConsole AttachConsole FreeConsole GetConsoleMode SetConsoleMode ReadConsole ReadConsoleInput WriteConsole WriteConsoleOutput SetConsoleTextAttribute SetConsoleCursorPosition GetConsoleScreenBufferInfo SetConsoleTitle SetConsoleCtrlHandler getch getche kbhit
+
+feature modules Modules loaded while running
+call dlopen dlsym dlvsym dlclose dladdr LoadLibrary LoadLibraryEx GetProcAddress FreeLibrary LdrLoadDll LdrGetProcedureAddress GetModuleHandleEx LoadModule
+
+feature users Users and rights
+call getpwnam getpwnam_r getpwuid getpwuid_r getpwent getgrnam getgrnam_r getgrgid getgrgid_r getgrent getspnam getgroups setgroups initgroups setuid seteuid setreuid setresuid setgid setegid setregid setresgid getlogin getlogin_r pam_* cap_* chroot
+call GetUserName GetUserNameEx LogonUser ImpersonateLoggedOnUser OpenProcessToken OpenThreadToken AdjustTokenPrivileges LookupPrivilegeValue GetTokenInformation LookupAccountName LookupAccountSid CheckTokenMembership AllocateAndInitializeSid SetSecurityInfo SetNamedSecurityInfo SetEntriesInAcl NetUser* NetLocalGroup* CredRead CredWrite CredUI*
+
+feature services Services and system log
+call syslog openlog vsyslog sd_notify sd_journal_* OpenSCManager CreateService OpenService StartService ControlService DeleteService QueryServiceStatus QueryServiceStatusEx ChangeServiceConfig ChangeServiceConfig2 StartServiceCtrlDispatcher RegisterServiceCtrlHandler RegisterServiceCtrlHandlerEx SetServiceStatus RegisterEventSource ReportEvent OpenEventLog ReadEventLog ExitWindowsEx InitiateSystemShutdown reboot
+
+feature time Dates and time
+call localtime localtime_r localtime64 localtime32 gmtime gmtime_r gmtime64 mktime mktime64 timegm strftime wcsftime strptime ctime ctime_r asctime tzset clock_settime settimeofday adjtime
+call GetLocalTime GetSystemTime SetLocalTime SetSystemTime FileTimeToSystemTime SystemTimeToFileTime FileTimeToLocalFileTime GetTimeZoneInformation GetDateFormat GetTimeFormat SystemTimeToTzSpecificLocalTime
+
+feature regular Search by pattern
+call regcomp regexec regerror regfree re_compile_pattern re_search re_match pcre_* pcre2_* fnmatch PathMatchSpec

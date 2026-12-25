@@ -73,6 +73,7 @@ struct Loading {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Calls,
+    Features,
     Search,
     Messages,
 }
@@ -126,7 +127,9 @@ struct App {
     show_all: bool,
     /// Functions that the list shows, and the filter they were chosen with.
     listed: Vec<usize>,
-    listed_for: Option<(String, bool)>,
+    listed_for: Option<(String, bool, Option<String>)>,
+    /// The group that the list is limited to.
+    feature: Option<String>,
     page: Page,
     lines: BTreeSet<usize>,
     insns: BTreeSet<u64>,
@@ -165,6 +168,7 @@ impl App {
             show_all: false,
             listed: Vec::new(),
             listed_for: None,
+            feature: None,
             page: Page::Data,
             lines: BTreeSet::new(),
             insns: BTreeSet::new(),
@@ -255,6 +259,7 @@ impl App {
         self.program = Some(loading.asked.program);
         self.stale = false;
         self.filter.clear();
+        self.feature = None;
         self.wanted.clear();
         self.hits.clear();
         self.listed_for = None;
@@ -689,13 +694,23 @@ impl App {
 
     fn list(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let Some(d) = &self.document else { return };
+        let mut all = false;
         ui.add_space(4.0);
         ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter functions").desired_width(f32::INFINITY));
         ui.checkbox(&mut self.show_all, "Also those of libraries");
-        let asked = (self.filter.to_lowercase(), self.show_all);
+        let group = self.feature.as_ref().and_then(|id| d.view.features.iter().find(|g| g.id == *id));
+        if let Some(g) = group {
+            ui.horizontal(|ui| {
+                all = ui.small_button("All").on_hover_text("Shows all the functions again").clicked();
+                ui.add(egui::Label::new(format!("Only: {}", g.title)).truncate());
+            });
+        }
+        let asked = (self.filter.to_lowercase(), self.show_all, group.map(|g| g.id.clone()));
         if self.listed_for.as_ref() != Some(&asked) {
             let functions = d.view.functions.iter().enumerate();
-            let kept = functions.filter(|(_, f)| (f.own || asked.1) && (f.name.to_lowercase().contains(&asked.0) || format!("0x{:x}", f.addr).contains(&asked.0)));
+            let members: Option<BTreeSet<u64>> = group.map(|g| g.members.iter().map(|m| m.addr).collect());
+            let grouped = |addr: u64| members.as_ref().is_none_or(|m| m.contains(&addr));
+            let kept = functions.filter(|(_, f)| (f.own || asked.1) && grouped(f.addr) && (f.name.to_lowercase().contains(&asked.0) || format!("0x{:x}", f.addr).contains(&asked.0)));
             self.listed = kept.map(|(i, _)| i).collect();
             self.listed_for = Some(asked);
         }
@@ -738,6 +753,9 @@ impl App {
             }
         });
         ui.data_mut(|m| m.insert_temp(seen, out.state.clamped_offset().y));
+        if all {
+            self.feature = None;
+        }
     }
 
     fn source(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -822,6 +840,7 @@ impl App {
         let Some(d) = &self.document else { return };
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Calls, "Calls");
+            ui.selectable_value(&mut self.tab, Tab::Features, format!("Features ({})", d.view.features.len()));
             ui.selectable_value(&mut self.tab, Tab::Search, "Search results");
             let title = if d.warnings.is_empty() { "Program".to_string() } else { format!("Program ({} warnings)", d.warnings.len()) };
             ui.selectable_value(&mut self.tab, Tab::Messages, title);
@@ -829,6 +848,7 @@ impl App {
         ui.separator();
         match self.tab {
             Tab::Calls => calls(ui, d, self.page, actions),
+            Tab::Features => features(ui, d, &mut self.feature, actions),
             Tab::Search => results(ui, d, &self.hits, actions),
             Tab::Messages => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -870,6 +890,8 @@ struct Wishes {
     rename: Option<Question>,
     declare: Option<Action>,
     comment: Option<u64>,
+    /// The function whose group can be chosen.
+    feature: Option<u64>,
 }
 
 fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &Project) -> Wishes {
@@ -894,7 +916,12 @@ fn wishes(d: &Document, page: Page, line: usize, word: Option<&Word>, project: &
         Some(Target::Variable(a)) if page == Page::Data => Some(*a),
         _ => d.commented(page, line, |a| project.comments.contains_key(&a)),
     };
-    Wishes { rename: target.map(|t| Question::Rename(t, name)), declare, comment }
+    let feature = match (&target, page) {
+        (Some(Target::Function(a)), _) => Some(*a),
+        (_, Page::Function(f)) => Some(d.view.functions[f].addr),
+        _ => None,
+    };
+    Wishes { feature, rename: target.map(|t| Question::Rename(t, name)), declare, comment }
 }
 
 fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
@@ -903,6 +930,7 @@ fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
         (rename, "N", wishes.rename.map(Action::Ask)),
         ("Change the declaration…".to_string(), "Y", wishes.declare.filter(|a| !matches!(a, Action::Refuse(_)))),
         ("Comment…".to_string(), ";", wishes.comment.map(|a| Action::Ask(Question::Comment(a)))),
+        ("Feature…".to_string(), "", wishes.feature.map(|a| Action::Ask(Question::Feature(a)))),
         ("Structures…".to_string(), "", Some(Action::Structures)),
     ];
     for (text, keys, action) in entries {
@@ -1026,6 +1054,49 @@ fn calls(ui: &mut Ui, d: &Document, page: Page, actions: &mut Vec<Action>) {
                 }
             });
         }
+    });
+}
+
+/// Groups on one side, functions of the chosen one and why on the other.
+fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mut Vec<Action>) {
+    if d.view.features.is_empty() {
+        ui.label("No known feature was found in this program.");
+        return;
+    }
+    ui.columns(2, |sides| {
+        let [left, right] = sides else { return };
+        egui::ScrollArea::vertical().id_salt("groups").auto_shrink(false).show(left, |ui| {
+            for g in &d.view.features {
+                let on = chosen.as_ref() == Some(&g.id);
+                let answer = ui.selectable_label(on, format!("{} ({})", g.title, g.members.len()));
+                answer.context_menu(|ui| {
+                    if ui.button("Rename the group…").clicked() {
+                        actions.push(Action::Ask(Question::Group(g.id.clone())));
+                    }
+                });
+                if answer.clicked() {
+                    *chosen = if on { None } else { Some(g.id.clone()) };
+                }
+            }
+        });
+        let Some(g) = chosen.as_ref().and_then(|id| d.view.features.iter().find(|g| g.id == *id)) else {
+            right.label("Choose a feature to see its functions, and why they are there.");
+            return;
+        };
+        let height = right.text_style_height(&TextStyle::Monospace) + 4.0;
+        egui::ScrollArea::vertical().id_salt("members").auto_shrink(false).show_rows(right, height, g.members.len(), |ui, rows| {
+            for m in &g.members[rows] {
+                ui.horizontal(|ui| {
+                    let function = d.function(m.addr);
+                    let name = function.map_or("", |f| &d.view.functions[f].name);
+                    if ui.link(RichText::new(name).monospace()).clicked() {
+                        actions.extend(function.map(|f| Action::Go(Page::Function(f), None)));
+                    }
+                    let why = RichText::new(m.evidence.join(", ")).weak();
+                    ui.add(egui::Label::new(why).truncate()).on_hover_text(m.evidence.join("\n"));
+                });
+            }
+        });
     });
 }
 

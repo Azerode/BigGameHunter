@@ -212,6 +212,7 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             let (view, refused) = crate::links::view(&program, summary);
             Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
         }
+        "features" => crate::links::features(&program, chosen, options),
         "calls" => crate::links::calls(&program, chosen, options),
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),

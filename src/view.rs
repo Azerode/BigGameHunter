@@ -2,8 +2,10 @@
 //! sends it. That process may have been taken over by the file under study, so
 //! `decode` accepts nothing that would break the window.
 
+use bgh::features::{Feature, Member};
+
 /// Announces the format, so that two versions never mix.
-const MAGIC: &[u8] = b"BGH view 2\n";
+const MAGIC: &[u8] = b"BGH view 3\n";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct View {
@@ -19,6 +21,7 @@ pub struct View {
     pub strings: Vec<ShownData>,
     pub variables: Vec<ShownData>,
     pub calls: Vec<ShownCall>,
+    pub features: Vec<Feature>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -162,6 +165,15 @@ impl View {
             w.text(&c.name);
             w.option(c.to);
         });
+        w.list(&self.features, |w, g| {
+            w.text(&g.id);
+            w.text(&g.title);
+            w.list(&g.members, |w, m| {
+                w.number(m.addr);
+                w.0.push(u8::from(m.deduced));
+                w.list(&m.evidence, |w, e| w.text(e));
+            });
+        });
         w.0
     }
 
@@ -187,12 +199,14 @@ impl View {
         let mut data = || r.list(|r| Some(ShownData { addr: r.number()?, text: r.text()?, users: r.list(Reader::number)? }));
         let (strings, variables) = (data()?, data()?);
         let calls = r.list(|r| Some(ShownCall { from: r.number()?, site: r.number()?, name: r.text()?, to: r.option()? }))?;
+        let member = |r: &mut Reader| Some(Member { addr: r.number()?, deduced: r.flag()?, evidence: r.list(Reader::text)? });
+        let features = r.list(|r| Some(Feature { id: r.text()?, title: r.text()?, members: r.list(member)? }))?;
         let count = source.lines().count();
         let inside = |(first, length): (usize, usize)| first.checked_add(length).is_some_and(|end| end <= count);
         let ordered = links.is_sorted_by(|a, b| a.0 < b.0) && links.last().is_none_or(|l| l.0 < count);
         let sorted = functions.is_sorted_by(|a, b| a.addr < b.addr) && functions.iter().all(|f| f.code.is_sorted_by(|a, b| a.addr < b.addr));
         let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines));
-        whole.then_some(View { program, summary, functions, source, header, links, strings, variables, calls })
+        whole.then_some(View { program, summary, functions, source, header, links, strings, variables, calls, features })
     }
 }
 
@@ -212,6 +226,7 @@ mod tests {
             strings: vec![ShownData { addr: 99, text: "hello".into(), users: vec![16] }],
             variables: Vec::new(),
             calls: vec![ShownCall { from: 16, site: 17, name: "f".into(), to: Some(32) }],
+            features: vec![Feature { id: "network".into(), title: "Network".into(), members: vec![Member { addr: 16, evidence: vec!["calls connect".into()], deduced: true }] }],
         }
     }
 

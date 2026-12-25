@@ -20,7 +20,7 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, has started: functions are grouped by what they do. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 - A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
 - `Ctrl+F` searches in names, strings and C. `Ctrl+O` opens another program.
 - A right click on a name, an instruction or a function changes it: `N` renames, `Y` changes the declaration, `;` writes a comment. `Edit > Structures` describes structures that declarations can use.
+- The `Features` tab groups functions by what they do, such as files, network or cryptography, and says why. A click on a group limits the list to it.
 - `Ctrl+Z` undoes and `Ctrl+Y` does again. `Ctrl+S` saves the project, and `File > Export the C` writes the source.
 - The `File` menu opens a program, then a project with its names, types and comments. So does dropping the files on the window, or `bgh window app.exe --project app.bgh`.
 
@@ -52,6 +53,7 @@ bgh decompile app.exe --out ./app-src    write the C source
 bgh packs list                           supported languages
 bgh signatures lua.lib --out lua.sig     learn to recognise a static library
 bgh calls app.exe                        who calls what
+bgh features app.exe                     group functions by what they do
 bgh search app.exe password              look in names, strings and C
 bgh project new app.exe --out app.bgh    keep names, types and comments in a file
 ```
