@@ -28,8 +28,11 @@ pub struct Summary {
     pub notes: Vec<String>,
     /// Jumps that no loop or test could express.
     pub gotos: usize,
+    /// Characters of its C.
+    pub size: usize,
 }
 
+#[derive(Default)]
 pub struct Output {
     pub files: Vec<SourceFile>,
     pub functions: Vec<Summary>,
@@ -40,6 +43,23 @@ pub struct Output {
     pub uses: Vec<(u64, u64)>,
     /// Functions given to a library, which calls them later.
     pub callbacks: Vec<Callback>,
+    /// Definitions of the global data.
+    pub data: Vec<String>,
+}
+
+/// What is known about all the functions together, for several writings.
+pub struct Prepared {
+    typed: Vec<Typed>,
+    shared: Shared,
+    globals: BTreeMap<u64, Global>,
+    /// Declarations of functions written elsewhere.
+    prototypes: std::sync::Mutex<BTreeMap<u64, String>>,
+}
+
+pub fn prepare(cx: &Context, bodies: &[Body]) -> Prepared {
+    let (typed, shared) = infer_all(bodies, cx);
+    let globals = plan_globals(cx, &shared);
+    Prepared { typed, shared, globals, prototypes: Default::default() }
 }
 
 /// The text stored at an address, when it looks like a string.
@@ -103,7 +123,7 @@ struct Files<'a> {
     /// Functions called but not decompiled.
     missing: RefCell<BTreeSet<u64>>,
     /// Type and element count of each global.
-    globals: BTreeMap<u64, Global>,
+    globals: &'a BTreeMap<u64, Global>,
     /// Those that the C written so far uses.
     used: RefCell<BTreeSet<u64>>,
     refused: RefCell<Vec<String>>,
@@ -1569,12 +1589,16 @@ fn is_logical(e: &Expr) -> bool {
 
 /// Writes all the functions, or those of `alone` with all that they need.
 pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hidden], alone: Option<&Alone>) -> Output {
-    let (typed, shared) = infer_all(bodies, cx);
-    let globals = plan_globals(cx, &shared);
-    let files = Files {
+    write_with(cx, bodies, &prepare(cx, bodies), failed, hidden, alone, false)
+}
+
+/// A `piece` only declares the data that it uses.
+pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &BTreeSet<u64>, hidden: &[Hidden], alone: Option<&Alone>, piece: bool) -> Output {
+    let Prepared { typed, shared, globals, prototypes: elsewhere } = prepared;
+    let new_files = || Files {
         cx,
         hidden,
-        shared: &shared,
+        shared,
         headers: RefCell::new(BTreeSet::from(["stdint.h"])),
         helpers: RefCell::default(),
         unknown: RefCell::default(),
@@ -1583,6 +1607,7 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
         globals,
         refused: RefCell::default(),
     };
+    let files = new_files();
     let mut functions: Vec<(u64, String, Summary)> = Vec::new();
     let mut prototypes: BTreeMap<u64, String> = BTreeMap::new();
     let known: BTreeMap<u64, usize> = bodies.iter().enumerate().map(|(i, b)| (b.addr, i)).collect();
@@ -1607,6 +1632,7 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
                 functions.push(not_decompiled(&files, addr));
             }
         }
+        let called = files.missing.borrow().clone();
         loop {
             let used = || files.used.borrow().iter().copied().filter(|a| !data.contains_key(a)).collect::<Vec<u64>>();
             let wanted: Vec<u64> = if alone.is_some() { used() } else { files.globals.keys().copied().filter(|a| !data.contains_key(a)).collect() };
@@ -1616,10 +1642,26 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
             for addr in wanted {
                 data.insert(addr, write_global(&files, addr).unwrap_or_default());
             }
+            // The definitions are elsewhere, with all that they need.
+            if piece {
+                files.missing.replace(called);
+                break;
+            }
         }
         if alone.is_some() && left != Some(0) {
             left = left.map(|n| n - 1);
             next.extend(files.missing.borrow().difference(&done));
+        }
+    }
+    // Functions that are written elsewhere are declared as they are there.
+    let others: Vec<u64> = files.missing.borrow().iter().copied().filter(|a| !prototypes.contains_key(a)).collect();
+    for addr in others {
+        let Some(&i) = known.get(&addr) else { continue };
+        let seen = elsewhere.lock().unwrap_or_else(|e| e.into_inner()).get(&addr).cloned();
+        let prototype = seen.or_else(|| super::guarded(|| write_function(&new_files(), &bodies[i], &typed[i]).0));
+        if let Some(p) = prototype {
+            elsewhere.lock().unwrap_or_else(|e| e.into_inner()).insert(addr, p.clone());
+            prototypes.insert(addr, p);
         }
     }
     let data: Vec<(String, String)> = data.into_values().filter(|d| !d.0.is_empty()).collect();
@@ -1638,9 +1680,20 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
     if matches!(cx.program.image.abi, crate::image::Abi::SysV | crate::image::Abi::Arm64) {
         header.push_str("#define _GNU_SOURCE\n");
     }
-    for h in files.headers.borrow().iter() {
+    // On Windows, the network is in other headers, which must come before
+    // `windows.h`, and the others need it before them.
+    let windows = cx.program.image.format == crate::image::Format::Pe;
+    let place = |h: &&'static str| match *h {
+        "sys/socket.h" if windows => (0, "winsock2.h"),
+        "netdb.h" | "arpa/inet.h" if windows => (1, "ws2tcpip.h"),
+        "windows.h" => (2, "windows.h"),
+        h => (3, h),
+    };
+    let headers = files.headers.borrow();
+    for (_, h) in headers.iter().map(|h| place(h)).collect::<BTreeSet<_>>() {
         let _ = writeln!(header, "#include <{h}>");
     }
+    drop(headers);
     let helpers = files.helpers.borrow();
     if !helpers.is_empty() {
         if helpers.iter().any(|h| h.contains("fill")) && !files.headers.borrow().contains("stddef.h") {
@@ -1678,8 +1731,10 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
         }
     }
     header.push_str("\n// Functions\n");
-    for p in prototypes.values() {
-        let _ = writeln!(header, "{p};");
+    for (addr, p) in &prototypes {
+        // The others are in the code, with their address.
+        let place = if done.contains(addr) { String::new() } else { format!(" // 0x{addr:x}") };
+        let _ = writeln!(header, "{p};{place}");
     }
 
     let mut refused = files.refused.take();
@@ -1691,7 +1746,7 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
     refused.sort();
     let start = format!("// Generated by BigGameHunter.\n#include \"{base}.h\"\n");
     let mut rest = start.clone();
-    if !data.is_empty() {
+    if !data.is_empty() && !piece {
         rest.push('\n');
         for (_, definition) in &data {
             let _ = writeln!(rest, "{definition}");
@@ -1725,6 +1780,7 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
         calls: calls.into_iter().collect(),
         uses: uses.into_iter().collect(),
         callbacks: bodies.iter().filter(|b| done.contains(&b.addr)).flat_map(|b| links::callbacks(cx.program, &b.func)).collect(),
+        data: data.into_iter().map(|d| links::take(&d.1).0).collect(),
     }
 }
 
@@ -1734,7 +1790,8 @@ fn not_decompiled(files: &Files, addr: u64) -> (u64, String, Summary) {
     let note = "This version could not decompile it; `bgh disasm` shows its machine code".to_string();
     let text = format!("// {name}, at 0x{addr:x}\n// Incomplete: {note}\n");
     files.missing.borrow_mut().insert(addr);
-    (addr, text, Summary { addr, name, level: "L0", notes: vec![note], gotos: 0 })
+    let size = text.len();
+    (addr, text, Summary { addr, name, level: "L0", notes: vec![note], gotos: 0, size })
 }
 
 fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String, Summary) {
@@ -1857,7 +1914,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     }
     let gap = if declarations.is_empty() || code.is_empty() { "" } else { "\n" };
     let _ = writeln!(text, "{}{prototype}\n{{\n{declarations}{gap}{code}}}", mark(&Origins::at(body.addr)));
-    let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes, gotos };
+    let summary = Summary { addr: body.addr, name: source.name.clone(), level, notes, gotos, size: links::take(&text).0.len() };
     (prototype, text, summary)
 }
 

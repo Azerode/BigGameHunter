@@ -579,3 +579,15 @@ impl LanguagePack for CPack {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LIBRARY;
+
+    #[test]
+    fn each_section_of_the_library_is_one_header() {
+        for name in LIBRARY.lines().filter_map(|l| l.strip_prefix("# ")) {
+            assert!(name.ends_with(".h") && !name.contains([' ', ',']), "{name}");
+        }
+    }
+}

@@ -80,6 +80,12 @@ fn behaviours_of_windows_programs() {
     ];
     for file in builds("behaviours-windows", "windows.c", compilers, &["-lws2_32", "-lwininet", "-lurlmon"]) {
         check(&file, &behaviours, &traces);
+        // The C still compiles, with the headers that all these functions need.
+        let out = file.with_extension("src");
+        bgh(&["decompile", file.to_str().unwrap(), "--out", out.to_str().unwrap(), "--force"]);
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let cc = &name[..name.rfind("-O").unwrap()];
+        common::compile(cc, &["-c"], &out.join("program.c"), &out.join("program.o")).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
 

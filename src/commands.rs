@@ -1,5 +1,6 @@
 //! What the restricted process does, and how it answers.
 
+use crate::bundle::bundle;
 use crate::json::Json;
 use crate::sandbox;
 use bgh::decompile::{decompile, Alone, Decompiler, Output};
@@ -30,6 +31,8 @@ pub const LIBRARY: &str = "--library-file";
 /// What the user decided, and lines to add to it.
 pub const PROJECT: &str = "--project-file";
 pub const DECISION: &str = "--decision";
+/// How to call the program in a bundle.
+pub const PROGRAM: &str = "--program-name";
 /// What to search.
 pub const TEXT: &str = "--text";
 
@@ -125,14 +128,19 @@ pub struct Request<'a> {
     feature: Option<&'a str>,
     trigger: Option<&'a str>,
     depth: Option<&'a str>,
+    /// A bundle for an AI, with parts of this size.
+    for_ai: bool,
+    part_size: Option<&'a str>,
     pub text: &'a str,
+    /// Name of the file under study.
+    program: &'a str,
 }
 
 fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     let has = |flag: &str| request.iter().any(|a| a == flag);
     let value = |flag: &str| request.iter().position(|a| a == flag).and_then(|i| request.get(i + 1)).map(String::as_str);
     let options =
-        Request { json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), feature: value("--feature"), trigger: value("--trigger"), depth: value("--depth"), text: value(TEXT).unwrap_or_default() };
+        Request { json: has("--json"), all: has("--all"), asm: has("--asm"), function: value("--function"), feature: value("--feature"), trigger: value("--trigger"), depth: value("--depth"), for_ai: has("--for-ai"), part_size: value("--part-size"), program: value(PROGRAM).unwrap_or("program"), text: value(TEXT).unwrap_or_default() };
     let command = request.first().map_or("", String::as_str);
     if command == "packs" {
         return Ok(list_packs(&options));
@@ -202,8 +210,8 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             image.arch.describe()
         ));
     }
-    // The window also shows what `identify` says.
-    let summary = if command == "view" { identify(&image, Vec::new(), options).text } else { String::new() };
+    // The window and the bundles also show what `identify` says.
+    let summary = if command == "view" || options.for_ai { identify(&image, Vec::new(), options).text } else { String::new() };
     let program = Program::with_project(image, sets, project);
     let chosen = match options.function {
         Some(name) => Some(program.find(name).ok_or(format!("no function `{name}`. `bgh functions` lists them"))?),
@@ -216,7 +224,7 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             let only = chosen.map(|f| BTreeSet::from([f.addr]));
             source(&program, decompile(&program, only.as_ref()), options)
         }
-        "export" => export(&program, chosen, options)?,
+        "export" => export(&program, chosen, &summary, options)?,
         "triggers" => crate::links::triggers(&program, options),
         "view" => {
             let (view, refused) = crate::links::view(&program, summary);
@@ -455,9 +463,12 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
 }
 
 /// `bgh export`: a feature, a trigger or a function, with all that it needs.
-fn export(program: &Program, chosen: Option<&Function>, options: &Request) -> Result<Answer, String> {
+fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: &Request) -> Result<Answer, String> {
     let decompiler = Decompiler::new(program, None);
     let own = |f: &Function| program.own_functions().any(|o| o.addr == f.addr);
+    if options.for_ai && chosen.is_none() && options.feature.is_none() && options.trigger.is_none() {
+        return bundle(program, options.program, summary, None, &decompiler, options.part_size);
+    }
     let mut alone = match (chosen, options.feature, options.trigger) {
         (Some(f), None, None) if own(f) => Alone { functions: BTreeSet::from([f.addr]), ..Alone::default() },
         (Some(f), None, None) => return Err(format!("{} belongs to a library or to the compiler", f.name)),
@@ -478,6 +489,9 @@ fn export(program: &Program, chosen: Option<&Function>, options: &Request) -> Re
         _ => return Err("`export` needs one of --feature, --trigger and --function".into()),
     };
     alone.depth = options.depth.map(|d| d.parse().map_err(|_| format!("`{d}` is not a valid number"))).transpose()?;
+    if options.for_ai {
+        return bundle(program, options.program, summary, Some(&alone), &decompiler, options.part_size);
+    }
     let output = decompiler.write_alone(&alone);
     let needed = output.functions.iter().filter(|f| !alone.functions.contains(&f.addr)).count();
     let mut answer = source(program, output, options);

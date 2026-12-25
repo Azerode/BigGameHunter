@@ -43,7 +43,7 @@ fn example() -> View {
 /// Writes what it was asked for instead of a program.
 fn asker(open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Asker {
     let export = |_: &Asked, part: &Part, folder: &Path, _: Arc<AtomicBool>| {
-        crate::save(folder, &[("feature.c".to_string(), format!("{} {}", part.option, part.value))], true)?;
+        crate::save(folder, &[("feature.c".to_string(), format!("{} {}{}", part.option, part.value, if part.for_ai { " for an AI" } else { "" }))], true)?;
         Ok("1 functions written.".to_string())
     };
     Asker { open: Box::new(open), export: Box::new(export) }
@@ -650,7 +650,9 @@ fn menus_lead_to_code_that_is_exported_alone() {
     assert!(s.sees("counter = a;") && s.app.insns == [0x26].into());
 
     let export = |s: &mut Screen, entry: &str| {
-        s.click(entry, entry);
+        if !entry.is_empty() {
+            s.click(entry, entry);
+        }
         s.click("Save", "Save");
         for _ in 0..500 {
             s.frame(Vec::new());
@@ -672,6 +674,12 @@ fn menus_lead_to_code_that_is_exported_alone() {
     s.right_click("COUNT (1)", "COUNT");
     export(&mut s, "Export alone…");
     assert_eq!(written("program.exe-count"), "--feature count");
+    s.right_click("COUNT (1)", "COUNT");
+    export(&mut s, "Export alone for an AI…");
+    assert_eq!(written("program.exe-count-for-ai"), "--feature count for an AI");
+    s.choose("File", "Export for an AI…");
+    export(&mut s, "");
+    assert_eq!(written("program.exe-for-ai"), "  for an AI");
     // The whole program is still there.
     s.choose("File", "Export the C…");
     s.click("Save", "Save");

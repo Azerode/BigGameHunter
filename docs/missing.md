@@ -57,7 +57,9 @@ Last update: 25 December 2026, with the export of one feature alone.
 - [ ] Behaviours: never tried on real malware, only on small programs made for the test and on ordinary programs
 - [ ] Behaviours: a program that calls the system directly, without its libraries, does not show them
 - [ ] Behaviours: rules added by the user in a file, without building the application again
-- [ ] Bundle for conversion by an AI
+- [ ] Bundle for an AI: never tried with a real AI service, to see which size and which instructions give the best conversions
+- [ ] Bundle for an AI: a very large function stays in one part, which can be too long for some AIs
+- [ ] The C of real Windows programs with symbols does not compile, because it declares again structures that `windows.h` already has
 
 ## Known weaknesses
 

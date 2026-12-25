@@ -38,8 +38,11 @@ pub struct Asker {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     /// The option of `bgh export`, and its value.
+    /// Both are empty for the whole program.
     pub option: &'static str,
     pub value: String,
+    /// In small parts, with explanations for an AI.
+    pub for_ai: bool,
 }
 
 /// What a view is made from.
@@ -420,7 +423,8 @@ impl App {
         let name = program.and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
         let name = match purpose {
             Purpose::Export => match &self.part {
-                Some(p) => format!("{name}-{}", p.value.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect::<String>()),
+                Some(p) if p.value.is_empty() => format!("{name}-for-ai"),
+                Some(p) => format!("{name}-{}{}", p.value.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect::<String>(), if p.for_ai { "-for-ai" } else { "" }),
                 None => format!("{name}-src"),
             },
             _ => format!("{name}.bgh"),
@@ -737,6 +741,7 @@ impl App {
         entry(open, "Save the project as…", "", Action::Browse(Purpose::SaveProject));
         entry(project, "Close the project", "", Action::CloseProject);
         entry(open && !self.stale, "Export the C…", "", Action::Browse(Purpose::Export));
+        entry(open && !self.stale, "Export for an AI…", "", Action::Alone(Part { option: "", value: String::new(), for_ai: true }));
     }
 
     fn edit_menu(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -1046,7 +1051,7 @@ fn menu(ui: &mut Ui, wishes: Wishes, name: &str, actions: &mut Vec<Action>) {
         ("Change the declaration…".to_string(), "Y", wishes.declare.filter(|a| !matches!(a, Action::Refuse(_)))),
         ("Comment…".to_string(), ";", wishes.comment.map(|a| Action::Ask(Question::Comment(a)))),
         ("Feature…".to_string(), "", wishes.feature.map(|a| Action::Ask(Question::Feature(a)))),
-        ("Export with what it needs…".to_string(), "", wishes.alone.map(|a| Action::Alone(Part { option: "--function", value: format!("0x{a:x}") }))),
+        ("Export with what it needs…".to_string(), "", wishes.alone.map(|a| Action::Alone(Part { option: "--function", value: format!("0x{a:x}"), for_ai: false }))),
         ("Structures…".to_string(), "", Some(Action::Structures)),
     ];
     for (text, keys, action) in entries {
@@ -1173,6 +1178,9 @@ fn calls(ui: &mut Ui, d: &Document, page: Page, actions: &mut Vec<Action>) {
     });
 }
 
+/// Two ways to export a part of the program.
+const EXPORTS: [(&str, bool); 2] = [("Export alone…", false), ("Export alone for an AI…", true)];
+
 /// Groups on one side, functions of the chosen one and why on the other.
 fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mut Vec<Action>) {
     if d.view.features.is_empty() {
@@ -1189,8 +1197,10 @@ fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mu
                     if ui.button("Rename the group…").clicked() {
                         actions.push(Action::Ask(Question::Group(g.id.clone())));
                     }
-                    if ui.button("Export alone…").clicked() {
-                        actions.push(Action::Alone(Part { option: "--feature", value: g.id.clone() }));
+                    for (text, for_ai) in EXPORTS {
+                        if ui.button(text).clicked() {
+                            actions.push(Action::Alone(Part { option: "--feature", value: g.id.clone(), for_ai }));
+                        }
                     }
                 });
                 if answer.clicked() {
@@ -1239,8 +1249,10 @@ fn findings(ui: &mut Ui, d: &Document, all: &[Finding], export: bool, actions: &
                 let answer = ui.add_enabled(!places.is_empty(), egui::Button::new(shortened(title)).frame(false));
                 if export {
                     answer.context_menu(|ui| {
-                        if ui.button("Export alone…").clicked() {
-                            actions.push(Action::Alone(Part { option: "--trigger", value: t.id.clone() }));
+                        for (text, for_ai) in EXPORTS {
+                            if ui.button(text).clicked() {
+                                actions.push(Action::Alone(Part { option: "--trigger", value: t.id.clone(), for_ai }));
+                            }
                         }
                     });
                 }

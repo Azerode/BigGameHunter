@@ -91,7 +91,8 @@ impl Browser {
         }
         let mut path = self.folder.join(name);
         if self.purpose == Purpose::Export {
-            let there = crate::commands::FILES.iter().any(|f| path.join(f).exists());
+            let files = std::fs::read_dir(&path).into_iter().flatten().flatten();
+            let there = files.into_iter().any(|f| crate::is_ours(&f.file_name().to_string_lossy()));
             return Some((path, there));
         }
         if !super::is_project(&path) {

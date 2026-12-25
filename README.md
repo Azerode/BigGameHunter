@@ -58,11 +58,15 @@ bgh triggers app.exe                     menus, buttons and exported functions, 
 bgh behaviours app.exe                   what matters when a program may be harmful
 bgh export app.exe --trigger menu-101-40002 --out ./save
                                          write what one menu runs, with all that it needs
+bgh export app.exe --for-ai --out ./for-ai
+                                         small parts and explanations, to convert with an AI
 bgh search app.exe password              look in names, strings and C
 bgh project new app.exe --out app.bgh    keep names, types and comments in a file
 ```
 
 `bgh behaviours` looks for what matters in a program that may be harmful: starting with the system, entering other programs, watching the keyboard, looking for a debugger, deleting backups. It lists the addresses, files, registry keys and commands that the program uses, and the texts that it hides by encrypting them. Each finding leads to the code. It is a list of places to read, not a verdict: honest programs do these things too. BigGameHunter never runs the program under study.
+
+`bgh export --for-ai` prepares a folder that an AI can work from, to convert the program into another language: the code in parts small enough to be read one at a time, what is known about each function, its doubts, and instructions. Add `--feature`, `--trigger` or `--function` to take only one part of the program. BigGameHunter contains no AI and sends nothing: you choose whom to give the folder to.
 
 When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused.
 
