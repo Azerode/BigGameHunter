@@ -28,6 +28,12 @@ static unsafe class Native
     [DllImport("libc", CharSet = CharSet.Ansi, SetLastError = true)]
     static extern IntPtr strlen(string text);
 
+    [DllImport("msvcrt", EntryPoint = "abs", CallingConvention = CallingConvention.Cdecl)]
+    static extern int AbsoluteOnWindows(int n);
+
+    [DllImport("msvcrt", EntryPoint = "strlen", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr LengthOnWindows(string text);
+
     static int SumAll(int* p, int n)
     {
         int s = 0;
@@ -96,7 +102,10 @@ static unsafe class Native
         Union u = new Union();
         u.Whole = 0x12345678;
         Console.WriteLine(u.First + " " + u.Second);
-        Console.WriteLine(Absolute(-5) + " " + (int)strlen("hello"));
+        bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+        int five = windows ? AbsoluteOnWindows(-5) : Absolute(-5);
+        IntPtr length = windows ? LengthOnWindows("hello") : strlen("hello");
+        Console.WriteLine(five + " " + (int)length);
         Find(a, 3) = 30;
         ref int r = ref Find(a, 4);
         r += 7;
