@@ -16,6 +16,8 @@ struct Bigger : Problem {
 };
 
 void operator delete(void *) noexcept {}
+// Newer versions of Clang give the size too.
+void operator delete(void *, decltype(sizeof 0)) noexcept {}
 
 struct Guard {
     const char *name;
