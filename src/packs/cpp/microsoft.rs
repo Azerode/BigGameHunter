@@ -17,13 +17,27 @@ struct Parser<'a> {
     types: Vec<Node>,
     depth: usize,
     written: usize,
+    /// What `Decoded` says about functions.
+    result: Option<String>,
+    has_object: Option<bool>,
+    cleans: bool,
+    enums: Vec<String>,
 }
 
 /// Decodes a name.
 pub fn decode(name: &str) -> Option<Decoded> {
     let mut p = Parser::new(name);
     let (node, params) = p.symbol()?;
-    (p.at == p.text.len()).then(|| Decoded { full: node.text(), path: node.path, params, role: node.role })
+    (p.at == p.text.len()).then(|| Decoded {
+        full: node.text(),
+        path: node.path,
+        params,
+        role: node.role,
+        result: p.result,
+        has_object: p.has_object,
+        cleans: p.cleans,
+        enums: p.enums,
+    })
 }
 
 /// Decodes the name of a type, as the description of a class has it:
@@ -31,7 +45,7 @@ pub fn decode(name: &str) -> Option<Decoded> {
 pub fn decode_type(name: &str) -> Option<Decoded> {
     let mut p = Parser::new(name.strip_prefix(".?A")?);
     let node = p.ty()?;
-    (p.at == p.text.len()).then(|| Decoded { full: node.text(), path: node.path, params: None, role: Role::Other })
+    (p.at == p.text.len()).then(|| Decoded { full: node.text(), path: node.path, ..Decoded::default() })
 }
 
 /// Operators by the character that follows `?`, and those that follow `?_`.
@@ -81,7 +95,7 @@ fn constant(t: Node, words: &str) -> Node {
 
 impl<'a> Parser<'a> {
     fn new(name: &'a str) -> Parser<'a> {
-        Parser { text: name.as_bytes(), at: 0, names: Vec::new(), types: Vec::new(), depth: 0, written: 0 }
+        Parser { text: name.as_bytes(), at: 0, names: Vec::new(), types: Vec::new(), depth: 0, written: 0, result: None, has_object: None, cleans: false, enums: Vec::new() }
     }
 
     fn peek(&self) -> u8 {
@@ -236,7 +250,12 @@ impl<'a> Parser<'a> {
         if has_object {
             words = self.pointer_qualifiers();
         }
+        // `thiscall`, `stdcall` and `fastcall`.
+        let cleans = matches!(self.peek(), b'E'..=b'J');
         let (result, params) = self.signature()?;
+        self.result = result.as_ref().map(Node::text);
+        self.has_object = Some(has_object);
+        self.cleans = cleans;
         let (left, right) = match &result {
             // An operator that converts has its type in its name.
             Some(t) if name.role == Role::Conversion => {
@@ -588,7 +607,11 @@ impl<'a> Parser<'a> {
             b'W' => {
                 // The number tells the size of the enumeration.
                 self.next()?;
-                return self.scopes(None);
+                let name = self.scopes(None)?;
+                if self.enums.len() < REPEATED {
+                    self.enums.push(name.text());
+                }
+                return Some(name);
             }
             b'Y' => {
                 let count = self.number().filter(|n| (1..=16).contains(n))?;

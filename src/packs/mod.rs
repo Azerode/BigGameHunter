@@ -16,7 +16,7 @@ use crate::image::Image;
 use crate::model::Program;
 use crate::objects::Meaning;
 use crate::outline::Outline;
-use crate::symbols::LibraryType;
+use crate::symbols::{LibraryType, Record};
 
 /// Version of the `LanguagePack` contract.
 pub const CONTRACT: &str = "1.0";
@@ -35,7 +35,18 @@ pub struct Detection {
     pub evidence: Vec<String>,
 }
 
+/// A type of a library, for programs that no symbols describe.
+pub struct Structure {
+    /// `struct` or `union`, then its name.
+    pub name: String,
+    pub record: Record,
+    /// Name for the variables of this type, or nothing when they must not have
+    /// it.
+    pub short: &'static str,
+}
+
 /// What the symbol of a function says about its parameters.
+#[derive(PartialEq)]
 pub struct DeclaredTypes {
     /// The class or the namespace that it belongs to.
     pub class: Option<String>,
@@ -102,8 +113,36 @@ pub trait LanguagePack: Sync {
 
     /// Parameters of a library function that come in registers on x86, first
     /// `ecx` and then `edx`.
-    fn in_registers(&self, _name: &str) -> usize {
+    fn in_registers(&self, _name: &str, _image: &Image) -> usize {
         0
+    }
+
+    /// Bytes that a library function takes off the stack itself on x86, when
+    /// its name tells.
+    fn removed(&self, _name: &str, _image: &Image) -> Option<u32> {
+        None
+    }
+
+    /// The parameter that has the address of the result of a library function,
+    /// for processors that keep a register apart for it.
+    fn result_place(&self, _name: &str, _image: &Image) -> Option<usize> {
+        None
+    }
+
+    /// Structures of a library that a symbol mentions.
+    fn structures(&self, _symbol: &str, _image: &Image) -> Vec<Structure> {
+        Vec::new()
+    }
+
+    /// The type of a variable of a library, by its symbol.
+    fn library_variable(&self, _symbol: &str, _image: &Image) -> Option<CType> {
+        None
+    }
+
+    /// Types of the object and of the parameters of a function of the program,
+    /// by its symbol, when they lead to objects of a library.
+    fn library_types(&self, _symbol: &str, _image: &Image) -> (Option<CType>, Vec<Option<CType>>) {
+        Default::default()
     }
 
     /// What a function of the runtime does for the source, when it is not

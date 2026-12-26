@@ -107,8 +107,19 @@ pub fn own_position(program: &Program) -> u8 {
     u8::from(program.image.abi == Abi::X86 && program.image.format == Format::Elf)
 }
 
+/// What each function of the program does with addresses, when there is
+/// something to follow.
+pub fn traces(program: &Program) -> Vec<(u64, Trace)> {
+    if program.library.names.is_empty() && program.classes.list.iter().all(|c| c.tables.is_empty()) {
+        return Vec::new();
+    }
+    let order: Vec<u64> = program.own_functions().map(|f| f.addr).collect();
+    let traces = crate::decompile::in_parallel(&order, |a| follow(program, &program.functions[&a]));
+    order.into_iter().zip(traces).filter_map(|(a, t)| Some((a, t?))).collect()
+}
+
 /// Follows the objects of the whole program.
-pub fn find(program: &Program) -> Flow {
+pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Flow {
     let classes = &program.classes;
     if classes.list.iter().all(|c| c.tables.is_empty()) {
         return Flow::default();
@@ -118,17 +129,14 @@ pub fn find(program: &Program) -> Flow {
         ancestors.insert(c, classes.ancestors(c).into_iter().chain([c]).collect());
     }
     let descriptions = classes.list.iter().enumerate().filter_map(|(i, c)| Some((c.described?, i))).collect();
-    let order: Vec<u64> = program.own_functions().map(|f| f.addr).collect();
-    let traces = crate::decompile::in_parallel(&order, |a| follow(program, &program.functions[&a]));
-    let traces: Vec<(u64, Trace)> = order.into_iter().zip(traces).filter_map(|(a, t)| Some((a, t?))).collect();
     let read = traces.iter().filter(|_| program.image.abi == Abi::X86).map(|(a, t)| (*a, t.read)).collect();
     let f = Follower { program, classes, ancestors, descriptions, tables: classes.tables(), reached: families(classes), read };
-    let (fixed, members) = f.fixed(&traces);
+    let (fixed, members) = f.fixed(traces);
     let mut known = fixed.clone();
     // Each round takes what is known one call further.
     for _ in 0..8 {
         let mut guesses: BTreeMap<Place, Guess> = BTreeMap::new();
-        for (addr, t) in &traces {
+        for (addr, t) in traces {
             f.look(*addr, t, &known, &mut guesses);
         }
         let mut next = fixed.clone();
@@ -142,7 +150,7 @@ pub fn find(program: &Program) -> Flow {
         }
         known = next;
     }
-    Flow { members, ..f.finish(&traces, known) }
+    Flow { members, ..f.finish(traces, known) }
 }
 
 /// The functions behind each place of the tables.
@@ -180,7 +188,7 @@ impl Follower<'_> {
         }
         let names: HashMap<&str, usize> = self.classes.list.iter().enumerate().rev().map(|(i, c)| (c.name.as_str(), i)).collect();
         for (addr, t) in traces {
-            let Some(d) = self.program.raw_name(*addr).and_then(|n| self.program.pack.declared_types(n)) else { continue };
+            let Some(d) = self.program.typed_name(*addr).and_then(|n| self.program.pack.declared_types(n)) else { continue };
             let class = d.class.as_deref().and_then(|c| names.get(c)).copied();
             // Methods that do not use an object do not receive one.
             let used = |t: &Trace| {

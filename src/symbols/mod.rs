@@ -182,7 +182,7 @@ impl Symbols {
     pub fn path(&self, t: &CType, offset: u64, terms: &[u64], part: Part) -> Option<(Vec<Step>, CType)> {
         let terms: Vec<(usize, u64)> = terms.iter().copied().enumerate().collect();
         let mut steps = Vec::new();
-        let t = self.walk(t, offset, &terms, part, &mut steps, 0)?;
+        let t = self.walk(t, offset, &terms, part, &mut steps, (0, true))?;
         steps.reverse();
         Some((steps, t))
     }
@@ -194,13 +194,17 @@ impl Symbols {
         terms: &[(usize, u64)],
         part: Part,
         steps: &mut Vec<Step>,
-        depth: usize,
+        (depth, named): (usize, bool),
     ) -> Option<CType> {
         if depth > 20 {
             return None;
         }
         if part == Part::Address && offset == 0 && terms.is_empty() && depth > 0 {
-            return Some(t.clone());
+            // An unnamed structure has no address of its own in the source.
+            let unnamed = matches!(t, CType::Record(_)) && !named;
+            if !unnamed {
+                return Some(t.clone());
+            }
         }
         match t {
             CType::Record(name) => {
@@ -220,7 +224,7 @@ impl Symbols {
                     if offset - f.offset >= size && !open {
                         return None;
                     }
-                    let t = self.walk(&f.t, offset - f.offset, terms, part, steps, depth + 1)?;
+                    let t = self.walk(&f.t, offset - f.offset, terms, part, steps, (depth + 1, !f.name.is_empty()))?;
                     if !f.name.is_empty() {
                         steps.push(Step::Field(f.name.clone()));
                     }
@@ -233,7 +237,7 @@ impl Symbols {
                 if own.iter().any(|t| t.1 as i64 <= 0) {
                     return None;
                 }
-                let t = self.walk(element, offset % size, &inner, part, steps, depth + 1)?;
+                let t = self.walk(element, offset % size, &inner, part, steps, (depth + 1, true))?;
                 steps.push(Step::Index(offset / size, own.into_iter().map(|t| (t.0, t.1 / size)).collect()));
                 Some(t)
             }

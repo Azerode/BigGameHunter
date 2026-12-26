@@ -49,7 +49,7 @@ impl LanguagePack for Vb6Pack {
         runtime::numbered(name)
     }
 
-    fn in_registers(&self, name: &str) -> usize {
+    fn in_registers(&self, name: &str, _image: &Image) -> usize {
         runtime::function(name).map_or(0, |f| f.in_registers)
     }
 

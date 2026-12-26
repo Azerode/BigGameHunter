@@ -104,3 +104,55 @@ this->field_12 = a3;
 - **Found on the way.** On ARM64 and Linux, two parameters could be swapped when the compiler saved them in another order. This is corrected.
 - **Functions like `printf`** that are inside a Windows x64 program are now recognised. Before, they gave false parameters to every function that calls them last. In `Qt6Core.dll`, 30 such functions are found instead of 4, and with Control Flow Guard this takes the incomplete functions from 1,160 to 701.
 - **Not tried** on a real Windows computer, except by the automatic tests.
+
+## Part 3 in detail: the C++ library
+
+### Goal
+
+The functions of the library should receive what the author gave them, with the usual types of the library. This function writes a list to a file:
+
+```c
+// before
+std_ofstream_constructor(array2, a1, (int64_t)16, a1);
+v3 = std_operator_shift_left(array2, v2, v2);
+v4 = std_operator_shift_left(v3, (int64_t)59);
+
+// after
+std_ofstream_constructor(&stream, a1, 16);
+ptr1 = std_operator_shift_left((struct std_ostream *)&stream, (struct std_string *)array1[2]);
+ptr2 = std_operator_shift_left(ptr1, ';');
+```
+
+### Steps
+
+1. **Declarations.** The encoded name of a function of the library contains the types of its parameters, and those of Visual C++ also the result. Each call then has the right arguments, no more and no less. For GCC and Clang, a short list gives the usual results.
+2. **Usual types.** Texts, lists, maps, shared pointers and streams become structures. Those with a known layout show their fields, such as `text` and `length`. The others only have their size.
+3. **Variables on the stack.** An object that a function gives to the library becomes a variable of this type: `struct std_string text1;`. Parameters get their type in the same way, from one function to the next.
+4. **`std_cout` and the others** appear by name.
+5. **Own functions with symbols.** The encoded name of a function of the program also has its types, even without symbols for debuggers.
+6. **Tests.** A program with texts, lists, maps and streams, for Linux and Windows, with and without optimisation, and the format of Visual C++ for x64, x86 and ARM64.
+
+### Limits accepted in this part
+
+- The code of the library that the compiler copied into the program stays there. Adding to a text or to a list can take many lines, above all in optimised programs.
+- Lists and maps have no function of their own in a library that is outside the program, so they are only recognised from symbols.
+- Several C++ functions with the same name and other parameters have one name in C.
+
+### Results of part 3
+
+- **Test program.** Built by GCC and Clang for Linux x64 and by MinGW, with and without optimisation: `main` has its texts as `struct std_string`, and its calls to `std_cout`, `std_cin` and `std_cerr`. Without optimisation, the files and the streams that build a text have their type too. The C of the Linux programs compiles. With the names of functions, lists and texts are typed in the parameters. Trials with x86 and ARM64 for Linux give the same.
+- **Format of Visual C++.** A small program gives the right arguments and variables on x64, x86 and ARM64. It was compiled by Clang, with declarations written for the test, because the real library is not public.
+- **Real programs.** Functions that have a value or an instruction not recovered, before and after:
+
+| Program of Qt | Incomplete before | Incomplete after |
+| --- | --- | --- |
+| `Qt6Xml.dll` | 10 | 8 of 393 |
+| `linguist.exe` | 35 | 30 of 1,551 |
+| `assistant.exe` | 625 | 633 of 3,068 |
+| `Qt6Core.dll` | 701 | 727 of 13,626 |
+
+  In `Qt6Core.dll`, 45 functions became incomplete and 19 are no longer. Most of the 45 call one same function, which now seems to have two parameters too many, because an object received a wrong class.
+- **`switch`.** More tables of `switch` are read in Windows x64 programs, which this work needed: 341 `switch` in `Qt6Core.dll` instead of 223.
+- **Damaged files.** 600 damaged versions of six C++ programs were read without a crash.
+- **Time.** About a third longer for `assistant.exe` (20 seconds instead of 14, in a test build), and 48 seconds for `Qt6Core.dll`.
+- **Not tried** with a program made by Visual C++ that uses its library for texts and streams, nor on a real Windows computer, except by the automatic tests.

@@ -3,10 +3,11 @@
 //! says about its classes. The rest is found in the code.
 
 pub mod flow;
+pub mod library;
 mod methods;
 pub mod shapes;
 pub mod text;
-mod trace;
+pub(crate) mod trace;
 
 pub use methods::{complete, find_methods};
 pub use shapes::Shapes;

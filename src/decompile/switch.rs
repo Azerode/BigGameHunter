@@ -6,7 +6,8 @@ use super::simplify::simplify;
 use crate::arm64::{self, Op, Source};
 use crate::image::{Abi, Image};
 use crate::model::{CaseMap, SwitchTable};
-use crate::x64::{Insn, Operand};
+use crate::machine::RegClass;
+use crate::x64::{Insn, Operand, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CASES: u64 = 4096;
@@ -92,6 +93,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     if let Some(p) = &position {
         state.insert(p.register, Expr::Addr(p.value));
     }
+    state.extend(fixed_registers(image, code).into_iter().map(|(register, value)| (register, Expr::Addr(value))));
     let resolve = |e: &mut Expr, state: &BTreeMap<VarId, Expr>| {
         e.visit_mut(&mut |e| {
             if let (Expr::Load { addr, .. }, Some(p)) = (&*e, &position) {
@@ -187,6 +189,33 @@ fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<Position> 
     })
 }
 
+/// Registers that have the same address in the whole function on x64, such as the
+/// start of the program for all the tables of a loop.
+fn fixed_registers(image: &Image, code: &BTreeMap<u64, Insn>) -> Vec<(VarId, u64)> {
+    let kept: &[u8] = match image.abi {
+        Abi::Win64 => &[3, 5, 6, 7, 12, 13, 14, 15],
+        Abi::SysV => &[3, 5, 12, 13, 14, 15],
+        _ => return Vec::new(),
+    };
+    let mut found: BTreeMap<u8, Option<u64>> = BTreeMap::new();
+    for i in code.values() {
+        let Some(Operand::Reg(r)) = i.operands.first().filter(|_| !matches!(i.name, "push" | "cmp" | "test")) else { continue };
+        if r.class != RegClass::Gp || !kept.contains(&r.num) {
+            continue;
+        }
+        let value = match (i.name, i.operands.get(1)) {
+            // The caller gets back what was there.
+            ("pop", _) => continue,
+            ("mov", Some(Operand::Mem(m))) if matches!(m.base, Some(RSP | 11)) => continue,
+            ("lea", Some(Operand::Mem(m))) if m.rip => Some(m.disp as u64),
+            _ => None,
+        };
+        let known = found.entry(r.num).or_insert(value);
+        *known = known.filter(|v| Some(*v) == value);
+    }
+    found.into_iter().filter_map(|(r, v)| Some((r.into(), v?))).collect()
+}
+
 fn constant(e: &Expr) -> Option<u64> {
     match e {
         Expr::Addr(a) => Some(*a),
@@ -263,7 +292,14 @@ fn parts(target: &Expr) -> Option<(u64, Entry, Expr)> {
                     load = x;
                 }
                 if let (Some(signed), Expr::Load { addr, size: size @ (1 | 2 | 4), .. }) = (signed, load) {
-                    let (table, index) = scaled(addr, (*size).into())?;
+                    let (mut table, mut index) = scaled(addr, (*size).into())?;
+                    // No table is at the start of the program: it is further.
+                    if let (true, Expr::Bin(Bin::Add, _, inner, n)) = (table == base, &index) {
+                        if let Some(n) = n.as_const() {
+                            table = table.wrapping_add(n.wrapping_mul((*size).into()));
+                            index = (**inner).clone();
+                        }
+                    }
                     return Some((table, Entry::Offset { base, size: *size, signed, scale }, index));
                 }
             }

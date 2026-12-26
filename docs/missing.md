@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 26 December 2026, with the objects of C++.
+Last update: 26 December 2026, with the library of C++.
 
 ## Reading programs
 
@@ -27,9 +27,15 @@ Last update: 26 December 2026, with the objects of C++.
 
 ## C++ programs
 
-The names, the classes, their inheritance and their virtual methods are read. Objects are followed in the code, so their fields and their virtual calls are shown. What is left, in the order of the [plan](plans/phase-6.md):
+The names, the classes, their inheritance and their virtual methods are read. Objects are followed in the code, so their fields and their virtual calls are shown. The functions of the C++ library have their parameters, and texts and streams their type. What is left, in the order of the [plan](plans/phase-6.md):
 
-- [ ] Declarations of the functions of the C++ library, and its usual types: texts, lists, streams
+- [ ] Library: the code that the compiler copied from it into the program, such as adding to a list or to a map, stays there in full
+- [ ] Library: without symbols, lists, maps and shared pointers are not recognised, because they are not functions of a library. Texts and streams are
+- [ ] Library: the size of the streams of Visual C++ is not known, so those of a function stay arrays of bytes. Neither is anything in programs that contain the library, unless they have symbols
+- [ ] Library: two variables of different types that share a place on the stack can appear as only one, with fields such as `text1.length` for the other
+- [ ] Library: `std_cout` keeps an address for name (`g_40b338`) in 32-bit programs made with MinGW
+- [ ] Library: functions with the same name and other parameters have the same name in C. Objects passed by value on Windows x64 appear as numbers
+- [ ] An object that receives a wrong class can give parameters that do not exist to a function: 28 functions of `Qt6Core.dll` then have an unknown value
 - [ ] Exceptions: `try`, `catch` and `throw`. The code that catches is not shown, and the code that cleans up appears as a function of its own
 - [ ] `new` and `delete` as creation and destruction: they appear as calls to `operator_new` and to the constructor
 - [ ] Virtual calls on an object that comes from another library or from a list of the C++ library: its class is not known, so the call still appears as an address read from a table

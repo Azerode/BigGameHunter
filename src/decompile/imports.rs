@@ -404,7 +404,7 @@ impl<'a> State<'a> {
     fn result_of_library(&mut self, cx: &Context, name: &str) -> Option<Held<'a>> {
         let objects = cx.objects()?;
         let pack = cx.program.pack;
-        let first = pack.in_registers(name);
+        let first = pack.in_registers(name, &cx.program.image);
         let argument = |s: &Self, i: usize| match i.checked_sub(first) {
             Some(slot) => s.passed(slot),
             None => {
