@@ -162,6 +162,9 @@ pub struct Image {
     pub dotnet: Option<u64>,
     /// Menus, dialogs and shortcuts.
     pub resources: resources::Resources,
+    /// Constant texts of two bytes per character that the code uses, when only
+    /// the language of the program tells where they are.
+    pub texts: BTreeMap<u64, String>,
 }
 
 impl Image {

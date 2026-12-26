@@ -3,6 +3,7 @@
 use super::ir::*;
 use super::stackargs::{after, join};
 use super::x87::status_test;
+use crate::ctype::CType;
 
 /// Simplifies one node whose children are already simplified.
 /// `size_of` gives the size of any expression.
@@ -105,6 +106,60 @@ pub fn negate(e: &Expr) -> Option<Expr> {
 
 pub fn not(e: &Expr) -> Expr {
     negate(e).unwrap_or_else(|| Expr::un(Un::LogNot, 1, e.clone()))
+}
+
+/// What a value says when it is only compared with zero, and whether all its
+/// bits are set when it is true. Some languages do so for `true`.
+pub fn truth(e: &Expr) -> Option<(Expr, bool)> {
+    let logical = |op: Bin, a: &Expr, b: &Expr| {
+        let ((a, x), (b, y)) = (truth(a)?, truth(b)?);
+        (!b.has_call()).then(|| (Expr::bin(op, 1, a, b), x && y))
+    };
+    match e {
+        e if is_boolean(e) => Some((e.clone(), false)),
+        Expr::Call(c) if matches!(c.result, Some(CType::Truth(_))) => {
+            Some((Expr::bin(Bin::Ne, c.size, e.clone(), Expr::int(0, c.size)), true))
+        }
+        Expr::Cast(kind @ (Cast::Zext | Cast::Sext | Cast::Trunc), _, _, x) => {
+            let (x, all) = truth(x)?;
+            Some((x, all && *kind != Cast::Zext))
+        }
+        Expr::Un(Un::Neg, _, x) => truth(x).map(|(x, all)| (x, !all)),
+        Expr::Un(Un::Not, _, x) => truth(x).filter(|t| t.1).map(|t| (not(&t.0), true)),
+        Expr::Bin(Bin::And, _, a, b) => logical(Bin::LogAnd, a, b),
+        Expr::Bin(Bin::Or, _, a, b) => logical(Bin::LogOr, a, b),
+        Expr::Select(c, a, b, size) => {
+            let c = match &**c {
+                Expr::Call(call) => Expr::bin(Bin::Ne, call.size, (**c).clone(), Expr::int(0, call.size)),
+                c if is_boolean(c) => c.clone(),
+                _ => return None,
+            };
+            let all = |v: u64| v == mask(*size);
+            match (a.as_const(), b.as_const()) {
+                (Some(0), Some(v)) if v == 1 || all(v) => Some((not(&c), all(v))),
+                (Some(v), Some(0)) if v == 1 || all(v) => Some((c, all(v))),
+                (None, Some(0)) if !a.has_call() => {
+                    let (a, x) = truth(a)?;
+                    Some((Expr::bin(Bin::LogAnd, 1, c, a), x))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Comparisons with zero of something that is already true or false.
+fn compare_truth(op: Bin, a: &Expr) -> Option<Expr> {
+    if is_boolean(a) || matches!(a, Expr::Call(_)) {
+        return None;
+    }
+    let (value, _) = truth(a)?;
+    match op {
+        Bin::Ne => Some(value),
+        Bin::Eq => Some(not(&value)),
+        _ => None,
+    }
 }
 
 pub fn is_boolean(e: &Expr) -> bool {
@@ -387,6 +442,9 @@ fn binary(op: Bin, size: u8, a: &Expr, b: &Expr, f: &Func) -> Option<Expr> {
             }
         }
         Eq | Ne => {
+            if let Some(r) = compare_truth(op, a).filter(|_| zero) {
+                return Some(r);
+            }
             // A comparison result compared with 0 or 1.
             if let Some(c) = b.as_const() {
                 let inner = match a {
@@ -1171,7 +1229,7 @@ mod tests {
 
     fn func() -> Func {
         let var = Var { size: 4, float: false, origin: Origin::Temp, param: None };
-        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4], named: Default::default(), widths: Default::default(), inputs: Default::default() }
+        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4], named: Default::default(), widths: Default::default(), inputs: Default::default(), maps: Vec::new(), loose: false }
     }
 
     fn check(mut e: Expr, expected: Expr) {

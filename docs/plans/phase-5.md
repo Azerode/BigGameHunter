@@ -17,6 +17,7 @@ Each part is one pull request, with its own plan below, written before the work 
 | 3. Everything else for C# | Features, behaviours, triggers, export of one feature and bundle for an AI, for .NET programs. Programs published as a single file |
 | 4. VB6 forms and events | Forms, controls, modules and classes, with the function that answers each event |
 | 5. VB6 code | The functions of the VB6 runtime under clear names, texts, variants and objects |
+| 6. Forms for the others | The `Forms` tab and the command `forms` for the windows of C# programs, and for the dialogs and menus of Windows programs |
 
 ## Choices for the whole phase
 
@@ -143,3 +144,33 @@ The format is not documented by its maker. It was studied on 25 real programs wi
 - **Before and after.** In a small real program, the application found 2 functions, both without meaning. It now finds 114, most of them with the name of its form or its module, and 40 menus, buttons and other events that lead to their code.
 - **P-Code.** One of the programs is compiled that way. Its forms are shown, with a warning about the code.
 - **Damaged files.** 3,000 damaged programs made by the test, and 15,000 made from the real ones outside the repository: no crash, and 12 milliseconds at most to read the tables.
+
+## Part 5 in detail: VB6 code
+
+The functions have the right names since part 4, but their code is hard to read: every access to a control goes through a table of addresses, every text and object is freed by hand, and every call is followed by a test for errors. The source has none of this. One line such as `Picture1.SetFocus` takes eight lines of C.
+
+### Steps
+
+1. **Runtime.** The declaration of the functions of the VB6 runtime: their parameters, where they are passed, and a clear name for those that are only known by a number, such as `MsgBox`.
+2. **Stack.** The function that reserves room on the stack for parameters, which loses the stack today and gives `0 /* unknown value */`.
+3. **Exits.** VB6 functions end with a small piece of code reached by an address left on the stack. It belongs to the function, and is not a function of its own. The code that starts and ends every function, for errors, disappears.
+4. **Objects.** The object behind each call: the form itself, one of its controls, another form, a class of the project, or an object of the runtime such as `App`. The tables of the project and the identifiers in the code say which one. A call through a table becomes `Me->Picture1->SetFocus()`, and a property reads as `Me->txtFile->Text`.
+5. **What the compiler adds.** Freeing texts and objects, tests for errors after each call, and the creation of a form at its first use.
+6. **Texts and variants.** Constant texts between quotes. A variant built only to be passed to a function appears as its value.
+7. **Functions of Windows** declared with `Declare`: called under their name.
+8. **Errors.** `On Error GoTo` shows the code that it leads to.
+9. **Tests.** The small program made by the tests gets such code. Outside the repository, the calls and texts found are compared with the sources of the real programs.
+
+### Choices
+
+- **The result reads like C, but does not compile.** `Me->txtFile->Text = L"";` is what a reader wants, and C has no properties. It is only used for these programs.
+- **The core knows objects, not VB6.** The pack gives the classes, their members, and what the functions of the runtime mean. Another language with objects can do the same.
+
+### Results of part 5
+
+- **Reading.** `Picture1.SetFocus` comes back as `Me->Picture1->SetFocus();`, `Caption = "Total: " & count` as one line, and `Select Case`, `For` and `If` as in the source. The largest program tried, a game, went from 8,900 lines to 3,300.
+- **Compared with the sources.** Of the 1,086 texts of four letters or more that the procedures have in the source and that are in the compiled programs, 1,055 are in the code shown. This comparison found two errors, now fixed: a program whose first function was missing, with those that it calls, and `Select Case` with many values for the same code, which programs made with Visual Studio also have.
+- **Complete.** Of 1,148 functions in 24 programs, 7 have a value that could not be determined. They say so. In 4 others, the place of the stack is lost after a call to an unknown library.
+- **Names.** Two members of objects in three have their name. The others belong to controls and libraries of other makers, which the program only knows by their place.
+- **Speed.** All these programs together take 15 seconds, on four processors.
+- **Tests.** The program written by the tests has a method with all that the compiler adds, and it comes back line by line as its source.

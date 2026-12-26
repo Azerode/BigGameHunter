@@ -1,6 +1,8 @@
 //! Intermediate representation shared by every decompilation step.
 
 use crate::ctype::CType;
+use crate::model::CaseMap;
+use crate::objects::Action;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Index into `Func::vars`.
@@ -125,6 +127,8 @@ pub enum Cast {
     /// Same bits, other kind of register.
     BitsToFloat,
     FloatToBits,
+    /// A value of a known type, kept as one that can be of any type.
+    Boxed,
 }
 
 /// What produced the processor flags.
@@ -152,6 +156,11 @@ pub enum Callee {
     Address(u64),
     Import(String),
     Pointer(Box<Expr>),
+    /// A member of an object, which is the first argument, and the function of
+    /// the program behind it.
+    Member { name: String, action: Action, function: Option<u64> },
+    /// The argument itself, seen as another type.
+    Same,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -166,9 +175,16 @@ pub struct Call {
     pub guessed_from: usize,
     pub size: u8,
     pub float: bool,
+    /// Type of the result, when the callee does not tell it.
+    pub result: Option<CType>,
 }
 
 impl Call {
+    /// Only reads a property, like a value in memory.
+    fn is_read(&self) -> bool {
+        matches!(&self.callee, Callee::Member { action: Action::Get | Action::Name, .. } | Callee::Same)
+    }
+
     /// Declared type of an argument. `Void` marks one without a declaration.
     pub fn declared(&self, index: usize) -> Option<&CType> {
         self.types.get(index).filter(|t| **t != CType::Void)
@@ -304,11 +320,17 @@ impl Expr {
     }
 
     pub fn reads_memory(&self) -> bool {
-        self.any(&mut |e| matches!(e, Expr::Load { .. }))
+        self.any(&mut |e| matches!(e, Expr::Load { .. }) || e.is_property())
     }
 
+    /// Reads a property of an object.
+    pub fn is_property(&self) -> bool {
+        matches!(self, Expr::Call(c) if c.is_read())
+    }
+
+    /// Calls a function, which can do anything.
     pub fn has_call(&self) -> bool {
-        self.any(&mut |e| matches!(e, Expr::Call(_)))
+        self.any(&mut |e| matches!(e, Expr::Call(c) if !c.is_read()))
     }
 
     pub fn nodes(&self) -> usize {
@@ -515,6 +537,10 @@ pub struct Func {
     /// Where the values come from that a phi takes, once they are constants:
     /// by variable and address of the block before.
     pub inputs: BTreeMap<(VarId, u64), Origins>,
+    /// Tables of bytes that give the cases of switches.
+    pub maps: Vec<CaseMap>,
+    /// Variables of the stack can be temporaries of the compiler.
+    pub loose: bool,
 }
 
 impl Func {

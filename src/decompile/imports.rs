@@ -3,31 +3,69 @@
 //! Windows programs call the libraries through a table of pointers. Code that
 //! calls the same function several times keeps its pointer in a register, or in
 //! the stack when registers run out. This follows those copies.
+//!
+//! Some languages call the members of an object through its table, so this also
+//! follows the objects whose class is known.
 
+use super::objects::Site;
 use super::Context;
 use super::ir::VECTOR;
 use super::signature::clobbered;
 use super::stackargs;
 use crate::arm64::{self, Address, Addresses, Op};
 use crate::model::Function;
+use crate::objects::Meaning;
 use crate::x64::*;
 use std::collections::BTreeMap;
 
 /// Distance that keeps the addresses of a realigned stack apart from the others.
 const REALIGNED: i64 = 1 << 32;
 
+/// What a register or a place of the stack holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Held<'a> {
+    Import(&'a str),
+    /// An object, by its class.
+    Object(usize),
+    /// The table of the members of a class.
+    Table(usize),
+    /// The member at a place in the table of a class.
+    Member(usize, u32),
+    /// A position in the stack.
+    Place(i64),
+    Constant(u64),
+}
+
+/// What is known about the calls of a function, by their address.
+#[derive(Default)]
+pub struct Calls {
+    /// Imports reached through a copy of their pointer.
+    pub imports: BTreeMap<u64, String>,
+    /// Members of objects.
+    pub members: BTreeMap<u64, Site>,
+}
+
 /// What is known at one point of the code. Stack positions are relative to the
 /// stack pointer at entry.
 #[derive(Clone, PartialEq)]
 struct State<'a> {
-    imports: [Option<&'a str>; 32],
+    held: [Option<Held<'a>>; 32],
     stack: [Option<i64>; 32],
-    slots: BTreeMap<i64, &'a str>,
+    slots: BTreeMap<i64, Held<'a>>,
     /// Addresses in the registers of ARM64 code.
     addresses: Addresses,
     /// Size of an address.
     word: i64,
+    /// The language tells what its objects are.
+    objects: bool,
+    /// Where the stack pointer stays, outside of calls.
+    level: Option<i64>,
+    /// Registers that no longer have the value of the caller.
+    changed: u32,
 }
+
+/// Registers of 32-bit programs that a function has to restore.
+const RESTORED: [u8; 3] = [3, 6, 7];
 
 impl<'a> State<'a> {
     fn position(&self, m: &Mem) -> Option<i64> {
@@ -35,27 +73,55 @@ impl<'a> State<'a> {
         Some(self.stack[usize::from(base) & 31]? + m.disp)
     }
 
-    fn import(&self, cx: &'a Context, o: &Operand, word: u8) -> Option<&'a str> {
+    fn held(&self, cx: &'a Context, o: &Operand, word: u8) -> Option<Held<'a>> {
         match o {
-            Operand::Mem(m) if m.rip => cx.program.import_at(m.disp as u64),
-            Operand::Mem(m) => self.slots.get(&self.position(m)?).copied(),
-            Operand::Reg(r) if r.class == RegClass::Gp && r.size == word => self.imports[usize::from(r.num) & 31],
+            Operand::Mem(m) if m.rip => {
+                let import = cx.program.import_at(m.disp as u64).map(Held::Import);
+                import.or_else(|| cx.instances.get(&(m.disp as u64)).map(|class| Held::Object(*class)))
+            }
+            Operand::Mem(m) => match self.position(m) {
+                Some(at) => self.slots.get(&at).copied(),
+                None => match self.held[usize::from(m.base.filter(|_| m.index.is_none())?) & 31]? {
+                    Held::Object(class) if m.disp == 0 => Some(Held::Table(class)),
+                    Held::Table(class) => Some(Held::Member(class, m.disp as u32)),
+                    // The address of a variable.
+                    Held::Constant(a) if m.disp == 0 => cx.instances.get(&a).map(|class| Held::Object(*class)),
+                    _ => None,
+                },
+            },
+            Operand::Reg(r) if r.class == RegClass::Gp && r.size == word => {
+                let r = usize::from(r.num) & 31;
+                self.held[r].or_else(|| self.stack[r].map(Held::Place))
+            }
+            Operand::Imm(v) if self.objects => Some(Held::Constant(*v as u64 & u64::from(u32::MAX))),
             _ => None,
         }
     }
 
-    fn set(&mut self, r: u8, import: Option<&'a str>, stack: Option<i64>) {
-        self.imports[usize::from(r) & 31] = import;
-        self.stack[usize::from(r) & 31] = stack;
+    fn import(&self, cx: &'a Context, o: &Operand, word: u8) -> Option<&'a str> {
+        match self.held(cx, o, word)? {
+            Held::Import(name) => Some(name),
+            _ => None,
+        }
     }
 
-    fn store(&mut self, at: i64, size: u8, import: Option<&'a str>) {
+    fn set(&mut self, r: u8, held: Option<Held<'a>>, stack: Option<i64>) {
+        self.changed |= 1 << (r & 31);
+        let place = match held {
+            Some(Held::Place(at)) => Some(at),
+            _ => None,
+        };
+        self.held[usize::from(r) & 31] = held.filter(|_| place.is_none());
+        self.stack[usize::from(r) & 31] = stack.or(place);
+    }
+
+    fn store(&mut self, at: i64, size: u8, held: Option<Held<'a>>) {
         let touched: Vec<i64> = self.slots.range(at + 1 - self.word..at + i64::from(size.max(1))).map(|s| *s.0).collect();
         touched.iter().for_each(|k| {
             self.slots.remove(k);
         });
-        if let Some(name) = import {
-            self.slots.insert(at, name);
+        if let Some(held) = held.filter(|h| self.objects || matches!(h, Held::Import(_))) {
+            self.slots.insert(at, held);
         }
     }
 
@@ -67,10 +133,12 @@ impl<'a> State<'a> {
     fn meet(&mut self, other: &State<'a>) -> bool {
         let before = self.clone();
         for r in 0..32 {
-            self.imports[r] = self.imports[r].filter(|_| self.imports[r] == other.imports[r]);
+            self.held[r] = self.held[r].filter(|_| self.held[r] == other.held[r]);
             self.stack[r] = self.stack[r].filter(|_| self.stack[r] == other.stack[r]);
         }
         self.slots.retain(|k, v| other.slots.get(k) == Some(v));
+        self.level = self.level.filter(|_| self.level == other.level);
+        self.changed |= other.changed;
         for r in 0..arm64::LAST {
             self.addresses.set(r, self.addresses.get(r).filter(|_| self.addresses.get(r) == other.addresses.get(r)));
         }
@@ -92,7 +160,7 @@ impl<'a> State<'a> {
             Op::Access(a) => {
                 let at = position(self, a.address);
                 if a.load && !a.vector && a.size == 8 {
-                    let from_table = self.addresses.place(a.address).and_then(|p| cx.program.import_at(p));
+                    let from_table = self.addresses.place(a.address).and_then(|p| cx.program.import_at(p)).map(Held::Import);
                     import = from_table.or_else(|| self.slots.get(&at?).copied());
                     target = Some(a.t);
                     if let Some(second) = a.second {
@@ -102,7 +170,7 @@ impl<'a> State<'a> {
                     target = Some(a.t);
                 } else if let Some(at) = at.filter(|_| !a.load) {
                     for (t, by) in [Some(a.t), a.second].into_iter().flatten().zip([0, i64::from(a.size)]) {
-                        let kept = if a.vector { None } else { self.imports[usize::from(arm64::location(t))] };
+                        let kept = if a.vector { None } else { self.held[usize::from(arm64::location(t))] };
                         self.store(at + by, a.size, kept.filter(|_| t != arm64::LAST && a.size == 8));
                     }
                 }
@@ -120,7 +188,7 @@ impl<'a> State<'a> {
                 if m != arm64::LAST =>
             {
                 let from = usize::from(arm64::location(m));
-                (import, stack, target) = (self.imports[from], self.stack[from], Some(d));
+                (import, stack, target) = (self.held[from], self.stack[from], Some(d));
             }
             _ => arm64::written(&op).into_iter().for_each(|r| self.set(arm64::location(r), None, None)),
         }
@@ -140,17 +208,47 @@ impl<'a> State<'a> {
             ("call", operands) => {
                 let import = operands.first().and_then(|o| self.import(cx, o, word));
                 let import = import.or_else(|| cx.program.functions.get(&i.target()?)?.forwards.as_deref());
-                self.move_stack(stackargs::cleanup(cx, source, i, i.target(), import).removed);
+                if import.is_some_and(|n| cx.program.pack.reserves_stack(n)) {
+                    if let Some(Held::Constant(size)) = self.held[usize::from(RAX)] {
+                        self.move_stack(-(size as i64));
+                    }
+                    return;
+                }
+                let site = self.site(cx, source, i, word);
+                let result = match (&site, import) {
+                    (Some(site), _) => {
+                        if site.member.is_none() {
+                            self.forget_passed();
+                        }
+                        self.result_of_member(cx, site)
+                    }
+                    (None, Some(name)) if self.objects => self.result_of_library(cx, name),
+                    _ => None,
+                };
+                let removed = match site.and_then(|s| s.slots(word)) {
+                    Some(slots) => bytes * slots as i64,
+                    None => stackargs::cleanup(cx, source, i, i.target(), import).removed,
+                };
+                self.move_stack(removed);
                 for r in clobbered(cx.program.image.abi).into_iter().filter(|&r| r < VECTOR) {
                     self.set(r as u8, None, None);
                     self.addresses.set(arm64::location(r as u8), None);
                 }
+                if result.is_some() {
+                    self.set(RAX, result, None);
+                }
             }
             ("push", [o]) => {
-                let import = self.import(cx, o, word);
+                let held = self.held(cx, o, word);
                 self.move_stack(-bytes);
                 if let Some(at) = self.stack[usize::from(RSP)] {
-                    self.store(at, word, import);
+                    self.store(at, word, held);
+                }
+                if let Operand::Reg(r) = o {
+                    if RESTORED.contains(&r.num) && self.changed & 1 << r.num == 0 {
+                        self.changed |= 1 << r.num;
+                        self.level = self.stack[usize::from(RSP)];
+                    }
                 }
             }
             ("pop", [o]) => {
@@ -166,13 +264,10 @@ impl<'a> State<'a> {
                 self.set(RBP, None, None);
             }
             ("mov", [Operand::Reg(to), from]) if to.class == RegClass::Gp && to.size == word => {
-                let import = self.import(cx, from, word);
-                let stack = match from {
-                    Operand::Reg(r) if r.class == RegClass::Gp => self.stack[usize::from(r.num) & 31],
-                    _ => None,
-                };
-                self.set(to.num, import, stack);
+                self.set(to.num, self.held(cx, from, word), None);
             }
+            // The lowest bit of an object can hold a mark of the language.
+            ("and", [Operand::Reg(to), Operand::Imm(n)]) if self.objects && to.class == RegClass::Gp && (to.size == word || to.size == 1) && *n as u8 == 0xfe => {}
             // Padding.
             ("lea", [Operand::Reg(to), Operand::Mem(m)]) if m.base == Some(to.num) && m.index.is_none() && m.disp == 0 => {}
             ("lea", [Operand::Reg(to), Operand::Mem(m)]) if to.size == word => self.set(to.num, None, self.position(m)),
@@ -181,17 +276,21 @@ impl<'a> State<'a> {
             }
             ("sub", [Operand::Reg(to), Operand::Imm(n)]) if to.class == RegClass::Gp && to.size == word => {
                 self.set(to.num, None, self.stack[usize::from(to.num) & 31].map(|p| p - n));
+                // Later, this makes room for a parameter.
+                if to.num == RSP && self.level.is_none() {
+                    self.level = self.stack[usize::from(RSP)];
+                }
             }
             ("and", [Operand::Reg(to), Operand::Imm(_)]) if to.num == RSP && to.class == RegClass::Gp => {
                 self.set(RSP, None, Some(-REALIGNED));
             }
             (name, operands) => {
-                let import = operands.get(1).filter(|_| name == "mov").and_then(|o| self.import(cx, o, word));
+                let held = operands.get(1).filter(|_| name == "mov").and_then(|o| self.held(cx, o, word));
                 for (n, o) in operands.iter().enumerate() {
                     match o {
                         Operand::Mem(m) if n == 0 => {
                             if let Some(at) = self.position(m) {
-                                self.store(at, m.size, import);
+                                self.store(at, m.size, held);
                             }
                         }
                         Operand::Reg(r) if r.class != RegClass::Gp => {}
@@ -212,23 +311,200 @@ impl<'a> State<'a> {
             }
         }
     }
+
+    /// The member of an object that a call reaches.
+    fn site(&self, cx: &Context, source: &Function, call: &Insn, word: u8) -> Option<Site> {
+        let objects = cx.objects()?;
+        let known = match self.held(cx, call.operands.first()?, word) {
+            Some(Held::Member(class, place)) => Some((class, place)),
+            Some(_) => return None,
+            None => None,
+        };
+        let named = known.and_then(|(class, place)| Some((class, place, objects.member(class, place)?)));
+        if let Some((class, place, member)) = named {
+            return Some(Site { class: Some(class), place, member: Some(member), taken: None });
+        }
+        // The check of the result tells the interface and the place.
+        let checked = checked_place(cx, source, call);
+        let (class, place) = match (checked, known) {
+            (Some((class, place)), _) => (class.or(known.map(|k| k.0)), place),
+            (None, Some((class, place))) => (Some(class), place),
+            (None, None) => (None, called_place(source, call)?),
+        };
+        let member = class.and_then(|c| objects.member(c, place));
+        let taken = if member.is_none() { self.taken(cx, source, call, word) } else { None };
+        Some(Site { class, place, member, taken })
+    }
+
+    /// Words given to a call that nothing describes: those on the stack that no
+    /// call after it needs.
+    fn taken(&self, cx: &Context, source: &Function, call: &Insn, word: u8) -> Option<usize> {
+        /// Instructions to look at.
+        const NEAR: usize = 80;
+        const GREATER_OR_EQUAL: u8 = 13;
+        let pushed = (self.level? - self.stack[usize::from(RSP)]?) / self.word;
+        let (mut depth, mut lowest) = (0, 0);
+        let mut at = call.end();
+        for _ in 0..NEAR {
+            let Some(i) = source.code.get(&at) else { break };
+            at = i.end();
+            match (i.name, i.operands.first()) {
+                ("push", _) => depth += 1,
+                ("call", target) => {
+                    let import = target.and_then(|o| self.import(cx, o, word));
+                    let import = import.or_else(|| cx.program.functions.get(&i.target()?)?.forwards.as_deref());
+                    if import.is_none() && i.target().is_none() {
+                        break;
+                    }
+                    depth -= stackargs::cleanup(cx, source, i, i.target(), import).removed / self.word;
+                }
+                // Nothing is wrong with the result.
+                ("j", _) if i.cond == Some(GREATER_OR_EQUAL) => at = i.target()?,
+                ("jmp", _) => at = i.target().filter(|t| *t > i.addr)?,
+                ("j" | "pop" | "leave", _) => break,
+                _ if i.stops() => break,
+                _ => depth -= stackargs::stack_change(i).unwrap_or(0) / self.word,
+            }
+            lowest = lowest.min(depth);
+        }
+        // The object itself is one of them.
+        (pushed > 0).then_some((pushed + lowest).max(1) as usize)
+    }
+
+    /// What the caller put for a parameter on the stack.
+    fn passed(&self, slot: usize) -> Option<Held<'a>> {
+        self.slots.get(&(self.stack[usize::from(RSP)]? + self.word * slot as i64)).copied()
+    }
+
+    /// A member that nothing describes can put any object where it receives an
+    /// address.
+    fn forget_passed(&mut self) {
+        /// Members have few parameters.
+        const MOST: usize = 12;
+        let places: Vec<i64> = (0..MOST).filter_map(|i| if let Some(Held::Place(at)) = self.passed(i) { Some(at) } else { None }).collect();
+        for at in places {
+            if matches!(self.slots.get(&at), Some(Held::Object(_))) {
+                self.slots.remove(&at);
+            }
+        }
+    }
+
+    fn result_of_member(&mut self, cx: &Context, site: &Site) -> Option<Held<'a>> {
+        let member = site.member.as_ref()?;
+        let class = cx.objects()?.of_type(member.result.as_ref()?).map(Held::Object)?;
+        if member.direct {
+            return Some(class);
+        }
+        if let Some(Held::Place(at)) = self.passed(member.slots(self.word as u8) - 1) {
+            self.store(at, self.word as u8, Some(class));
+        }
+        None
+    }
+
+    fn result_of_library(&mut self, cx: &Context, name: &str) -> Option<Held<'a>> {
+        let objects = cx.objects()?;
+        let pack = cx.program.pack;
+        let first = pack.in_registers(name);
+        let argument = |s: &Self, i: usize| match i.checked_sub(first) {
+            Some(slot) => s.passed(slot),
+            None => {
+                let r = usize::from([RCX, RDX][i.min(1)]);
+                s.held[r].or_else(|| s.stack[r].map(Held::Place))
+            }
+        };
+        let created = |s: &Self| match argument(s, 0) {
+            Some(Held::Constant(description)) => objects.described(&cx.program.image, description).map(Held::Object),
+            _ => None,
+        };
+        match pack.meaning(name) {
+            Some(Meaning::Store { to, value, variant: false }) => {
+                let object = argument(self, value).filter(|h| matches!(h, Held::Object(_)));
+                if let Some(Held::Place(at)) = argument(self, to) {
+                    self.store(at, self.word as u8, object);
+                }
+                object
+            }
+            Some(Meaning::Convert) => match argument(self, 1) {
+                Some(Held::Constant(id)) => objects.identified(&cx.program.image, id).map(Held::Object),
+                _ => None,
+            },
+            Some(Meaning::Create) => {
+                let (object, place) = (created(self), argument(self, 1));
+                if let Some(Held::Place(at)) = place {
+                    self.store(at, self.word as u8, object);
+                }
+                None
+            }
+            Some(Meaning::New) => created(self),
+            _ => objects.of_type(&pack.prototype(name, &cx.program.image)?.result).map(Held::Object),
+        }
+    }
 }
 
-/// Imports reached by calls and jumps through a pointer, by instruction address.
-pub fn through_pointers(cx: &Context, source: &Function) -> BTreeMap<u64, String> {
+/// The place of a member in the table of an object of any class. The object is
+/// the first parameter.
+fn called_place(source: &Function, call: &Insn) -> Option<u32> {
+    /// Instructions that can prepare the parameters.
+    const NEAR: usize = 40;
+    let Some(Operand::Mem(m)) = call.operands.first() else { return None };
+    let table = m.base.filter(|_| m.index.is_none() && m.segment.is_none() && (0..0x1000).contains(&m.disp) && m.disp % 4 == 0)?;
+    // The table comes from the start of an object.
+    let before = source.code.range(..call.addr).rev().take(NEAR).take_while(|i| i.1.name != "call");
+    let load = before.map(|i| i.1).find(|i| matches!(i.operands.first(), Some(Operand::Reg(r)) if r.num == table && r.class == RegClass::Gp && i.name != "push"))?;
+    let loaded = matches!((load.name, &load.operands[..]), ("mov", [_, Operand::Mem(o)]) if o.disp == 0 && o.index.is_none() && o.base.is_some() && o.segment.is_none());
+    loaded.then_some(m.disp as u32)
+}
+
+/// The code can check the result of a member right after its call. The function
+/// that does it receives the interface of the object, whose class can be known,
+/// and the place of the member.
+fn checked_place(cx: &Context, source: &Function, call: &Insn) -> Option<(Option<usize>, u32)> {
+    /// The parameters come right before.
+    const NEAR: usize = 16;
+    let mut pushed: Vec<Option<u64>> = Vec::new();
+    let mut at = call.end();
+    for _ in 0..NEAR {
+        let i = source.code.get(&at)?;
+        match (i.name, i.operands.first()) {
+            ("push", Some(Operand::Imm(v))) => pushed.push(Some(*v as u64 & u64::from(u32::MAX))),
+            ("push", _) => pushed.push(None),
+            ("call", _) => {
+                let &[place, interface, None, None] = pushed.last_chunk()? else { return None };
+                let (place, interface) = (place? as u32, interface?);
+                let class = cx.objects()?.identified(&cx.program.image, interface);
+                return (place < 0x1000 && place % 4 == 0 && cx.program.image.is_code(interface)).then_some((class, place));
+            }
+            ("j", _) => {}
+            _ if i.stops() => return None,
+            _ => {}
+        }
+        at = i.end();
+    }
+    None
+}
+
+/// What calls and jumps through a pointer reach.
+pub fn through_pointers(cx: &Context, source: &Function) -> Calls {
     let word = cx.program.image.abi.word();
-    let mut out = BTreeMap::new();
+    let mut out = Calls::default();
+    let objects = cx.objects();
     let indirect = |i: &Insn| match (i.name, i.operands.first()) {
         ("call" | "jmp", Some(Operand::Reg(_))) => true,
         ("call" | "jmp", Some(Operand::Mem(m))) => !m.rip,
         _ => false,
     };
     let loads = |i: &Insn| matches!((i.name, &i.operands[..]), ("mov", [Operand::Reg(_), Operand::Mem(m)]) if m.rip && cx.program.import_at(m.disp as u64).is_some());
-    if !source.instructions().any(indirect) || !source.instructions().any(|i| i.word != 0 || loads(i)) {
+    if !source.instructions().any(indirect) || objects.is_none() && !source.instructions().any(|i| i.word != 0 || loads(i)) {
         return out;
     }
-    let mut entry = State { imports: [None; 32], stack: [None; 32], slots: BTreeMap::new(), addresses: Addresses::default(), word: i64::from(word) };
+    let mut entry = State { held: [None; 32], stack: [None; 32], slots: BTreeMap::new(), addresses: Addresses::default(), word: i64::from(word), objects: objects.is_some(), level: None, changed: 0 };
     entry.stack[usize::from(RSP)] = Some(0);
+    if let Some((objects, f)) = objects.and_then(|o| Some((o, o.functions.get(&source.addr)?))) {
+        let given = f.class.into_iter().chain(f.params.iter().map_while(|p| objects.of_type(&p.1)));
+        for (i, class) in given.enumerate() {
+            entry.slots.insert(entry.word * (i as i64 + 1), Held::Object(class));
+        }
+    }
     let mut before: BTreeMap<u64, State> = BTreeMap::new();
     let mut queue = vec![(source.addr, entry)];
     // States only lose facts, so this ends. The limit is for damaged programs.
@@ -250,18 +526,24 @@ pub fn through_pointers(cx: &Context, source: &Function) -> BTreeMap<u64, String
         while let Some(i) = source.code.get(&at) {
             budget = budget.saturating_sub(1);
             if budget == 0 {
-                return BTreeMap::new();
+                return Calls::default();
             }
             if indirect(i) {
                 match i.operands.first().and_then(|o| state.import(cx, o, word)) {
-                    Some(name) => drop(out.insert(at, name.to_string())),
-                    None => drop(out.remove(&at)),
+                    Some(name) => drop(out.imports.insert(at, name.to_string())),
+                    None => drop(out.imports.remove(&at)),
+                }
+                match state.site(cx, source, i, word) {
+                    Some(site) => drop(out.members.insert(at, site)),
+                    None => drop(out.members.remove(&at)),
                 }
             }
             state.step(cx, source, i, word);
             if let Some(table) = source.switches.get(&at) {
                 queue.extend(table.targets.iter().map(|&t| (t, state.clone())));
             }
+            let elsewhere = source.detours.get(&at).or_else(|| source.handlers.get(&at));
+            queue.extend(elsewhere.map(|&t| (t, state.clone())));
             if matches!(i.name, "j" | "jmp") {
                 queue.extend(i.target().map(|t| (t, state.clone())));
             }

@@ -11,6 +11,7 @@ use crate::dotnet::needs::Selection;
 use crate::dotnet::Assembly;
 use crate::image::Image;
 use crate::model::Program;
+use crate::objects::Meaning;
 use crate::outline::Outline;
 use crate::symbols::LibraryType;
 
@@ -77,6 +78,67 @@ pub trait LanguagePack: Sync {
 
     /// Finds functions by following the language's start-up code.
     fn find_functions(&self, program: &Program) -> Vec<(u64, String)>;
+
+    /// Name for the reader of a library function whose own name is not clear.
+    fn shown(&self, _name: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// The real name of a library function imported in another way.
+    fn import_name(&self, _name: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Parameters of a library function that come in registers on x86, first
+    /// `ecx` and then `edx`.
+    fn in_registers(&self, _name: &str) -> usize {
+        0
+    }
+
+    /// What a function of the runtime does for the source, when it is not
+    /// simply a call.
+    fn meaning(&self, _name: &str) -> Option<Meaning> {
+        None
+    }
+
+    /// Functions that receive a number at the top of the floating point stack.
+    fn takes_float(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Calls that reserve on the stack the number of bytes in the register of
+    /// the result.
+    fn reserves_stack(&self, name: &str) -> bool {
+        name == "__chkstk"
+    }
+
+    /// Calls that send errors to another place of the function: the address of
+    /// their table, and the number that chooses the place, give it.
+    fn error_handler(&self, _image: &Image, _name: &str, _table: u64, _number: u64) -> Option<u64> {
+        None
+    }
+
+    /// Function of a system library that some code of the program finds when it
+    /// runs, and then calls.
+    fn found_later(&self, _image: &Image, _addr: u64) -> Option<String> {
+        None
+    }
+
+    /// Whether functions can leave through an address that they put on the
+    /// stack, just after the `ret` that takes it.
+    fn leaves_through_stack(&self) -> bool {
+        false
+    }
+
+    /// What to say at the start of the source, in lines of text.
+    fn introduction(&self) -> &'static str {
+        ""
+    }
+
+    /// A constant text that the usual rules do not find.
+    fn text_at(&self, _image: &Image, _addr: u64) -> Option<String> {
+        None
+    }
 
     /// What the program says about its own source, when the language keeps it.
     fn outline(&self, _image: &Image) -> Option<Outline> {
