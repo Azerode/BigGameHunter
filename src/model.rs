@@ -10,7 +10,7 @@ use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
 use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols};
-use crate::x64::{decode, Insn, Operand, RBX, RSP};
+use crate::x64::{decode, Insn, Operand, RBP, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Limits that keep damaged or hostile files from exhausting memory.
@@ -69,6 +69,17 @@ impl Found {
 #[derive(Debug, Clone)]
 pub struct SwitchTable {
     pub targets: Vec<u64>,
+    /// When many values have the same code, their numbers in the table.
+    pub map: Option<CaseMap>,
+}
+
+/// A table of bytes: for each value of a switch, which case it is.
+#[derive(Debug, Clone)]
+pub struct CaseMap {
+    /// The table of addresses that follows.
+    pub table: u64,
+    pub addr: u64,
+    pub cases: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +98,10 @@ pub struct Function {
     /// Part of a library.
     pub library: bool,
     pub returns: bool,
+    /// Returns that only go to another place of the function, and where.
+    pub detours: BTreeMap<u64, u64>,
+    /// Calls after which errors go to another place of the function, and where.
+    pub handlers: BTreeMap<u64, u64>,
     /// Bytes that could not be decoded were reached.
     pub damaged: bool,
 }
@@ -161,9 +176,14 @@ impl Program {
     }
 
     /// Also applies what the user decided.
-    pub fn with_project(image: Image, mut signatures: Vec<signatures::Set>, project: Project) -> Program {
+    pub fn with_project(mut image: Image, mut signatures: Vec<signatures::Set>, project: Project) -> Program {
         signatures.extend(signatures::included(&image));
         let (pack, detection) = packs::select(&image);
+        for import in image.imports.values_mut() {
+            if let Some(name) = pack.import_name(&import.name) {
+                import.name = name.to_string();
+            }
+        }
         let symbol_names = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
         let mut unwind_ends: BTreeMap<u64, u64> = image.unwind.iter().copied().collect();
         let parts = image.pieces.iter().copied().collect();
@@ -200,6 +220,7 @@ impl Program {
             program.objects.insert(slot | IMPORTED, (identifier(&import.name), 8));
         }
         program.discover(&signatures);
+        program.find_texts();
         program.check_project();
         program
     }
@@ -318,6 +339,9 @@ impl Program {
                 }
             }
             return None;
+        }
+        if let Some(name) = self.pack.found_later(&self.image, addr) {
+            return Some(name);
         }
         let mut at = addr;
         for _ in 0..2 {
@@ -750,6 +774,8 @@ impl Program {
             forwards: known.cloned().or_else(|| self.forwarded_import(addr)),
             library: known.is_none() && self.recognised.contains_key(&addr),
             returns: false,
+            detours: BTreeMap::new(),
+            handlers: BTreeMap::new(),
             damaged: false,
         };
         let limit = self.unwind_ends.get(&addr).copied();
@@ -783,7 +809,16 @@ impl Program {
                 let next = insn.end();
                 let mut follow = !insn.stops();
                 match insn.name {
-                    "ret" => f.returns = true,
+                    "ret" => match f.detours.get(&at).copied() {
+                        Some(t) => queue.push(t),
+                        None => f.returns = true,
+                    },
+                    "push" if self.pack.leaves_through_stack() => {
+                        if let Some((ret, t)) = self.way_out(&insn) {
+                            f.detours.insert(ret, t);
+                            f.leaders.insert(t);
+                        }
+                    }
                     "jmp" => match insn.target() {
                         Some(t) if leaves(t) => f.returns |= !no_return.contains(&t),
                         Some(t) => {
@@ -806,13 +841,22 @@ impl Program {
                         }
                     },
                     "call" => {
+                        let mut called = None;
                         if let Some(t) = insn.target() {
                             let name = self.forwarded_import(t).or_else(|| self.symbol_names.get(&t).cloned());
-                            let stops = name.is_some_and(|n| self.pack.never_returns(&n));
+                            let stops = name.as_ref().is_some_and(|n| self.pack.never_returns(n));
                             follow = !stops && !no_return.contains(&t);
+                            called = name;
                         } else if let Some(Operand::Mem(m)) = insn.operands.first() {
                             let import = self.image.imports.get(&(m.disp as u64)).filter(|_| m.rip);
                             follow = !import.is_some_and(|i| self.pack.never_returns(&i.name));
+                            called = import.map(|i| i.name.clone());
+                        }
+                        let handler = called.and_then(|n| self.error_handler(&f, &insn, &n)).filter(|t| !leaves(*t));
+                        if let Some(t) = handler {
+                            f.handlers.insert(at, t);
+                            f.leaders.extend([t, next]);
+                            queue.push(t);
                         }
                     }
                     _ => {
@@ -836,6 +880,41 @@ impl Program {
             }
         }
         f
+    }
+
+    /// Finds the constant texts that only the language can recognise.
+    fn find_texts(&mut self) {
+        let mut found = BTreeMap::new();
+        for o in self.functions.values().flat_map(Function::instructions).filter(|i| i.word == 0).flat_map(|i| &i.operands) {
+            let Operand::Imm(v) = o else { continue };
+            let addr = *v as u64 & 0xffff_ffff;
+            if !self.functions.contains_key(&addr) && !found.contains_key(&addr) {
+                found.extend(self.pack.text_at(&self.image, addr).map(|t| (addr, t)));
+            }
+        }
+        self.image.texts = found;
+    }
+
+    /// The end of a function can put an address on the stack for a `ret` that is
+    /// just before that address. Returns both.
+    fn way_out(&self, push: &Insn) -> Option<(u64, u64)> {
+        let Some(&Operand::Imm(target)) = push.operands.first() else { return None };
+        let target = target as u64 & 0xffff_ffff;
+        let ret = target.checked_sub(1).filter(|r| *r > push.addr && *r - push.addr < 0x10000 && self.image.is_code(*r))?;
+        (self.image.bytes_at(ret).first() == Some(&0xc3)).then_some((ret, target))
+    }
+
+    /// Where a function that handles its own errors receives them after a call.
+    fn error_handler(&self, f: &Function, call: &Insn, name: &str) -> Option<u64> {
+        let number = f.code.range(..call.addr).next_back().map(|p| p.1).filter(|p| p.name == "push" && p.end() == call.addr)?;
+        let Some(&Operand::Imm(number)) = number.operands.first() else { return None };
+        // The frame keeps the address of the table from the start.
+        let tables = f.code.values().take(30).filter_map(|i| match i.operands[..] {
+            [Operand::Mem(m), Operand::Imm(v)] if i.name == "mov" && m.base == Some(RBP) && (-0x20..0).contains(&m.disp) => Some(v as u64 & 0xffff_ffff),
+            _ => None,
+        });
+        let mut tables = tables.filter(|t| self.image.section_at(*t).is_some());
+        tables.find_map(|t| self.pack.error_handler(&self.image, name, t, number as u64))
     }
 
     fn assign_names(&mut self, names: &BTreeMap<u64, String>) {

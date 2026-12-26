@@ -31,6 +31,14 @@ impl Writer {
         self.bytes.extend(text.bytes().chain([0]));
     }
 
+    /// A text of the source: its size, 2 bytes for each letter, and a zero.
+    fn constant(&mut self, text: &str) {
+        self.at(&format!("size of {text}"));
+        self.bytes.extend((2 * text.len() as u32).to_le_bytes());
+        self.at(&format!("L\"{text}\""));
+        self.bytes.extend(text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    }
+
     /// A table of a given size. The values are places, or numbers of 2 or 4 bytes.
     fn table(&mut self, name: &str, size: usize, values: &[(usize, Value)]) {
         self.at(name);
@@ -60,6 +68,18 @@ impl Writer {
                 Code::Bytes(b) => self.bytes.extend(*b),
                 Code::Call(to) => self.relative(0xe8, to),
                 Code::Jump(to) => self.relative(0xe9, to),
+                Code::Address(of) => {
+                    self.addresses.push((self.bytes.len(), of.to_string()));
+                    self.bytes.extend([0; 4]);
+                }
+                Code::Library(name) => {
+                    self.bytes.extend([0xff, 0x15]);
+                    self.addresses.push((self.bytes.len(), name.to_string()));
+                    self.bytes.extend([0; 4]);
+                }
+                Code::Here(name) => {
+                    self.places.insert(name.to_string(), BASE + START + self.bytes.len() as u32);
+                }
             }
         }
     }
@@ -94,12 +114,34 @@ enum Code<'a> {
     Bytes(&'a [u8]),
     Call(&'a str),
     Jump(&'a str),
+    /// The address of a place, in the middle of an instruction.
+    Address(&'a str),
+    /// A call to a function of the runtime.
+    Library(&'a str),
+    /// A name for this place.
+    Here(&'a str),
 }
+
+/// Functions of the runtime, with their number.
+const LIBRARY: [(&str, u32); 12] = [
+    ("start", 100),
+    ("FpI4", 125),
+    ("FreeObj", 129),
+    ("StrMove", 139),
+    ("FreeStrList", 244),
+    ("ExitProc", 223),
+    ("HresultCheckObj", 258),
+    ("LateMemSt", 323),
+    ("ObjSet", 349),
+    ("OnError", 352),
+    ("StrCat", 405),
+    ("StrI4", 418),
+];
 
 /// A control in a compiled form: its number, its position among those that share
 /// the name, and its properties.
-fn record(name: &str, index: Option<u16>, kind: u8, properties: &[&[u8]]) -> Vec<u8> {
-    let mut rest = vec![0];
+fn record(number: u8, name: &str, index: Option<u16>, kind: u8, properties: &[&[u8]]) -> Vec<u8> {
+    let mut rest = vec![number];
     rest.extend(index.iter().flat_map(|i| i.to_le_bytes()));
     rest.extend(string(name));
     rest.push(kind);
@@ -124,25 +166,25 @@ fn form() -> Vec<u8> {
     let caption = |number: u8, text: &str| property(number, &string(text));
     let position = |n: [i16; 4]| n.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
     let (first, next, up, menus, end) = ([1], [3], [2], [5], [4]);
-    let option = |i: u16, text: &str| record("optKind", Some(i), 6, &[&caption(1, text), &property(2, &i.to_le_bytes())]);
+    let option = |i: u16, text: &str| record(2, "optKind", Some(i), 6, &[&caption(1, text), &property(2, &i.to_le_bytes())]);
     let mut out = vec![0xff, 0xcc];
     out.resize(0x5d, 0);
     let parts: &[&[u8]] = &[
-        &record("frmMain", None, 13, &[&caption(1, "Accounts"), &property(3, &0xc0c0c0u32.to_le_bytes()), &property(38, &[0])]),
+        &record(0, "frmMain", None, 13, &[&caption(1, "Accounts"), &property(3, &0xc0c0c0u32.to_le_bytes()), &property(38, &[0])]),
         &first,
-        &record("fraKind", None, 3, &[&caption(1, "Kind")]),
+        &record(1, "fraKind", None, 3, &[&caption(1, "Kind")]),
         &first,
         &option(0, "Private"),
         &next,
         &option(1, "Shared"),
         &up,
         &next,
-        &record("cmdGo", None, 4, &[&caption(1, "&Go"), &property(4, &position([120, 240, 1215, 375]))]),
+        &record(3, "cmdGo", None, 4, &[&caption(1, "&Go"), &property(4, &position([120, 240, 1215, 375]))]),
         &up,
         &menus,
-        &record("mnuFile", None, 19, &[&caption(3, "&File"), &property(7, &[])]),
+        &record(4, "mnuFile", None, 19, &[&caption(3, "&File"), &property(7, &[])]),
         &up,
-        &record("mnuOpen", None, 19, &[&caption(3, "&Open..."), &property(8, &15u16.to_le_bytes())]),
+        &record(5, "mnuOpen", None, 19, &[&caption(3, "&Open..."), &property(8, &15u16.to_le_bytes())]),
         &next,
         &end,
     ];
@@ -159,6 +201,139 @@ fn control(w: &mut Writer, object: &str, name: &str, events: u32, count: u16, ha
     w.table(&sink, 0x18 + 4 * usize::from(count), &handlers);
 }
 
+/// The texts and tables of `method`.
+fn constants(w: &mut Writer) {
+    w.constant("Total: ");
+    w.constant("Visible");
+    // What the errors of the method need, and the place of `failed`.
+    w.table("errors", 0x14, &[(0, Value::Long(0x10)), (0x10, Value::At("places of errors"))]);
+    w.table("places of errors", 0xc, &[(4, Value::Long(1)), (8, Value::At("failed"))]);
+    w.table("CommandButton", 16, &[(0, Value::Long(0x33ad_4ef1)), (4, Value::Long(0x11cf_6699)), (8, Value::Long(0xaa00_0cb7)), (12, Value::Long(0x93d3_6000))]);
+}
+
+/// A method with what the compiler adds everywhere. Its source:
+///
+/// ```text
+/// On Error GoTo failed
+/// cmdGo.Caption = "Total: " & CStr(count)
+/// other.Visible = True
+/// count = CLng(size)
+/// count = Total()
+/// Exit Sub
+/// failed:
+/// count = 7
+/// ```
+fn method(w: &mut Writer) {
+    use Code::{Address, Bytes, Here, Library};
+    let code = [
+        // push ebp; mov ebp, esp; sub esp, 0x14; push ...; mov eax, fs:[0]; push eax; mov fs:[0], esp
+        Bytes(&[0x55, 0x8b, 0xec, 0x83, 0xec, 0x14, 0x68]),
+        Address("runtime"),
+        Bytes(&[0x64, 0xa1, 0, 0, 0, 0, 0x50, 0x64, 0x89, 0x25, 0, 0, 0, 0]),
+        // sub esp, 0x20; push ebx; push esi; push edi; mov [ebp-0x14], esp; mov [ebp-0x10], ...
+        Bytes(&[0x83, 0xec, 0x20, 0x53, 0x56, 0x57, 0x89, 0x65, 0xec, 0xc7, 0x45, 0xf0]),
+        Address("errors"),
+        // xor edi, edi; mov [ebp-8], edi; mov esi, [ebp+8]; the variables: 0; push 1
+        Bytes(&[0x33, 0xff, 0x89, 0x7d, 0xf8, 0x8b, 0x75, 8, 0x89, 0x7d, 0xdc, 0x89, 0x7d, 0xd8, 0x89, 0x7d, 0xd4, 0x89, 0x7d, 0xd0, 0x6a, 1]),
+        Library("OnError"),
+        // mov eax, [esi]; push esi; call [eax+0x304]; push eax; lea ecx, [ebp-0x2c]; push ecx
+        Bytes(&[0x8b, 0x06, 0x56, 0xff, 0x90, 0x04, 0x03, 0, 0, 0x50, 0x8d, 0x4d, 0xd4, 0x51]),
+        Library("ObjSet"),
+        // mov ebx, eax; push ...
+        Bytes(&[0x8b, 0xd8, 0x68]),
+        Address("L\"Total: \""),
+        // push [esi+0x34]
+        Bytes(&[0xff, 0x76, 0x34]),
+        Library("StrI4"),
+        // mov edx, eax; lea ecx, [ebp-0x28]
+        Bytes(&[0x8b, 0xd0, 0x8d, 0x4d, 0xd8]),
+        Library("StrMove"),
+        Bytes(&[0x50]),
+        Library("StrCat"),
+        // mov edx, eax; lea ecx, [ebp-0x24]
+        Bytes(&[0x8b, 0xd0, 0x8d, 0x4d, 0xdc]),
+        Library("StrMove"),
+        // mov ecx, [ebx]; push eax; push ebx; call [ecx+0x54]; fnclex; cmp eax, edi; jge +15; push 0x54; push ...
+        Bytes(&[0x8b, 0x0b, 0x50, 0x53, 0xff, 0x51, 0x54, 0xdb, 0xe2, 0x3b, 0xc7, 0x7d, 15, 0x6a, 0x54, 0x68]),
+        Address("CommandButton"),
+        // push ebx; push eax
+        Bytes(&[0x53, 0x50]),
+        Library("HresultCheckObj"),
+        // lea ecx, [ebp-0x24]; push ecx; lea edx, [ebp-0x28]; push edx; push 2
+        Bytes(&[0x8d, 0x4d, 0xdc, 0x51, 0x8d, 0x55, 0xd8, 0x52, 0x6a, 2]),
+        Library("FreeStrList"),
+        // add esp, 12; lea ecx, [ebp-0x2c]
+        Bytes(&[0x83, 0xc4, 12, 0x8d, 0x4d, 0xd4]),
+        Library("FreeObj"),
+        // sub esp, 16; mov ecx, esp; mov [ecx], 11; mov [ecx+8], -1; push ...
+        Bytes(&[0x83, 0xec, 16, 0x8b, 0xcc, 0xc7, 0x01, 11, 0, 0, 0, 0xc7, 0x41, 8, 0xff, 0xff, 0xff, 0xff, 0x68]),
+        Address("L\"Visible\""),
+        // push [esi+0x3c]
+        Bytes(&[0xff, 0x76, 0x3c]),
+        Library("LateMemSt"),
+        // fld dword [esi+0x38]
+        Bytes(&[0xd9, 0x46, 0x38]),
+        Library("FpI4"),
+        // mov [esi+0x34], eax; mov eax, [esi]; lea ecx, [ebp-0x30]; push ecx; push esi; call [eax+0x6f8]
+        Bytes(&[0x89, 0x46, 0x34, 0x8b, 0x06, 0x8d, 0x4d, 0xd0, 0x51, 0x56, 0xff, 0x90, 0xf8, 6, 0, 0]),
+        // cmp eax, edi; jge +18; push 0x6f8; push ...
+        Bytes(&[0x3b, 0xc7, 0x7d, 18, 0x68, 0xf8, 6, 0, 0, 0x68]),
+        Address("frmMain.names"),
+        // push esi; push eax
+        Bytes(&[0x56, 0x50]),
+        Library("HresultCheckObj"),
+        // mov eax, [ebp-0x30]; mov [esi+0x34], eax; jmp +10
+        Bytes(&[0x8b, 0x45, 0xd0, 0x89, 0x46, 0x34, 0xeb, 10]),
+        Here("failed"),
+        // mov eax, [ebp+8]; mov [eax+0x34], 7
+        Bytes(&[0x8b, 0x45, 8, 0xc7, 0x40, 0x34, 7, 0, 0, 0]),
+        Library("ExitProc"),
+        // What is freed at the end is a function inside the function: push ...; lea ecx, [ebp-0x2c]
+        Bytes(&[0x68]),
+        Address("end of the method"),
+        Bytes(&[0x8d, 0x4d, 0xd4]),
+        Library("FreeObj"),
+        Bytes(&[0xc3]),
+        Here("end of the method"),
+        // mov ecx, [ebp-0x1c]; pop edi; pop esi; mov fs:[0], ecx; pop ebx; mov esp, ebp; pop ebp; ret 4
+        Bytes(&[0x8b, 0x4d, 0xe4, 0x5f, 0x5e, 0x64, 0x89, 0x0d, 0, 0, 0, 0, 0x5b, 0x8b, 0xe5, 0x5d, 0xc2, 4, 0]),
+    ];
+    w.code("private", &code);
+}
+
+/// Many values with the same code: a table of bytes says which case each one
+/// is, and a second table where its code is. Its source:
+///
+/// ```text
+/// Select Case value
+/// Case 10, 12, 13: total = 1
+/// Case 14: total = 2
+/// End Select
+/// ```
+fn choice(w: &mut Writer) {
+    use Code::{Address, Bytes, Here};
+    let code = [
+        // push ebp; mov ebp, esp; mov eax, [ebp+12]; add eax, -10; cmp eax, 4; ja +37
+        Bytes(&[0x55, 0x8b, 0xec, 0x8b, 0x45, 12, 0x83, 0xc0, 0xf6, 0x83, 0xf8, 4, 0x77, 37]),
+        // xor ecx, ecx; mov cl, [eax+...]; jmp [ecx*4+...]
+        Bytes(&[0x33, 0xc9, 0x8a, 0x88]),
+        Address("cases"),
+        Bytes(&[0xff, 0x24, 0x8d]),
+        Address("places of cases"),
+        Here("first case"),
+        Bytes(&[0xc7, 0x05, 0x00, 0x18, 0x40, 0x00, 1, 0, 0, 0, 0xeb, 10]),
+        Here("second case"),
+        Bytes(&[0xc7, 0x05, 0x00, 0x18, 0x40, 0x00, 2, 0, 0, 0]),
+        Here("no case"),
+        // xor eax, eax; pop ebp; ret 8
+        Bytes(&[0x33, 0xc0, 0x5d, 0xc2, 8, 0]),
+    ];
+    w.code("Counter_let_Value", &code);
+    w.addresses("places of cases", &["first case", "second case", "no case"]);
+    w.at("cases");
+    w.bytes.extend([0, 2, 0, 0, 1]);
+}
+
 /// Makes the program, and gives the address of each function by its name. With
 /// `native`, it has machine code; without, the code of the runtime.
 pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
@@ -167,6 +342,8 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     for text in ["Accounts", "frmMain", "modTools", "Counter", "Form", "cmdGo", "optKind", "mnuOpen", "Total", "Value", "MSVBVM60.DLL"] {
         w.text(text);
     }
+
+    constants(&mut w);
 
     // The code: push ebp; mov ebp, esp ... pop ebp; ret n
     const ENTER: Code = Code::Bytes(&[0x55, 0x8b, 0xec]);
@@ -178,11 +355,11 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     w.code("frmMain_optKind_Click", &[ENTER, Code::Bytes(&store(2)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
     w.code("frmMain_mnuOpen_Click", &[ENTER, Code::Bytes(&store(3)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(1))]);
     w.code("frmMain_Total", &[ENTER, Code::Bytes(&store(4)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
-    w.code("private", &[ENTER, Code::Bytes(&store(5)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(1))]);
+    method(&mut w);
     w.code("modTools_Main", &[ENTER, Code::Bytes(&[0x6a, 9]), Code::Call("helper"), Code::Bytes(&[0x5d, 0xc3])]);
     w.code("helper", &[ENTER, Code::Bytes(&[0x8b, 0x45, 8, 0x01, 0x05, 0x00, 0x18, 0x40, 0x00]), Code::Bytes(&leave(1))]);
     w.code("Counter_get_Value", &[ENTER, Code::Bytes(&store(6)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
-    w.code("Counter_let_Value", &[ENTER, Code::Bytes(&store(7)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
+    choice(&mut w);
     w.code("empty_procedure", &[Code::Bytes(&[0x33, 0xc0, 0xc2, 4, 0])]);
     w.code("end code", &[]);
 
@@ -218,11 +395,11 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
 
     // The names of what is public, and the place of each one in its object.
     w.table("frmMain.names", 4, &[(0, Text("Total"))]);
-    w.table("Total", 0x20, &[(2, Short(0x6f8))]);
+    w.table("Total", 0x24, &[(0, Short(0x104)), (2, Short(0x6f8)), (0x20, Long(0x2800))]);
     w.addresses("frmMain.types", &["Total"]);
     w.table("Counter.names", 8, &[(0, Text("Value")), (4, Text("Value"))]);
     w.table("get Value", 0x20, &[(0, Short(1)), (2, Short(0x1c))]);
-    w.table("let Value", 0x20, &[(0, Short(2)), (2, Short(0x20))]);
+    w.table("let Value", 0x24, &[(0, Short(6)), (2, Short(0x20)), (0x20, Long(0x800))]);
     w.addresses("Counter.types", &["get Value", "let Value"]);
     w.table("frmMain.private", 0x40, &[(0x18, At("frmMain.types"))]);
     w.table("Counter.private", 0x40, &[(0x18, At("Counter.types"))]);
@@ -262,7 +439,11 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     w.addresses.push((w.bytes.len(), "header".into()));
     w.bytes.extend([0; 4]);
     w.relative(0xe8, "runtime");
-    w.table("imported", 8, &[(0, Long(0x8000_0000 | 100))]);
+    w.at("imported");
+    for (name, number) in LIBRARY {
+        w.table(name, 4, &[(0, Long(0x8000_0000 | number))]);
+    }
+    w.bytes.extend([0; 4]);
     w.table("import table", 40, &[]);
     let imports = w.bytes.len() - 40;
     let (mut content, places) = w.finish();

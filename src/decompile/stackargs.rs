@@ -7,6 +7,7 @@
 use super::Context;
 use super::build::{Known, called_import};
 use super::ir::*;
+use super::signature::Place;
 use crate::image::{Abi, Format};
 use crate::model::Function;
 use crate::x64::*;
@@ -41,7 +42,8 @@ fn removed_by(cx: &Context, f: &Function, depth: u32) -> Option<i64> {
     }
 }
 
-fn stack_change(i: &Insn) -> Option<i64> {
+/// What an instruction adds to the stack pointer.
+pub fn stack_change(i: &Insn) -> Option<i64> {
     match (i.name, &i.operands[..]) {
         ("add", [Operand::Reg(r), Operand::Imm(n)]) if r.num == RSP => Some(*n),
         ("sub", [Operand::Reg(r), Operand::Imm(n)]) if r.num == RSP => Some(-*n),
@@ -114,6 +116,9 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     if image.abi != Abi::X86 {
         return Cleanup::default();
     }
+    if let Some(slots) = cx.calls.members.get(&call.addr).and_then(|s| s.slots(4)) {
+        return Cleanup { removed: 4 * slots as i64, limit: Some(slots) };
+    }
     let own = target.and_then(|t| cx.program.functions.get(&t)).filter(|f| f.forwards.is_none());
     if let Some(removed) = own.and_then(|f| removed_by(cx, f, 4)) {
         return Cleanup { removed, limit: (removed > 0).then_some(removed as usize / 4) };
@@ -136,8 +141,12 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
             return Cleanup { removed, limit: Some(removed as usize / 4) };
         }
         if let Some(s) = cx.library(name).filter(|s| !s.variadic) {
-            let slots: usize = s.params.iter().map(|p| usize::from(p.size.div_ceil(4))).sum();
+            let slots: usize = s.params.iter().filter(|p| matches!(p.place, Place::Stack(_))).map(|p| usize::from(p.size.div_ceil(4))).sum();
             return Cleanup { removed: 4 * slots as i64, limit: Some(slots) };
+        }
+        // Only the caller knows how many arguments there are.
+        if cx.objects().is_some() && cx.library(name).is_some_and(|s| s.variadic) {
+            return caller;
         }
     }
     // GCC takes back the room the called function removed.

@@ -16,8 +16,10 @@ mod graph;
 mod hidden;
 mod imports;
 pub mod ir;
+mod lifetimes;
 mod lift;
 mod links;
+mod objects;
 mod optimize;
 mod pairs;
 mod reactions;
@@ -42,6 +44,7 @@ use crate::arm64::{Op, LAST};
 use crate::ctype::{CType, Prototype};
 use crate::image::{Abi, Format};
 use crate::model::{Function, Program};
+use crate::objects::{is_variant, VARIANT_SIZE};
 use crate::x64::Insn;
 use build::{NamedSlot, StackObject};
 use ir::*;
@@ -55,14 +58,18 @@ pub struct Context<'a> {
     changes: BTreeMap<u64, u128>,
     /// Functions that leave their result on the x87 stack, or not, once known.
     x87_results: BTreeMap<u64, bool>,
-    /// Imports called through a copy of their pointer, by address of the call.
-    imports: BTreeMap<u64, String>,
+    /// What calls through a pointer reach.
+    calls: imports::Calls,
+    /// Global variables that always have an object, with its class.
+    instances: BTreeMap<u64, usize>,
 }
 
 impl Context<'_> {
     fn library(&self, name: &str) -> Option<Signature> {
         let p = self.program.pack.prototype(name, &self.program.image)?;
-        Some(Signature::from_prototype(p, self.program.image.abi))
+        let mut s = Signature::from_prototype(p, self.program.image.abi);
+        s.start_in_registers(self.program.pack.in_registers(name));
+        Some(s)
     }
 
     /// Largest alignment of a number inside a structure.
@@ -84,6 +91,30 @@ impl Context<'_> {
     /// Signature from the symbols, unless the code shows that the compiler
     /// passes the parameters in another way.
     fn described(&self, addr: u64, facts: &Facts) -> Option<Signature> {
+        let method = self.method(addr, facts).filter(|_| !self.program.is_declared(addr));
+        method.or_else(|| self.described_by_symbols(addr, facts))
+    }
+
+    /// Signature of a function that belongs to an object.
+    fn method(&self, addr: u64, facts: &Facts) -> Option<Signature> {
+        let (objects, d) = (self.objects()?, self.described_method(addr)?);
+        let class = d.class?;
+        let mut params = vec![objects.reference(class)];
+        params.extend(d.params.iter().map(|p| p.1.clone()));
+        let p = Prototype { name: String::new(), result: CType::Void, params, variadic: false };
+        let mut s = Signature::from_prototype(p, self.program.image.abi);
+        if !d.complete {
+            let own = |seen: &&Param| s.params.iter().all(|p| p.place != seen.place);
+            let more: Vec<Param> = facts.params.iter().filter(own).cloned().collect();
+            if let Some(p) = &mut s.prototype {
+                p.params.extend(more.iter().map(|q| CType::Int(q.size, true)));
+            }
+            s.params.extend(more);
+        }
+        Some(s)
+    }
+
+    fn described_by_symbols(&self, addr: u64, facts: &Facts) -> Option<Signature> {
         // The user knows better than what the code seems to read.
         let standard = self.program.is_standard(addr) || self.program.is_declared(addr);
         if !standard {
@@ -124,6 +155,15 @@ impl Context<'_> {
         (more > 0 && !s.variadic).then(|| format!("0x{addr:x}: {name} seems to read more parameters than its declaration has: {more} more"))
     }
 
+    /// Whether a call receives a number at the top of the x87 stack.
+    fn takes_float(&self, call: &Insn, target: Option<u64>) -> bool {
+        let import = match target {
+            Some(t) => self.program.functions.get(&t).and_then(|f| f.forwards.clone()),
+            None => build::called_import(self, call),
+        };
+        import.is_some_and(|n| self.program.pack.takes_float(&n))
+    }
+
     /// Whether a call leaves a result on the x87 stack, when it is known.
     fn float_result(&self, call: &Insn, target: Option<u64>) -> Option<bool> {
         let import = match target {
@@ -145,13 +185,17 @@ impl Context<'_> {
                 return Some(size);
             }
         }
+        let known = |a: &u64| self.signatures.get(a)?.params.get(index)?.extent;
         match (&call.callee, call.declared(index)) {
+            (Callee::Member { function: Some(a), .. }, t) if !matches!(t, Some(CType::Pointer(_))) => known(a),
+            (_, Some(CType::Pointer(t))) if is_variant(t) => Some(u64::from(VARIANT_SIZE)),
+            (Callee::Member { .. }, None) => Some(u64::from(self.program.image.abi.word())),
             (_, Some(CType::Pointer(t))) => match **t {
                 CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),
                 CType::Pointer(_) => Some(u64::from(self.program.image.abi.word())),
                 _ => None,
             },
-            (Callee::Address(a), _) => self.signatures.get(a)?.params.get(index)?.extent,
+            (Callee::Address(a), _) => known(a),
             _ => None,
         }
     }
@@ -229,8 +273,13 @@ impl<'a> Decompiler<'a> {
     pub fn new(program: &'a Program, only: Option<&BTreeSet<u64>>) -> Decompiler<'a> {
         let order = callees_first(program, only);
         let changes = build::changed_registers(program, &order);
-        let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), imports: BTreeMap::new() };
-        cx.imports = order.iter().flat_map(|a| imports::through_pointers(&cx, &program.functions[a])).collect();
+        let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new() };
+        cx.instances = objects::instances(&cx, order.iter().map(|a| &program.functions[a]));
+        for addr in &order {
+            let mut found = imports::through_pointers(&cx, &program.functions[addr]);
+            cx.calls.imports.append(&mut found.imports);
+            cx.calls.members.append(&mut found.members);
+        }
         if program.image.abi == Abi::X86 {
             for addr in &order {
                 let returns = x87::depths(&program.functions[addr], &cx).returns;
@@ -706,7 +755,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
                 let float = matches!(place, Place::Register(r) if r >= VECTOR) || var.is_some_and(|v| func.vars[v].float);
                 let saved = built.save_order.iter().find(|s| Place::Register(s.0) == place).map(|s| s.1);
                 let size = var.map(|v| func.vars[v].size).or(saved).unwrap_or(abi.word());
-                params.push(Param { place, size, float, extent: var.and_then(|v| pointer_extent(&func, v)) });
+                params.push(Param { place, size, float, extent: var.and_then(|v| if func.loose { value_extent(cx, &func, v) } else { pointer_extent(&func, v) }) });
                 param_vars.push(var);
             }
         }
@@ -1191,6 +1240,38 @@ fn parameter_places(
     out.extend(registers.into_iter().map(Place::Register));
     out.extend((0..stack).map(Place::Stack));
     out
+}
+
+/// Size of the value behind an address, in a program where functions only use
+/// it during the call: the furthest part that something uses.
+fn value_extent(cx: &Context, func: &Func, v: VarId) -> Option<u64> {
+    if func.vars[v].size != func.word || func.vars[v].float {
+        return None;
+    }
+    let mut extent = u64::from(func.word);
+    let mut fixed = true;
+    let offset = |e: &Expr| match e {
+        Expr::Var(x) if *x == v => Some(0),
+        Expr::Bin(Bin::Add, _, x, c) if **x == Expr::Var(v) => c.as_const(),
+        _ => None,
+    };
+    let mut note = |addr: &Expr, size: u64| match offset(addr) {
+        Some(at) => extent = extent.max(at.saturating_add(size)),
+        None => fixed &= !matches!(addr, Expr::Bin(Bin::Add, _, x, _) if x.any(&mut |e| *e == Expr::Var(v))),
+    };
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| match e {
+            Expr::Load { addr, size, .. } => note(addr, (*size).into()),
+            Expr::Call(c) => c.args.iter().enumerate().for_each(|(i, a)| note(a, cx.argument_extent(c, i).unwrap_or(0))),
+            _ => {}
+        })
+    });
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Store { addr, size, .. } = s {
+            note(addr, (*size).into());
+        }
+    }
+    (fixed && extent < 1 << 20).then_some(extent)
 }
 
 /// Size of the memory behind a pointer, when it is only read and written at

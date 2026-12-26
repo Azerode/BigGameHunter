@@ -5,11 +5,12 @@ use super::lift::{Flow, Lifter};
 use super::signature::*;
 use super::simplify::simplify;
 use super::stackargs::{self, Outgoing};
-use super::{pairs, Context, x87};
+use super::{lifetimes, objects, pairs, Context, x87};
 use crate::arm64::{self, Addresses, Op};
 use crate::ctype::CType;
 use crate::image::{Abi, Format};
 use crate::model::{Function, Program, IMPORTED};
+use crate::objects::{variant, Meaning, VARIANT_SIZE};
 use crate::symbols::FrameBase;
 use crate::x64::{Insn, Operand, RegClass, RAX, RBP, RDX, RSP};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,7 +42,7 @@ pub struct Built {
 }
 
 pub fn build(source: &Function, cx: &Context) -> Built {
-    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
+    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some() };
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
@@ -58,6 +59,16 @@ pub fn build(source: &Function, cx: &Context) -> Built {
     if func.word == 4 {
         stackargs::forget_alignment(&mut func);
     }
+    if func.loose {
+        // The code tests the errors of the coprocessor, even when it did nothing.
+        func.blocks[0].stmts.insert(0, Stmt::Assign(FP_STATUS, Expr::int(0, 2), Origins::default()));
+    }
+    let handlers = (0..func.blocks.len()).filter(|b| source.handlers.values().any(|a| *a == func.blocks[*b].addr)).collect();
+    let mut kept = BTreeSet::new();
+    if objects::simplify(cx, &mut func, &handlers) {
+        remove_dead_assignments(&mut func);
+        kept = lifetimes::separate(cx, &mut func, &handlers);
+    }
     remove_dead_assignments(&mut func);
     if func.word == 4 {
         stackargs::drop_unread_addresses(&mut func, cx.program.image.got);
@@ -71,7 +82,7 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         drop_debug_fill(&mut func);
     }
     func.named = locals.iter().map(|l| l.start).collect();
-    let (objects, stack_params) = promote_slots(cx, &mut func, &locals);
+    let (objects, stack_params) = promote_slots(cx, &mut func, &locals, &kept);
     Built { func, objects, locals, stack_params, save_order }
 }
 
@@ -358,7 +369,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
         let source = &program.functions[&addr];
-        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
+        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false };
         (0..LOCATIONS).for_each(|n| {
             func.new_var(func.word, Origin::Register(n as u8));
         });
@@ -411,6 +422,8 @@ struct PendingCall {
     tail: bool,
     /// Most argument slots, when something tells it.
     limit: Option<usize>,
+    /// The function removes exactly that many.
+    exact: bool,
 }
 
 /// Whether execution continues after a call.
@@ -501,7 +514,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 }
             }
             let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
-                let (callee, signature, name) = resolve_callee(cx, insn, target, pointer);
+                let (callee, mut signature, name) = resolve_callee(cx, insn, target, pointer);
                 let cleanup = stackargs::cleanup(cx, source, insn, target, name.as_deref());
                 let on_x87 = depths.results.contains(&insn.addr);
                 let prepared = if signature.is_none() && abi != Abi::X86 {
@@ -518,10 +531,15 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 if name.as_ref().is_some_and(|n| cx.program.pack.is_invisible(n)) {
                     // Stack probes keep every register, and so does the rest in practice.
                     // The one of Microsoft compilers for x86 also reserves the memory.
-                    if abi == Abi::X86 && name.as_ref().is_some_and(|n| n == "__chkstk") {
+                    if abi == Abi::X86 && name.as_ref().is_some_and(|n| cx.program.pack.reserves_stack(n)) {
                         lifter.set(RSP as usize, Expr::bin(Bin::Sub, 4, Expr::Var(RSP as usize), Expr::Var(RAX as usize)));
                     }
                     return;
+                }
+                let taken = name.as_ref().filter(|n| cx.program.pack.takes_float(n)).and_then(|_| lifter.take_st());
+                if let (Some(top), Some(s)) = (taken, &mut signature) {
+                    s.params = vec![Param { place: Place::Register(top), size: 8, float: true, extent: None }];
+                    s.prototype.iter_mut().for_each(|p| p.params = vec![CType::Float(8)]);
                 }
                 let certain = signature.as_ref().is_some_and(|s| s.prototype.is_some());
                 let returns = signature.as_ref().and_then(|s| s.returns).unwrap_or(Returns::Unknown);
@@ -535,11 +553,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     Returns::Int(s) => (s, false),
                     _ => (abi.word(), false),
                 };
-                let call = Call { site: insn.addr, callee, args: Vec::new(), types: Vec::new(), guessed_from: 0, size, float };
+                let call = Call { site: insn.addr, callee, args: Vec::new(), types: Vec::new(), guessed_from: 0, size, float, result: None };
                 let call = Expr::Call(Box::new(call));
                 let result = lifter.func.new_var(size, Origin::Temp);
                 lifter.func.vars[result].float = float;
-                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail, limit: cleanup.limit });
+                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail, limit: cleanup.limit, exact: cleanup.removed > 0 });
                 lifter.stmts.push(if returns == Returns::Nothing {
                     Stmt::Eval(call, Origins::default())
                 } else {
@@ -612,6 +630,16 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     if !source.code.contains_key(&next) || !returns(cx, insn, target) {
                         break;
                     }
+                    // Goes on now, and comes back here when an error happens.
+                    if let (Some(handler), Some(next)) = (source.handlers.get(&at).and_then(|t| block_of(*t)), block_of(next)) {
+                        term = Term::Branch(Expr::bin(Bin::Ne, 4, Expr::Var(RAX as usize), Expr::int(0, 4)), handler, next);
+                        break;
+                    }
+                }
+                Flow::Return if source.detours.get(&at).is_some_and(|t| index.contains_key(t)) => {
+                    lifter.move_stack(4);
+                    term = Term::Jump(index[&source.detours[&at]]);
+                    break;
                 }
                 Flow::Return => {
                     term = Term::Return(results());
@@ -638,6 +666,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                             .enumerate()
                             .filter_map(|(i, t)| Some((i as i64, block_of(*t)?)))
                             .collect();
+                        lifter.func.maps.extend(table.map.clone());
                         if let Some(&(_, last)) = cases.last() {
                             term = Term::Switch(e, cases, last);
                         }
@@ -673,7 +702,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
 pub fn called_import(cx: &Context, insn: &Insn) -> Option<String> {
     match insn.operands.first() {
         Some(Operand::Mem(m)) if m.rip => cx.program.import_at(m.disp as u64).map(str::to_string),
-        _ => cx.imports.get(&insn.addr).cloned(),
+        _ => cx.calls.imports.get(&insn.addr).cloned(),
     }
 }
 
@@ -711,6 +740,11 @@ fn resolve_callee(
     }
     if let Some(name) = called_import(cx, insn) {
         return (Callee::Import(name.clone()), cx.library(&name), Some(name));
+    }
+    if let (Some(site), Some(objects)) = (cx.calls.members.get(&insn.addr), cx.objects()) {
+        let class = site.class.map_or("object", |c| &objects.classes[c].name);
+        let signature = site.member.as_ref().map(|m| Signature::from_prototype(m.prototype(class), cx.program.image.abi));
+        return (site.callee(), signature, None);
     }
     let pointer = pointer.unwrap_or(Expr::Unknown(cx.program.image.abi.word(), 0));
     (Callee::Pointer(Box::new(pointer)), None, None)
@@ -958,7 +992,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
             if let Some(p) = pending.iter_mut().find(|p| p.block == b && p.stmt == i) {
                 let (Stmt::Assign(_, Expr::Call(call), _) | Stmt::Eval(Expr::Call(call), _)) = s else { continue };
                 if abi == Abi::X86 && p.signature.is_none() {
-                    prepare_stack(p, &outgoing, &state);
+                    prepare_stack(p, &outgoing, &state, func.loose);
                 }
                 fill_arguments(cx, abi, call, p, &state, &outgoing);
                 call.args.iter().for_each(|a| computed(a, &state, &written, got, &mut from));
@@ -993,7 +1027,17 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
             if let Stmt::Assign(v, _, from) = s {
                 written.insert(*v, from.clone());
             }
-            if let Stmt::Assign(v, e, _) = s {
+            if let (Stmt::Store { value, .. }, Some(_)) = (&mut *s, cx.objects()) {
+                // The type of a variant can come from a register.
+                if let Some(Known::Const(c)) = evaluate(value, &state, word) {
+                    *value = Expr::int(c, func.size_of(value));
+                }
+            }
+            if let Stmt::Assign(v, e @ Expr::Call(_), _) = s {
+                let Expr::Call(call) = e else { continue };
+                let to = objects::returned_address(cx, call).and_then(|i| call.args.get(i));
+                state.set(*v, to.and_then(|to| evaluate(to, &state, word)));
+            } else if let Stmt::Assign(v, e, _) = s {
                 let known = evaluate(e, &state, word);
                 match known {
                     Some(Known::Stack(k)) => *e = Expr::Stack(k),
@@ -1063,7 +1107,7 @@ fn substitute(e: &mut Expr, state: &State, word: u8, got: Option<u64>) {
 
 /// Decides which values written to the stack are arguments of a call to a
 /// function nothing is known about.
-fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State) {
+fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State, loose: bool) {
     let Some(Known::Stack(top)) = state[RSP as usize] else { return };
     let top = top + if p.tail { 4 } else { 0 };
     let mut slot = 0;
@@ -1073,6 +1117,9 @@ fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State) {
         params.push(Param { place: Place::Stack(slot), size, float: size == 8, extent: None });
         slot += usize::from(size / 4);
     }
+    // The code can check something between two arguments.
+    let missing = p.limit.filter(|_| loose && p.exact).unwrap_or(0).saturating_sub(slot);
+    params.extend((slot..slot + missing).map(|n| Param { place: Place::Stack(n), size: 4, float: false, extent: None }));
     p.signature = Some(Signature { params, ..Signature::default() });
 }
 
@@ -1087,6 +1134,10 @@ fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, stat
         Place::Stack(n) => {
             let distance = (n as u64 + u64::from(tail)) * u64::from(word);
             let addr = Expr::bin(Bin::Add, word, Expr::Var(RSP as usize), Expr::int(distance, word));
+            // A variant is followed by its address.
+            if abi == Abi::X86 && size == VARIANT_SIZE {
+                return addr;
+            }
             let bits = Expr::load(addr, size);
             if float { Expr::cast(Cast::BitsToFloat, size, size, bits) } else { bits }
         }
@@ -1113,6 +1164,9 @@ fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, stat
     }
 }
 
+/// More than any call of a source has.
+const MOST_VALUES: u64 = 60;
+
 fn call_arguments(
     cx: &Context,
     abi: Abi,
@@ -1135,6 +1189,29 @@ fn call_arguments(
         call.types = vec![CType::Void; signature.params.len()];
     }
     if !signature.variadic {
+        return;
+    }
+    let last = signature.params.last();
+    let meaning = p.name.as_deref().and_then(|n| cx.program.pack.meaning(n));
+    if let (Some(Meaning::Free { list: true }), Some(Param { place: Place::Stack(slot), .. })) = (meaning, last) {
+        if let Some(Known::Const(n)) = last.and_then(|q| known_at(q.place)).filter(|n| matches!(n, Known::Const(n) if *n <= MOST_VALUES)) {
+            call.args.extend((1..=n as usize).map(|i| argument(Place::Stack(slot + i), 4, false)));
+            call.guessed_from = call.args.len();
+        }
+        return;
+    }
+    let counted = p.name.as_deref().and_then(|n| cx.program.pack.meaning(n)).filter(|m| m.has_values());
+    if let (Some(_), Some(Param { place: Place::Stack(slot), .. })) = (counted, last) {
+        // The last parameter tells how many variants follow it.
+        let count = match last.and_then(|q| known_at(q.place)) {
+            Some(Known::Const(n)) if n <= MOST_VALUES => n as usize,
+            _ => 0,
+        };
+        for i in 0..count {
+            call.args.push(argument(Place::Stack(slot + 1 + 4 * i), VARIANT_SIZE, false));
+            call.types.push(variant());
+        }
+        call.guessed_from = call.args.len();
         return;
     }
     // The format string gives the number and types of the other arguments.
@@ -1352,7 +1429,8 @@ fn remove_guard(func: &mut Func) -> Option<i64> {
     Some(slot)
 }
 
-fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
+/// `kept` are the slots that must stay in memory.
+fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTreeSet<i64>) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
     let guard = remove_guard(func);
     let frame_end = entry_stack(cx.program.image.abi);
     let escapes = collect_escapes(cx, func);
@@ -1377,7 +1455,9 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<St
             overlaps = true;
             end = end.max(k2 + i64::from(s2.sizes.last().copied().unwrap_or(1)));
         }
-        if partial_write || overlaps {
+        // Such code never reads more than it wrote.
+        let partial_write = partial_write && (!func.loose || escapes.contains_key(&k));
+        if partial_write || overlaps || kept.contains(&k) {
             objects.push(StackObject { start: k, end });
         }
     }
@@ -1489,8 +1569,12 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot]) -> (Vec<St
     });
     for b in &mut func.blocks {
         for s in &mut b.stmts {
-            if let Stmt::Store { addr: Expr::Stack(k), value, from, .. } = s {
+            if let Stmt::Store { addr: Expr::Stack(k), value, from, size, float } = s {
                 if let Some(&v) = variables.get(k) {
+                    if *size < sizes[k] {
+                        let bits = if *float { Expr::cast(Cast::FloatToBits, *size, *size, value.clone()) } else { value.clone() };
+                        *value = Expr::cast(Cast::Zext, *size, sizes[k], bits);
+                    }
                     *s = Stmt::Assign(v, value.clone(), from.clone());
                 }
             }

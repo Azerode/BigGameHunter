@@ -86,6 +86,9 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
             let target = i.target();
             let leaves = i.name == "jmp" && !target.is_some_and(|t| source.code.contains_key(&t));
             if i.name == "call" || leaves && !source.switches.contains_key(&i.addr) {
+                if cx.takes_float(i, target) {
+                    depth = depth.saturating_sub(1);
+                }
                 let result = cx.float_result(i, target).unwrap_or_else(|| takes_result(source, i, depth));
                 if result {
                     out.results.insert(at);
@@ -93,7 +96,9 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
                 }
                 out.returns |= leaves && result;
             }
-            if i.name == "ret" {
+            if let Some(&t) = source.detours.get(&at).or_else(|| source.handlers.get(&at)) {
+                queue.push((t, depth));
+            } else if i.name == "ret" {
                 out.returns |= depth > 0;
             }
             if let Some(table) = source.switches.get(&i.addr) {
@@ -112,6 +117,13 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
 }
 
 impl Lifter<'_> {
+    /// Removes the top, and gives its place.
+    pub fn take_st(&mut self) -> Option<usize> {
+        let top = self.place(0);
+        self.pop_st();
+        top
+    }
+
     /// Location of the register `n` places below the top.
     fn place(&self, n: u8) -> Option<usize> {
         self.depth.checked_sub(n + 1).map(|p| FP_STACK + p as usize)
@@ -167,7 +179,7 @@ impl Lifter<'_> {
         let guessed_from = args.len();
         let types = vec![crate::ctype::CType::Float(8); args.len()];
         let callee = Callee::Import(name.to_string());
-        Expr::Call(Box::new(Call { site: self.at, callee, args, types, guessed_from, size: 8, float: true }))
+        Expr::Call(Box::new(Call { site: self.at, callee, args, types, guessed_from, size: 8, float: true, result: None }))
     }
 
     /// Returns false when the instruction is not supported.

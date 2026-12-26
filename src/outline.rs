@@ -3,6 +3,7 @@
 //! answer their events. A language pack fills it in.
 
 use crate::image::Image;
+use crate::objects::Objects;
 
 #[derive(Debug, Clone, Default)]
 pub struct Outline {
@@ -17,6 +18,8 @@ pub struct Outline {
     pub owners: Vec<(u64, u64, String)>,
     /// Why the code itself cannot be shown, when it is not machine code.
     pub unreadable: Option<String>,
+    /// The classes that the code uses.
+    pub objects: Objects,
 }
 
 /// A file of the source.
@@ -33,6 +36,8 @@ pub struct Part {
 pub struct Control {
     pub name: String,
     pub kind: String,
+    /// What the code calls it by in its form.
+    pub number: u8,
     /// Position among the controls that share the same name.
     pub index: Option<u16>,
     /// An item of a menu.

@@ -1,0 +1,673 @@
+# The members of the objects of the language, by their place in the table of
+# each object, for those whose place was checked with real programs.
+#
+# A title gives the name of a class and its identifier. A line such as
+# `a0 Text text` is a property: it is read at this place, and changed at the
+# next one. Brackets hold the type of its index. A line with parentheses is a
+# method with its parameters, and the type of its result after them. The last
+# line about a place wins.
+#
+# Derived from the property tables of the crate `visualbasic` 0.2.1, under the
+# Apache License 2.0 (see LICENSE-visualbasic next to this file). Changed: the
+# format, the places, the methods, and several names and types.
+
+[33ad4ed1-6699-11cf-b70c-00aa0060d393 PictureBox]
+48 Name text
+50 BackColor int
+58 Index short
+60 Picture Picture
+68 ForeColor int
+70 Left float
+78 Top float
+80 Width float
+88 Height float
+90 Enabled truth
+98 Visible truth
+a0 MousePointer short
+a8 FontName text
+b0 FontSize float
+b8 FontBold truth
+c0 FontItalic truth
+c8 FontStrikethru truth
+d0 FontUnderline truth
+d8 TabIndex short
+e0 hDC int
+e8 CurrentX float
+f0 CurrentY float
+f8 ScaleLeft float
+100 ScaleTop float
+108 ScaleWidth float
+110 ScaleHeight float
+118 ScaleMode short
+120 FontTransparent truth
+128 DrawStyle short
+130 DrawWidth short
+138 FillStyle short
+140 FillColor int
+148 DrawMode short
+150 AutoRedraw truth
+158 CausesValidation truth
+160 AutoSize truth
+168 BorderStyle short
+170 LinkTopic text
+178 LinkItem text
+180 LinkMode short
+188 Image Picture
+190 Parent object
+198 DragMode short
+1a0 DragIcon Picture
+1a8 LinkTimeout short
+1b0 TabStop truth
+1b8 Tag text
+1c0 hWnd int
+1c8 ClipControls truth
+1d0 HelpContextID int
+1d8 Align short
+1e0 IMEMode short
+1e8 DataSource text
+1f0 DataField text
+1f8 DataChanged truth
+200 MouseIcon Picture
+208 Negotiate truth
+210 Font Font
+218 WhatsThisHelpID int
+220 Appearance short
+228 Container object
+230 RightToLeft truth
+238 ToolTipText text
+240 OLEDragMode short
+248 OLEDropMode short
+250 DataMember text
+258 DataFormat object
+268 HasDC truth
+40 Picture variant
+26c SetFocus()
+
+[33ad4ed9-6699-11cf-b70c-00aa0060d393 Label]
+48 Name text
+50 Caption text
+58 Index short
+60 BackColor int
+68 ForeColor int
+70 Left float
+78 Top float
+80 Width float
+88 Height float
+90 Enabled truth
+98 Visible truth
+a0 MousePointer short
+a8 FontName text
+b0 FontSize float
+b8 FontBold truth
+c0 FontItalic truth
+c8 FontStrikethru truth
+d0 FontUnderline truth
+d8 TabIndex short
+e0 BorderStyle short
+e8 Alignment short
+f0 LinkTopic text
+f8 LinkItem text
+100 LinkMode short
+108 AutoSize truth
+110 Parent object
+118 DragMode short
+120 DragIcon Picture
+128 LinkTimeout short
+130 Tag text
+138 WordWrap truth
+140 BackStyle short
+148 DataSource text
+150 DataField text
+158 DataChanged truth
+160 MouseIcon Picture
+168 UseMnemonic truth
+170 Font Font
+178 WhatsThisHelpID int
+180 Appearance short
+188 Container object
+190 RightToLeft truth
+198 ToolTipText text
+1a0 OLEDropMode short
+1a8 DataMember text
+1b0 DataFormat object
+
+[33ad4ee1-6699-11cf-b70c-00aa0060d393 TextBox]
+48 Name text
+50 Index short
+58 BackColor int
+60 ForeColor int
+68 Left float
+70 Top float
+78 Width float
+80 Height float
+88 Enabled truth
+90 Visible truth
+98 MousePointer short
+a0 Text text
+a8 FontName text
+b0 FontSize float
+b8 FontBold truth
+c0 FontItalic truth
+c8 FontStrikethru truth
+d0 FontUnderline truth
+d8 TabIndex short
+e0 BorderStyle short
+e8 LinkTopic text
+f0 LinkItem text
+f8 LinkMode short
+100 MultiLine short
+108 ScrollBars short
+110 SelStart int
+118 SelLength int
+120 SelText text
+128 Parent object
+130 DragMode short
+138 DragIcon Picture
+140 LinkTimeout short
+148 TabStop truth
+150 Tag text
+158 PasswordChar text
+160 HideSelection truth
+168 Alignment short
+170 MaxLength int
+178 HelpContextID int
+180 hWnd int
+188 IMEMode short
+190 DataSource text
+198 DataField text
+1a0 DataChanged truth
+1a8 MouseIcon Picture
+1b0 Locked truth
+1b8 Font Font
+1c0 WhatsThisHelpID int
+1c8 Appearance short
+1d0 Container object
+1d8 RightToLeft truth
+1e0 ToolTipText text
+1e8 OLEDragMode short
+1f0 OLEDropMode short
+1f8 CausesValidation truth
+200 DataMember text
+208 DataFormat object
+204 SetFocus()
+
+[33ad4ee9-6699-11cf-b70c-00aa0060d393 Frame]
+48 Name text
+50 Caption text
+58 Index short
+60 BackColor int
+68 ForeColor int
+70 Left float
+78 Top float
+80 Width float
+88 Height float
+90 Enabled truth
+98 Visible truth
+a0 MousePointer short
+a8 FontName text
+b0 FontSize float
+b8 FontBold truth
+c0 FontItalic truth
+c8 FontStrikethru truth
+d0 FontUnderline truth
+d8 TabIndex short
+e0 Parent object
+e8 DragMode short
+f0 DragIcon Picture
+f8 Tag text
+100 hWnd int
+108 ClipControls truth
+110 HelpContextID int
+118 MouseIcon Picture
+120 Font Font
+128 WhatsThisHelpID int
+130 Appearance short
+138 Container object
+140 RightToLeft truth
+148 ToolTipText text
+150 OLEDropMode short
+158 BorderStyle short
+
+[33ad4ef1-6699-11cf-b70c-00aa0060d393 CommandButton]
+48 Name text
+50 Caption text
+58 Index short
+60 BackColor int
+68 Left float
+70 Top float
+78 Width float
+80 Height float
+88 Enabled truth
+90 Visible truth
+98 MousePointer short
+a0 FontName text
+a8 FontSize float
+b0 FontBold truth
+b8 FontItalic truth
+c0 FontStrikethru truth
+c8 FontUnderline truth
+d0 TabIndex short
+d8 Value short
+e0 Default truth
+e8 Cancel truth
+f0 Parent object
+f8 DragMode short
+100 DragIcon Picture
+108 TabStop truth
+110 Tag text
+118 hWnd int
+120 HelpContextID int
+128 MouseIcon Picture
+130 Font Font
+138 WhatsThisHelpID int
+140 Appearance short
+148 Container object
+150 RightToLeft truth
+158 Picture Picture
+160 DisabledPicture Picture
+168 DownPicture Picture
+170 ToolTipText text
+178 OLEDropMode short
+180 MaskColor int
+188 UseMaskColor truth
+190 Style short
+198 CausesValidation truth
+1a4 SetFocus()
+
+[33ad4ef9-6699-11cf-b70c-00aa0060d393 CheckBox]
+48 Name text
+50 Caption text
+58 Index short
+60 BackColor int
+68 ForeColor int
+70 Left float
+78 Top float
+80 Width float
+88 Height float
+90 Enabled truth
+98 Visible truth
+a0 MousePointer short
+a8 FontName text
+b0 FontBold truth
+b8 FontItalic truth
+c0 FontStrikethru truth
+c8 FontUnderline truth
+d0 FontSize float
+d8 TabIndex short
+e0 Value short
+e8 Parent object
+f0 DragMode short
+f8 DragIcon Picture
+100 TabStop truth
+108 Tag text
+110 Alignment short
+118 HelpContextID int
+120 hWnd int
+128 DataSource text
+130 DataField text
+138 DataChanged truth
+140 MouseIcon Picture
+148 Font Font
+150 WhatsThisHelpID int
+158 Appearance short
+160 Container object
+168 RightToLeft truth
+170 ToolTipText text
+178 Picture Picture
+180 DisabledPicture Picture
+188 DownPicture Picture
+190 Style short
+198 OLEDropMode short
+1a0 MaskColor int
+1a8 UseMaskColor truth
+1b0 CausesValidation truth
+1b8 DataMember text
+1c0 DataFormat object
+
+[33ad4f01-6699-11cf-b70c-00aa0060d393 OptionButton]
+48 Name text
+50 Caption text
+58 Index short
+60 BackColor int
+68 ForeColor int
+70 Left float
+78 Top float
+80 Width float
+88 Height float
+90 Enabled truth
+98 Visible truth
+a0 MousePointer short
+a8 FontName text
+b0 FontSize float
+b8 FontBold truth
+c0 FontItalic truth
+c8 FontStrikethru truth
+d0 FontUnderline truth
+d8 TabIndex short
+e0 Value short
+e8 Parent object
+f0 DragMode short
+f8 DragIcon Picture
+100 TabStop truth
+108 Tag text
+110 Alignment short
+118 HelpContextID int
+120 hWnd int
+128 MouseIcon Picture
+130 Font Font
+138 WhatsThisHelpID int
+140 Appearance short
+148 Container object
+150 RightToLeft truth
+158 ToolTipText text
+160 Picture Picture
+168 DisabledPicture Picture
+170 DownPicture Picture
+178 Style short
+180 OLEDropMode short
+188 MaskColor int
+190 UseMaskColor truth
+198 CausesValidation truth
+
+[33ad4f09-6699-11cf-b70c-00aa0060d393 ComboBox]
+48 Name text
+50 Style short
+58 Index short
+60 BackColor int
+68 ForeColor int
+70 Left float
+78 Top float
+80 Width float
+88 Height float
+90 Enabled truth
+98 Visible truth
+a0 MousePointer short
+a8 Text text
+b0 FontName text
+b8 FontBold truth
+c0 FontItalic truth
+c8 FontStrikethru truth
+d0 FontUnderline truth
+d8 FontSize float
+e0 TabIndex short
+e8 ListCount short
+f0 ListIndex short
+f8 List[short] text
+100 Sorted truth
+108 SelStart int
+110 SelLength int
+118 SelText text
+120 Parent object
+128 DragMode short
+130 DragIcon Picture
+138 TabStop truth
+140 Tag text
+148 hWnd int
+150 ItemData[short] int
+158 NewIndex short
+160 HelpContextID int
+168 IMEMode short
+170 MouseIcon Picture
+178 Font Font
+180 DataSource text
+188 DataField text
+190 DataChanged truth
+198 WhatsThisHelpID int
+1a0 Appearance short
+1a8 Container object
+1b0 IntegralHeight truth
+1b8 RightToLeft truth
+1c0 ToolTipText text
+1c8 OLEDragMode short
+1d0 OLEDropMode short
+1d8 Locked truth
+1e0 TopIndex short
+1e8 CausesValidation truth
+1f0 DataMember text
+1f8 DataFormat object
+1ec AddItem(text,variant)
+1f4 SetFocus()
+
+[33ad4f11-6699-11cf-b70c-00aa0060d393 ListBox]
+48 Name text
+50 Index short
+58 BackColor int
+60 ForeColor int
+68 Left float
+70 Top float
+78 Width float
+80 Height float
+88 Enabled truth
+90 Visible truth
+98 MousePointer short
+a0 FontName text
+a8 FontSize float
+b0 FontBold truth
+b8 FontItalic truth
+c0 FontStrikethru truth
+c8 FontUnderline truth
+d0 TabIndex short
+d8 ListCount short
+e0 ListIndex short
+e8 List[short] text
+f0 Sorted truth
+f8 Text text
+100 Parent object
+108 DragMode short
+110 DragIcon Picture
+118 TabStop truth
+120 Tag text
+128 Columns short
+130 MultiSelect short
+138 Selected[short] truth
+140 SelCount short
+148 TopIndex short
+150 ItemData[short] int
+158 NewIndex short
+160 HelpContextID int
+168 hWnd int
+170 IMEMode short
+178 MouseIcon Picture
+180 Font Font
+188 DataSource text
+190 DataField text
+198 DataChanged truth
+1a0 WhatsThisHelpID int
+1a8 Appearance short
+1b0 Container object
+1b8 IntegralHeight truth
+1c0 RightToLeft truth
+1c8 ToolTipText text
+1d0 OLEDragMode short
+1d8 OLEDropMode short
+1e0 Style short
+1e8 CausesValidation truth
+1f0 DataMember text
+1f8 DataFormat object
+1e8 Clear()
+1ec AddItem(text,variant)
+
+[33ad4f29-6699-11cf-b70c-00aa0060d393 Timer]
+48 Name text
+50 Index short
+58 Enabled truth
+60 Interval int
+68 Parent object
+70 Tag text
+80 Left float
+88 Top float
+
+[33ad4f39-6699-11cf-b70c-00aa0060d393 Form]
+48 Name text
+50 Caption text
+58 hWnd int
+60 BackColor int
+68 ForeColor int
+70 Left float
+78 Top float
+80 Width float
+88 Height float
+90 Enabled truth
+98 WindowState short
+a0 MousePointer short
+a8 FontName text
+b0 FontSize float
+b8 FontBold truth
+c0 FontItalic truth
+c8 FontStrikethru truth
+d0 FontUnderline truth
+d8 hDC int
+e0 CurrentX float
+e8 CurrentY float
+f0 ScaleLeft float
+f8 ScaleTop float
+100 ScaleWidth float
+108 ScaleHeight float
+110 ScaleMode short
+118 FontTransparent truth
+120 DrawStyle short
+128 DrawWidth short
+130 FillStyle short
+138 FillColor int
+140 DrawMode short
+148 AutoRedraw truth
+150 Picture Picture
+158 BorderStyle short
+160 Icon Picture
+168 LinkTopic text
+170 LinkMode short
+178 MaxButton truth
+180 MinButton truth
+188 Moveable truth
+190 Image Picture
+198 ShowInTaskbar truth
+1b8 Visible truth
+1c0 Tag text
+1c8 MDIChild truth
+1d0 NegotiateMenus truth
+1d8 ClipControls truth
+1e0 HelpContextID int
+1e8 ActiveControl object
+1f0 ClientLeft float
+1f8 ClientTop float
+200 ClientWidth float
+208 ClientHeight float
+210 Count short
+218 Controls object
+220 MouseIcon Picture
+230 LockControls truth
+248 Font Font
+250 Appearance short
+258 WhatsThisButton truth
+260 WhatsThisHelp truth
+268 StartUpPosition short
+270 RightToLeft truth
+278 PaletteMode short
+280 OLEDropMode short
+290 HasDC truth
+2a0 Refresh()
+2ac ZOrder(variant)
+2b0 Show(variant,variant)
+2b4 Hide()
+2bc PopupMenu(object,variant,variant,variant,variant)
+2c4 Cls()
+2e4 TextWidth(text) float
+2e8 TextHeight(text) float
+
+[33ad4f69-6699-11cf-b70c-00aa0060d393 Menu]
+48 Name text
+50 Index short
+58 Visible truth
+60 Caption text
+68 Checked truth
+70 Enabled truth
+88 Shortcut short
+90 Parent object
+98 Tag text
+a0 WindowList truth
+a8 HelpContextID int
+b0 NegotiatePosition short
+
+[33ad4f91-6699-11cf-b70c-00aa0060d393 Image]
+48 Name text
+50 Index short
+58 Picture Picture
+60 Left float
+68 Top float
+70 Width float
+78 Height float
+80 Enabled truth
+88 Visible truth
+90 MousePointer short
+98 Stretch truth
+a0 Parent object
+a8 DragMode short
+b0 DragIcon Picture
+b8 Tag text
+c0 BorderStyle short
+c8 DataSource text
+d0 DataField text
+d8 DataChanged truth
+e0 MouseIcon Picture
+e8 WhatsThisHelpID int
+f0 Appearance short
+f8 Container object
+100 ToolTipText text
+108 OLEDragMode short
+110 OLEDropMode short
+118 DataMember text
+120 DataFormat object
+128 Refresh()
+
+[33ad4f41-6699-11cf-b70c-00aa0060d393 Screen]
+50 Height float
+58 FontCount short
+60 Fonts[short] text
+70 ActiveControl object
+78 MousePointer short
+88 TwipsPerPixelX float
+98 Width float
+
+[33ad4f49-6699-11cf-b70c-00aa0060d393 Clipboard]
+50 Clear()
+5c GetText(variant) text
+60 SetText(text,variant)
+
+[33ad4f79-6699-11cf-b70c-00aa0060d393 App]
+50 Path text
+58 EXEName text
+60 Title text
+78 TaskVisible truth
+b8 Major short
+c0 Minor short
+c8 Revision short
+d8 CompanyName text
+e0 FileDescription text
+f8 ProductName text
+
+[fcfb3d22-a0fa-1068-a738-08002b3371b5 Global]
+c Load(object)
+10 Unload(object)
+14 App App
+18 Screen Screen
+1c Clipboard Clipboard
+28 Forms object
+38 LoadResData(variant,variant) variant
+44 LoadPicture(variant,variant,variant,variant,variant) Picture
+
+[a4c466b8-499f-101b-bb78-00aa00383cbb Err]
+1c Number int
+24 Source text
+2c Description text
+34 HelpFile text
+3c HelpContext int
+44 Raise(int,variant*,variant*,variant*,variant*)
+48 Clear()
+4c LastDllError int
+
+[a4c46780-499f-101b-bb78-00aa00383cbb Collection]
+1c Item(variant*) variant
+20 Add(variant*,variant*,variant*,variant*)
+24 Count int
+28 Remove(variant*)
+2c _NewEnum object

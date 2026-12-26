@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with the forms and the events of VB6.
+Last update: 26 December 2026, with the code of VB6.
 
 ## Reading programs
 
@@ -21,7 +21,7 @@ Last update: 25 December 2026, with the forms and the events of VB6.
 
 ## Languages
 
-- [ ] VB6: the code itself, in the next section
+- [ ] The `Forms` tab for C# windows, and for the dialogs and menus of Windows programs. It only works for VB6
 - [ ] C++: classes, inheritance, virtual calls, exceptions. C++ programs are shown as plain C for now
 - [ ] Rust and Go, to prove that languages can be added
 - [ ] Language packs added as files, without building the application again
@@ -47,10 +47,16 @@ Last update: 25 December 2026, with the forms and the events of VB6.
 
 ## VB6 programs
 
-The project, the forms and the functions that answer events are read. What is left:
+The project, the forms, the events and the code are read. What is left:
 
-- [ ] The code of the functions: calls to the runtime keep names such as `__vbaStrCat`, texts, variants and objects appear as memory, and the handling of errors as small functions of its own
-- [ ] Functions of Windows that the program declares with `Declare` appear as small functions without a name
+- [ ] Members of libraries and controls of other makers have no name: they appear as `member_7` or `method_24`. Neither have a few members of VB6 itself, whose place could not be checked with a real program. In the programs that were tried, this is about one member in three
+- [ ] In 4 of about 700 functions of the large programs that were tried, the place of the stack is lost after a call to such a member, and what follows is hard to read. Of all the functions, 7 of 1,148 have a value that is not known, and say so
+- [ ] `For Each` and `For` with variants appear as calls, such as `ForEachVar(…)`, with variables of the runtime
+- [ ] `On Error GoTo` appears as `if (OnError(1)) { … }`, with the code of the label inside. `Resume` only as a call
+- [ ] A value kept in a temporary variable to be passed by its address stays on its own line: `local1 = 5; f(&local1)`
+- [ ] Texts are joined with `StrCat(a, b)` rather than an operator, since C has none
+- [ ] Arrays of the program and structures (`Type`) appear with their descriptor and their offsets
+- [ ] A few arguments that are left out in the source appear as numbers, such as `-2147352572`
 - [ ] Names of private functions that answer no event, and of the variables: the program does not have them. Members declared `Friend` have no name either
 - [ ] Programs compiled to P-Code: the project and the forms are shown, but not the code
 - [ ] Controls of other makers: their name, their type, their position and their events are shown, but not their own properties. For those made by the project itself, some events are only a number

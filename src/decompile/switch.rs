@@ -5,7 +5,7 @@ use super::lift::Lifter;
 use super::simplify::simplify;
 use crate::arm64::{self, Op, Source};
 use crate::image::{Abi, Image};
-use crate::model::SwitchTable;
+use crate::model::{CaseMap, SwitchTable};
 use crate::x64::{Insn, Operand};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,7 +74,9 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         return None;
     }
 
-    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
+    // Places of bytes read once the value is known to be small.
+    let after_guard: Vec<u64> = window.iter().flat_map(|i| i.operands.get(1)).filter_map(|o| if let Operand::Mem(m) = o { Some(m.disp as u64 & mask(image.abi.word())) } else { None }).collect();
+    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false };
     for _ in 0..LOCATIONS {
         func.new_var(func.word, Origin::Temp);
     }
@@ -115,7 +117,12 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     resolve(&mut target, &state);
     simplify(&mut target, &func);
 
-    let (table, entry) = table_address(&target)?;
+    let (table, entry, index) = parts(&target)?;
+    let map = first_table(&index).filter(|(t, _)| after_guard.contains(t)).and_then(|(addr, _)| {
+        let cases = image.bytes_at(addr).get(..count as usize)?.to_vec();
+        Some(CaseMap { table, addr, cases })
+    });
+    let count = map.as_ref().map_or(count, |m| m.cases.iter().max().map_or(0, |m| u64::from(*m) + 1));
     let mut targets = Vec::new();
     for i in 0..count {
         let t = match entry {
@@ -134,7 +141,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         }
         targets.push(t);
     }
-    Some(SwitchTable { targets })
+    Some(SwitchTable { targets, map })
 }
 
 /// Address that x86 code computes from its own position.
@@ -266,11 +273,16 @@ fn parts(target: &Expr) -> Option<(u64, Entry, Expr)> {
     }
 }
 
-fn table_address(target: &Expr) -> Option<(u64, Entry)> {
-    parts(target).map(|(table, entry, _)| (table, entry))
+/// When the index comes from a table of bytes, this table and its own index.
+pub fn first_table(index: &Expr) -> Option<(u64, Expr)> {
+    match index {
+        Expr::Cast(Cast::Zext, _, _, x) => first_table(x),
+        Expr::Load { addr, size: 1, .. } => scaled(addr, 1),
+        _ => None,
+    }
 }
 
-/// The index expression inside a computed jump target.
-pub fn index(target: &Expr) -> Option<Expr> {
-    parts(target).map(|(_, _, index)| index)
+/// The address of the table in a computed jump target, and the index in it.
+pub fn index(target: &Expr) -> Option<(u64, Expr)> {
+    parts(target).map(|(table, _, index)| (table, index))
 }

@@ -20,14 +20,14 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, is done: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [Phase 5](docs/plans/phase-5.md) has started: .NET programs come back as C#, close to how it was written, with `foreach`, lambdas, `async` and `await`. Features, exports, bundles for an AI and projects work for them too. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, is done: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [Phase 5](docs/plans/phase-5.md) has started: .NET programs come back as C#, close to how it was written, with `foreach`, lambdas, `async` and `await`. Features, exports, bundles for an AI and projects work for them too. For programs made with Visual Basic 6, it shows the forms, the function that answers each event, and code such as `Me->txtName->Text = L"";`. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
 | Processors | x64, x86, ARM64 | |
 | Symbols | DWARF, PDB | |
 | Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
-| Languages | C, C#, VB6 (forms and events) | The code of VB6, C++, and others through language packs |
+| Languages | C, C#, VB6 | C++, and others through language packs |
 | Interface | Window and command line | |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 

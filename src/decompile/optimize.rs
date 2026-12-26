@@ -25,12 +25,49 @@ pub fn optimize(func: &mut Func, image: &Image) {
     clean(func, image);
     retype_floats(func);
     clean(func, image);
+    if func.loose {
+        join_straight(func);
+        clean(func, image);
+    }
     if func.word == 4 {
         join_stores(func);
         clean(func, image);
     }
     recover_switches(func);
     clean(func, image);
+}
+
+/// Joins each block with the only one that follows it, in SSA form, so that
+/// values can move from one to the other.
+fn join_straight(func: &mut Func) {
+    let preds = func.predecessors();
+    // Where the content of each block went.
+    let mut moved: Vec<BlockId> = (0..func.blocks.len()).collect();
+    for b in 0..func.blocks.len() {
+        if moved[b] != b {
+            continue;
+        }
+        while let Term::Jump(t) = func.blocks[b].term {
+            if t == b || t == 0 || preds[t].len() != 1 || !func.blocks[t].phis.is_empty() {
+                break;
+            }
+            let next = &mut func.blocks[t];
+            let (stmts, term, from) = (std::mem::take(&mut next.stmts), std::mem::replace(&mut next.term, Term::Stop), std::mem::take(&mut next.from));
+            let block = &mut func.blocks[b];
+            block.stmts.extend(stmts);
+            block.term = term;
+            block.from.add(&from);
+            moved[t] = b;
+        }
+    }
+    for p in func.blocks.iter_mut().flat_map(|b| &mut b.phis) {
+        p.args.iter_mut().for_each(|a| {
+            while moved[a.0] != a.0 {
+                a.0 = moved[a.0];
+            }
+        });
+    }
+    super::graph::remove_unreachable(func);
 }
 
 /// Joins the stores of the two halves of one value, in 32-bit programs.
@@ -175,7 +212,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -780,7 +817,7 @@ fn is_fixed(addr: &Expr, image: &Image) -> bool {
 
 /// Reads memory that something could change.
 fn reads_changing(e: &Expr, image: &Image) -> bool {
-    e.any(&mut |e| matches!(e, Expr::Load { addr, .. } if !is_fixed(addr, image)))
+    e.any(&mut |e| matches!(e, Expr::Load { addr, .. } if !is_fixed(addr, image)) || e.is_property())
 }
 
 /// Moves a value into the only place that uses it, when nothing in between
@@ -798,6 +835,7 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
         }
     }
     let vars = &func.vars;
+    let loose = func.loose;
     let mut changed = false;
     for b in &mut func.blocks {
         let mut i = 0;
@@ -829,9 +867,9 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
                     let size: usize = exprs.iter().map(|e| e.nodes()).sum();
                     let fits = nodes + size <= MAX_INLINE + 8;
                     // Source variables stay, unless they only pass a value on.
-                    let keep = is_slot && !is_return && nodes > 1;
+                    let keep = is_slot && !loose && !is_return && nodes > 1;
                     let order = if call {
-                        !other_call && !other_load
+                        !other_call && !other_load || loose && comes_first(&exprs, v, image)
                     } else if load && other_call {
                         // Arguments are read before the call happens.
                         exprs.len() == 1 && exprs[0].has_call() && uses_only_in_arguments(exprs[0], v)
@@ -878,6 +916,15 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
         }
     }
     changed
+}
+
+/// Whether a call can take the place of a variable that only one of these
+/// expressions uses: nothing else in them depends on when things happen.
+fn comes_first(exprs: &[&Expr], v: VarId, image: &Image) -> bool {
+    exprs.iter().all(|e| {
+        let used = e.any(&mut |e| *e == Expr::Var(v));
+        **e == Expr::Var(v) || if used { comes_first(&e.children(), v, image) } else { !e.has_call() && !reads_changing(e, image) }
+    })
 }
 
 fn uses_only_in_arguments(e: &Expr, v: VarId) -> bool {
@@ -1183,7 +1230,14 @@ fn recover_switches(func: &mut Func) {
     let mut tables: Vec<BlockId> = Vec::new();
     for (id, b) in func.blocks.iter_mut().enumerate() {
         if let Term::Switch(e, cases, _) = &mut b.term {
-            if let Some(mut index) = switch::index(e) {
+            if let Some((table, mut index)) = switch::index(e) {
+                if let Some(map) = func.maps.iter().find(|m| m.table == table) {
+                    // One table gives the number of the case for each value.
+                    let Some((_, value)) = switch::first_table(&index).filter(|(addr, _)| *addr == map.addr) else { continue };
+                    let block = |n: u8| cases.iter().find(|c| c.0 == i64::from(n)).map(|c| c.1);
+                    *cases = map.cases.iter().enumerate().filter_map(|(i, n)| Some((i as i64, block(*n)?))).collect();
+                    index = value;
+                }
                 tables.push(id);
                 while let Expr::Cast(Cast::Zext | Cast::Sext, _, _, x) = index {
                     index = *x;
@@ -1598,7 +1652,7 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new() };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;

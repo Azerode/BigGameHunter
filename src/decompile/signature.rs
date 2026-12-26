@@ -3,6 +3,7 @@
 use super::ir::*;
 use crate::ctype::{CType, Prototype};
 use crate::image::Abi;
+use crate::objects::{is_variant, VARIANT_SIZE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -118,11 +119,13 @@ pub fn places(abi: Abi, kinds: &[(u8, bool)]) -> Vec<Place> {
 impl Signature {
     pub fn from_prototype(p: Prototype, abi: Abi) -> Signature {
         let word = abi.word();
-        let kinds: Vec<(u8, bool)> = p.params.iter().map(|t| (t.size(word), t.is_float())).collect();
+        // The four words of a variant can be on the stack.
+        let size = |t: &CType| if abi == Abi::X86 && is_variant(t) { VARIANT_SIZE } else { t.size(word) };
+        let kinds: Vec<(u8, bool)> = p.params.iter().map(|t| (size(t), t.is_float())).collect();
         let params = places(abi, &kinds)
             .into_iter()
             .zip(&p.params)
-            .map(|(place, t)| Param { place, size: t.size(word).max(1), float: t.is_float(), extent: None })
+            .map(|(place, t)| Param { place, size: size(t).max(1), float: t.is_float(), extent: None })
             .collect();
         let returns = Some(match &p.result {
             CType::Void => Returns::Nothing,
@@ -130,6 +133,22 @@ impl Signature {
             t => Returns::Int(t.size(word)),
         });
         Signature { params, returns, variadic: p.variadic, prototype: Some(p) }
+    }
+}
+
+/// The first registers of `fastcall` functions on x86.
+const FAST: [usize; 2] = [1, 2];
+
+impl Signature {
+    /// Moves the first parameters to registers, and the others up on the stack.
+    pub fn start_in_registers(&mut self, count: usize) {
+        for (i, p) in self.params.iter_mut().enumerate() {
+            p.place = match (FAST.get(i).filter(|_| i < count), p.place) {
+                (Some(r), _) => Place::Register(*r),
+                (None, Place::Stack(n)) => Place::Stack(n - count.min(n)),
+                (None, place) => place,
+            };
+        }
     }
 }
 

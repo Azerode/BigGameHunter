@@ -7,6 +7,7 @@ use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Alone, Body, Context, Hidden};
 use crate::ctype::CType;
 use crate::image::{Format, Image};
+use crate::objects::{is_variant, variant, Action};
 use crate::symbols::{Part, Step};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
@@ -88,6 +89,9 @@ pub fn prepare(cx: &Context, bodies: &[Body]) -> Prepared {
 
 /// The text stored at an address, when it looks like a string.
 pub fn string_at(image: &Image, addr: u64) -> Option<String> {
+    if let Some(text) = image.texts.get(&addr) {
+        return Some(text.clone());
+    }
     let section = image.section_at(addr)?;
     if section.write || section.exec {
         return None;
@@ -120,6 +124,11 @@ pub fn quote(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Type of a constant text of two bytes per character.
+pub fn wide_text() -> CType {
+    CType::Named("wchar_t".into()).pointer()
 }
 
 fn character(c: u64) -> Option<String> {
@@ -263,6 +272,18 @@ const TERNARY: u8 = 2;
 const UNARY: u8 = 13;
 const POSTFIX: u8 = 14;
 const ATOM: u8 = 15;
+
+fn operator_precedence(symbol: &str) -> u8 {
+    match symbol {
+        "*" | "/" | "%" => 12,
+        "+" | "-" => 11,
+        "<" | ">" | "<=" | ">=" => 9,
+        "==" | "!=" => 8,
+        "&" => 7,
+        "^" => 6,
+        _ => 5,
+    }
+}
 
 /// A piece of C text with what is needed to combine it safely.
 #[derive(Clone)]
@@ -581,6 +602,10 @@ impl Printer<'_> {
             if let Some(text) = self.part(&base, &parts.terms, offset, Part::Address) {
                 return Text::new(format!("*({}){}", wanted.clone().pointer().name(), text.at(UNARY)), UNARY, wanted);
             }
+            if let Some(field) = self.field(&base, &parts.terms, offset) {
+                let t = Some(field.t.clone()).filter(|t| (is_variant(t) || t.size(self.word()) == size) && t.is_float() == float);
+                return Text { t: t.unwrap_or(wanted), ..field };
+            }
             let same = base.element.size(self.word()) == size && base.element.is_float() == float;
             if same {
                 if let Some(index) = self.offset(&parts.terms, offset, u64::from(size)) {
@@ -602,6 +627,14 @@ impl Printer<'_> {
         }
         let address = self.typed_int(addr, self.word(), true);
         Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted)
+    }
+
+    /// A value that an object keeps, at a fixed distance from its start.
+    fn field(&self, base: &Base, terms: &[(&Expr, u64)], offset: i64) -> Option<Text> {
+        let CType::Named(class) = &base.element else { return None };
+        self.files.cx.objects()?.named(class).filter(|_| terms.is_empty() && offset > 0 && base.kind == Kind::Pointer)?;
+        let t = self.files.shared.fields.get(&(class.clone(), offset)).cloned().unwrap_or(int(4, true));
+        Some(Text::new(format!("{}->field_{offset:x}", base.text.at(POSTFIX)), POSTFIX, t))
     }
 
     /// Text for a part of a described structure or array: its value, or its
@@ -680,6 +713,9 @@ impl Printer<'_> {
         if let Some(text) = self.part(&base, &parts.terms, offset, Part::Address) {
             return Some(text);
         }
+        if let Some(field) = self.field(&base, &parts.terms, offset) {
+            return Some(Text::new(format!("&{}", field.s), UNARY, field.t.pointer()));
+        }
         let unit = self.files.size(&base.element).max(1);
         let t = base.element.clone().pointer();
         if self.files.size(&base.element) == 0 && (offset != 0 || !parts.terms.is_empty()) {
@@ -748,6 +784,9 @@ impl Printer<'_> {
 
     /// The expression converted to a type, as in an assignment.
     fn assigned(&self, e: &Expr, target: &CType) -> Text {
+        if let (CType::Truth(_), Some((value, _))) = (target, super::simplify::truth(e)) {
+            return Text { t: target.clone(), ..self.condition(&value) };
+        }
         let inner = match e {
             // Assignments extend and truncate by themselves.
             Expr::Cast(Cast::Sext, from, _, x) if !target.is_pointer() => self.typed_int(x, *from, true),
@@ -763,6 +802,18 @@ impl Printer<'_> {
         if t.t == *target {
             return t;
         }
+        if let (Some(v), CType::Truth(_)) = (t.constant, target) {
+            self.files.header("stdbool.h");
+            return Text::new(if v == 0 { "false" } else { "true" }, ATOM, target.clone());
+        }
+        if let (Some(v), true) = (t.constant, is_variant(target)) {
+            let name = match v & mask(4) {
+                0 => "Empty",
+                super::objects::MISSING => "Missing",
+                _ => return Text { t: target.clone(), ..t },
+            };
+            return Text::new(name, ATOM, target.clone());
+        }
         if let Some(v) = t.constant {
             match target {
                 CType::Int(s, signed) => return literal(v, *s, *signed),
@@ -775,6 +826,10 @@ impl Printer<'_> {
                 }
                 _ => {}
             }
+        }
+        // Objects and variants become other types by themselves.
+        if self.files.cx.objects().is_some() && t.t.is_float() == target.is_float() && !matches!(target, CType::Function) {
+            return Text { t: target.clone(), ..t };
         }
         let void = CType::Void.pointer();
         match (&t.t, target) {
@@ -808,7 +863,20 @@ impl Printer<'_> {
             Expr::Bin(Bin::Ne, _, x, z) if z.is_const(0) && (self.is_pointer(x) || matches!(**x, Expr::Call(_))) => {
                 self.exact(x)
             }
+            Expr::Bin(op @ (Bin::Eq | Bin::Ne), _, x, z) if z.is_const(0) && self.is_truth(x) => {
+                let x = self.exact(x);
+                if *op == Bin::Ne { x } else { Text::new(format!("!{}", x.at(UNARY)), UNARY, int(4, true)) }
+            }
             _ => self.exact(e),
+        }
+    }
+
+    fn is_truth(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(v) => matches!(self.typed.vars[*v], CType::Truth(_)),
+            Expr::Call(c) => matches!(c.result, Some(CType::Truth(_))),
+            Expr::Cast(Cast::Trunc | Cast::Sext, _, _, x) | Expr::Un(Un::Not, _, x) => self.is_truth(x),
+            _ => false,
         }
     }
 
@@ -824,6 +892,7 @@ impl Printer<'_> {
 
     fn expr(&self, e: &Expr) -> Text {
         match e {
+            Expr::Const(v, 4) if self.body.func.loose && self.files.cx.program.image.texts.contains_key(v) => self.program_address(*v),
             Expr::Const(v, s) => literal(*v, *s, true),
             Expr::Float(v, s) => {
                 let text = self.files.float(*v, *s);
@@ -883,6 +952,9 @@ impl Printer<'_> {
                 return Text::new(crate::model::identifier(&import.name), ATOM, CType::Function);
             }
         }
+        if let Some(text) = program.image.texts.get(&a) {
+            return Text::new(format!("L{}", quote(text)), ATOM, wide_text());
+        }
         let named = program.object_containing(a).is_some();
         let binary = self.files.shared.globals.get(&a).is_some_and(|u| u.binary);
         if !named && !binary {
@@ -915,6 +987,10 @@ impl Printer<'_> {
     fn unary(&self, op: Un, size: u8, a: &Expr) -> Text {
         let call = |name: &str, t: Text, result: CType| Text::new(format!("{name}({})", t.s), POSTFIX, result);
         match op {
+            Un::Not if self.is_truth(a) => {
+                let x = self.exact(a);
+                Text::new(format!("!{}", x.at(UNARY)), UNARY, CType::Truth(size))
+            }
             Un::Neg | Un::Not => {
                 let x = self.sized_int(a, size);
                 let sign = if op == Un::Neg { '-' } else { '~' };
@@ -1181,6 +1257,7 @@ impl Printer<'_> {
 
     fn conversion(&self, kind: Cast, from: u8, to: u8, x: &Expr) -> Text {
         match kind {
+            Cast::Boxed => Text { t: variant(), ..self.expr(x) },
             Cast::Zext if is_logical(x) => {
                 let t = self.expr(x);
                 if to == 8 { t.cast(int(8, true)) } else { Text { t: int(4, true), ..t } }
@@ -1204,6 +1281,10 @@ impl Printer<'_> {
                 let t = Text::new(format!("llrint({})", self.float(x, from).s), POSTFIX, int(8, true));
                 if to == 8 { t } else { t.cast(int(to, true)) }
             }
+            // The source of these programs does not write such conversions.
+            Cast::FloatToFloat if self.body.func.loose => Text { t: CType::Float(to), ..self.float(x, from) },
+            Cast::BitsToFloat if self.body.func.loose && self.expr(x).t == CType::Float(to) => self.expr(x),
+            Cast::FloatToBits if self.body.func.loose => self.float(x, from),
             Cast::FloatToFloat => self.float(x, from).cast(CType::Float(to)),
             Cast::BitsToFloat => {
                 let name = self.files.helper(if to == 4 { "bgh_bits_float" } else { "bgh_bits_double" });
@@ -1216,10 +1297,59 @@ impl Printer<'_> {
         }
     }
 
+    /// An argument with what its declaration tells.
+    fn given(&self, c: &Call, i: usize) -> Text {
+        match c.declared(i) {
+            Some(t) => self.assigned(&c.args[i], t),
+            None => self.exact(&c.args[i]),
+        }
+    }
+
+    /// A property or a method, the way that the source writes it.
+    fn member(&self, c: &Call, name: &str, action: Action) -> Text {
+        let object = !matches!(action, Action::Name | Action::Function | Action::New);
+        let mut args: Vec<Text> = (0..c.args.len()).map(|i| self.given(c, i)).collect();
+        let operands = if action == Action::Operator { std::mem::take(&mut args) } else { Vec::new() };
+        let target = if object && !args.is_empty() { Some(args.remove(0)) } else { None };
+        let value = if action == Action::Put { args.pop() } else { None };
+        let list = args.iter().map(|a| a.at(TERNARY)).collect::<Vec<String>>().join(", ");
+        let t = c.result.clone().unwrap_or(self.address_int());
+        if action == Action::New {
+            return Text::new(format!("new {name}"), UNARY, t);
+        }
+        if let (Action::Operator, [a, b]) = (action, &operands[..]) {
+            return self.binary(name, operator_precedence(name), a.clone(), b.clone(), t);
+        }
+        if action == Action::Raise {
+            let list = if list.is_empty() { list } else { format!(", {list}") };
+            return Text::new(format!("RaiseEvent({name}{list})"), POSTFIX, t);
+        }
+        let base = match target {
+            Some(o) if name.is_empty() => o.at(POSTFIX),
+            Some(o) => format!("{}->{name}", o.at(POSTFIX)),
+            None => name.to_string(),
+        };
+        if matches!(action, Action::Call | Action::Function) {
+            return Text::new(format!("{base}({list})"), POSTFIX, t);
+        }
+        let place = if list.is_empty() { base } else { format!("{base}[{list}]") };
+        match value {
+            Some(v) => Text::new(format!("{place} = {}", v.s), 1, t),
+            None => Text::new(place, POSTFIX, t),
+        }
+    }
+
     fn call(&self, c: &Call) -> Text {
         let program = self.files.cx.program;
         let library = |name: &str| self.files.cx.library(name).and_then(|s| s.prototype);
         let (callee, result, fixed) = match &c.callee {
+            Callee::Member { name, action, function } => {
+                // The user can give another name to a function.
+                let own = function.and_then(|a| Some((program.functions.get(&a)?, program.outline.as_ref()?.known(a)?)));
+                let name = own.filter(|(f, k)| f.name != k.name).map_or(name, |(f, _)| &f.name);
+                return self.member(c, name, *action);
+            }
+            Callee::Same => return Text { t: c.result.clone().unwrap_or(self.address_int()), ..self.exact(&c.args[0]) },
             Callee::Import(name) => {
                 let constants: Option<Vec<u64>> = c.args.iter().map(Expr::as_const).collect();
                 if let Some(short) = constants.and_then(|a| program.pack.rename_call(name, &a)) {
@@ -1233,7 +1363,8 @@ impl Printer<'_> {
                     match library(name) {
                         Some(p) => {
                             self.mention_library(&p.name);
-                            (p.name, p.result, p.params.len())
+                            let shown = program.pack.shown(&p.name).map(str::to_string);
+                            (shown.unwrap_or(p.name), p.result, p.params.len())
                         }
                         None => {
                             self.mention_library(name);
@@ -1300,6 +1431,10 @@ impl Printer<'_> {
             })
             .collect();
         let text = Text::new(format!("{callee}({})", args.join(", ")), POSTFIX, result.clone());
+        let (result, text) = match &c.result {
+            Some(t) => (t.clone(), Text { t: t.clone(), ..text }),
+            None => (result, text),
+        };
         // A result read with another size than declared.
         let natural = result.size(self.word());
         if c.size < natural && natural <= 8 && !result.is_float() && !result.is_pointer() {
@@ -1567,6 +1702,7 @@ impl Text {
     }
 }
 
+#[derive(PartialEq)]
 enum Kind {
     Pointer,
     Array,
@@ -1768,7 +1904,8 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
         refused.extend(lost.map(|a| format!("0x{a:x}: this comment belongs to no function, instruction or variable of the C")));
     }
     refused.sort();
-    let start = format!("// Generated by BigGameHunter.\n#include \"{base}.h\"\n");
+    let about: String = cx.program.pack.introduction().lines().map(|l| format!("// {l}\n")).collect();
+    let start = format!("// Generated by BigGameHunter.\n{about}#include \"{base}.h\"\n");
     let mut rest = start.clone();
     if !data.is_empty() && !piece {
         rest.push('\n');
@@ -1957,9 +2094,18 @@ fn one_line(comment: &str) -> String {
     text + end
 }
 
+/// Name of the object that a function belongs to.
+const OWN: &str = "Me";
+
 fn parameter_name(files: &Files, source: &Function, i: usize) -> String {
     if let Some(p) = files.cx.program.described(source.addr).and_then(|f| f.params.get(i)).filter(|p| !p.name.is_empty()) {
         return p.name.clone();
+    }
+    if let Some(method) = files.cx.described_method(source.addr).filter(|m| m.class.is_some()) {
+        return match i.checked_sub(1) {
+            None => OWN.to_string(),
+            Some(i) => method.params.get(i).map_or_else(|| format!("a{}", i + 1), |p| crate::model::identifier(&p.0)),
+        };
     }
     let role = files.cx.program.pack.role(&source.name, &files.cx.program.image);
     match (role, i) {
@@ -1986,7 +2132,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                 Callee::Import(name) => {
                     taken.insert(crate::model::identifier(name));
                 }
-                Callee::Pointer(_) => {}
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same => {}
             },
             _ => {}
         })
@@ -2278,7 +2424,14 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             element = int(1, false);
         }
         let library = named.and_then(|n| program.pack.library_object(&n.0)).map(|l| l.1);
+        let instance = cx.instances.get(&addr).and_then(|c| Some((*c, cx.objects()?)));
+        if let Some((class, objects)) = instance {
+            element = objects.reference(class);
+        }
         let mut name = named.map_or_else(|| format!("g_{addr:x}"), |n| n.0.clone());
+        if let Some((class, objects)) = instance.filter(|i| cx.instances.values().filter(|c| **c == i.0).count() == 1) {
+            name = objects.classes[class].name.clone();
+        }
         if !names.insert(name.clone()) {
             name = format!("{name}_{addr:x}");
             names.insert(name.clone());

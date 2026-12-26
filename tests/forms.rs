@@ -168,3 +168,42 @@ fn other_programs_have_no_forms() {
     assert!(bgh(&["forms", file]).0.contains("does not describe its windows"));
     assert!(bgh(&["forms", file, "--json"]).0.contains("\"parts\": []"));
 }
+
+#[test]
+fn code_reads_like_its_source() {
+    let file = written("forms-code", true);
+    let out = file.with_file_name("source");
+    drop(std::fs::remove_dir_all(&out));
+    bgh(&["decompile", file.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    let source = std::fs::read_to_string(out.join("program.c")).unwrap();
+    // The source of this method is in `common::forms`.
+    let method = "(frmMain *Me)
+{
+    CommandButton *ptr1;
+
+    if (OnError(1)) {
+        Me->field_34 = 7;
+    } else {
+        ptr1 = Me->cmdGo;
+        ptr1->Caption = StrCat(L\"Total: \", CStr(Me->field_34));
+        Me->field_3c->Visible = true;
+        Me->field_34 = CLng(Me->field_38);
+        Me->field_34 = Me->Total();
+    }
+}
+";
+    assert!(source.contains(method), "{source}");
+    assert!(source.contains("OnError(1) is true when an error"), "{source}");
+    let choice = "    switch (a1) {
+    case 10:
+    case 12:
+    case 13:
+        *(int *)0x401800 = 1;
+        break;
+    case 14:
+        *(int *)0x401800 = 2;
+        break;
+    }
+";
+    assert!(source.contains(choice), "{source}");
+}

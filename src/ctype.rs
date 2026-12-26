@@ -8,10 +8,15 @@ pub enum CType {
     /// Size in bytes and whether it is signed.
     Int(u8, bool),
     Char,
+    /// False is zero, and true has all its bits set. Size in bytes.
+    Truth(u8),
     Float(u8),
     Pointer(Box<CType>),
     /// A type known only by name, such as `FILE`.
     Named(String),
+    /// The same for a value that takes the size of an address, or that is only
+    /// followed as a whole.
+    Value(String),
     /// Pointer to a function.
     Function,
     /// A structure or union described by the symbols of the program.
@@ -29,9 +34,9 @@ impl CType {
     pub fn size(&self, word: u8) -> u8 {
         match self {
             CType::Void => 0,
-            CType::Int(s, _) | CType::Float(s) => *s,
+            CType::Int(s, _) | CType::Float(s) | CType::Truth(s) => *s,
             CType::Char => 1,
-            CType::Pointer(_) | CType::Function => word,
+            CType::Pointer(_) | CType::Function | CType::Value(_) => word,
             // `Symbols::size` knows these.
             CType::Named(_) | CType::Record(_) | CType::Array(..) => 0,
         }
@@ -84,13 +89,14 @@ impl CType {
         match self {
             CType::Void => simple("void"),
             CType::Char => simple("char"),
+            CType::Truth(_) => simple("bool"),
             CType::Int(4, true) => simple("int"),
             CType::Int(4, false) => simple("unsigned int"),
             CType::Int(s, true) => (format!("int{}_t", u32::from(*s) * 8), String::new()),
             CType::Int(s, false) => (format!("uint{}_t", u32::from(*s) * 8), String::new()),
             CType::Float(4) => simple("float"),
             CType::Float(_) => simple("double"),
-            CType::Named(n) | CType::Record(n) => simple(n),
+            CType::Named(n) | CType::Value(n) | CType::Record(n) => simple(n),
             CType::Function => simple("void *"),
             CType::Array(t, _) => t.clone().pointer().split(),
             CType::Pointer(inner) => {

@@ -4,6 +4,7 @@ use super::ir::*;
 use super::signature::Returns;
 use super::{Body, Context};
 use crate::ctype::CType;
+use crate::objects::{is_variant, variant};
 use crate::symbols::Part;
 use std::collections::BTreeMap;
 
@@ -16,7 +17,12 @@ pub struct Shared {
     hints: BTreeMap<(u64, usize), CType>,
     /// Element type of global data.
     pub globals: BTreeMap<u64, Usage>,
+    /// Types of the values that objects of the program keep.
+    pub fields: Fields,
 }
+
+/// By the name of the class and the distance from the start of the object.
+type Fields = BTreeMap<(String, i64), CType>;
 
 /// How a piece of global memory is used.
 #[derive(Default, Clone, Debug)]
@@ -34,6 +40,8 @@ pub struct Typed {
     /// Element type of each stack object.
     pub objects: Vec<CType>,
     pub result: CType,
+    /// What the function shows about the fields of objects.
+    fields: Vec<((String, i64), CType)>,
 }
 
 /// An address split into a base, a constant and scaled terms.
@@ -232,21 +240,30 @@ impl Inference<'_> {
                 if program.functions.contains_key(a) {
                     return Some(CType::Function);
                 }
+                if program.image.texts.contains_key(a) {
+                    return Some(super::emit::wide_text());
+                }
                 super::emit::string_at(&program.image, *a).map(|_| CType::Char.pointer())
             }
             Expr::Stack(k) => {
                 let i = self.object_at(*k)?;
                 self.objects[i].pointer.clone().map(CType::pointer)
             }
+            Expr::Cast(Cast::Boxed, ..) => Some(variant()),
+            Expr::Call(c) if c.result.is_some() => c.result.clone(),
             Expr::Call(c) => match &c.callee {
                 Callee::Address(a) => self.shared.results.get(a).cloned(),
                 Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
-                Callee::Pointer(_) => None,
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same => None,
             },
             Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
                 let a = self.type_of(a).filter(|t| t.is_pointer());
                 a.or_else(|| self.type_of(b).filter(|t| t.is_pointer()))
             }
+            Expr::Cast(Cast::Trunc | Cast::Sext, _, to, x) => match self.type_of(x) {
+                Some(CType::Truth(_)) => Some(CType::Truth(*to)),
+                _ => None,
+            },
             Expr::Select(_, a, b, _) => self.type_of(a).or_else(|| self.type_of(b)),
             _ => None,
         }
@@ -259,6 +276,9 @@ impl Inference<'_> {
         let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
         let parts = split(addr, &known);
         let base = parts.base?;
+        if let Some(t) = self.field(addr).and_then(|f| self.shared.fields.get(&f)) {
+            return Some(t.clone());
+        }
         if let Expr::Addr(a) = base {
             let name = self.cx.program.objects.get(a).map(|o| o.0.as_str()).unwrap_or_default();
             if let Some((_, t)) = self.cx.program.pack.library_object(name) {
@@ -269,6 +289,46 @@ impl Inference<'_> {
             CType::Pointer(inner) if inner.is_pointer() => Some(*inner),
             _ => None,
         }
+    }
+
+    /// The field of an object that is at an address.
+    fn field(&self, addr: &Expr) -> Option<(String, i64)> {
+        let objects = self.cx.objects()?;
+        let Expr::Bin(Bin::Add, 4, base, offset) = addr else { return None };
+        let class = objects.of_type(&self.type_of(base)?)?;
+        Some((objects.classes[class].name.clone(), offset.as_const()? as i64))
+    }
+
+    /// Types that the uses of the fields of objects show.
+    fn fields(&self) -> Vec<((String, i64), CType)> {
+        let mut found = Vec::new();
+        if self.cx.objects().is_none() {
+            return found;
+        }
+        let mut note = |e: &Expr, t: Option<CType>| {
+            let Expr::Load { addr, size, .. } = e else { return };
+            if let (Some(field), Some(t)) = (self.field(addr), t.filter(|t| !is_plain(t) && (is_variant(t) || t.size(4) == *size))) {
+                found.push((field, t));
+            }
+        };
+        self.body.func.for_each_expr(&mut |e| {
+            e.visit(&mut |e| {
+                let Expr::Call(c) = e else { return };
+                for (i, a) in c.args.iter().enumerate() {
+                    note(a, c.declared(i).cloned());
+                }
+            })
+        });
+        for s in self.body.func.blocks.iter().flat_map(|b| &b.stmts) {
+            match s {
+                Stmt::Store { addr, size, float, value, .. } => {
+                    note(&Expr::Load { addr: Box::new(addr.clone()), size: *size, float: *float }, self.type_of(value));
+                }
+                Stmt::Assign(v, e, _) => note(e, self.type_of(&Expr::Var(*v))),
+                _ => {}
+            }
+        }
+        found
     }
 
     fn set_declared(&mut self, e: &Expr, t: &CType) {
@@ -290,7 +350,7 @@ impl Inference<'_> {
                         }
                     }
                     CType::Pointer(_) => {}
-                    CType::Function => var.declared = Some(t.clone()),
+                    CType::Function | CType::Value(_) | CType::Truth(_) => var.declared = var.declared.take().or_else(|| Some(t.clone())),
                     CType::Int(_, signed) => var.signed += if *signed { 1 } else { -1 },
                     CType::Char => var.signed += 1,
                     _ => {}
@@ -326,7 +386,7 @@ impl Inference<'_> {
                 if !self.object_sizes[i].contains(&(size, float)) {
                     self.object_sizes[i].push((size, float));
                 }
-                if let Some(t) = value.filter(|t| t.is_pointer()) {
+                if let Some(t) = value.filter(|t| t.is_pointer() || is_variant(t)) {
                     self.objects[i].pointer = Some(t);
                 }
             }
@@ -585,7 +645,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
             if t.size(word) == 0 || length % i64::from(t.size(word)) != 0 { CType::Int(1, false) } else { t }
         })
         .collect();
-    let mut typed = Typed { vars, objects, result: CType::Void };
+    let mut typed = Typed { vars, objects, result: CType::Void, fields: state.fields() };
     typed.result = result_type(&state, body, role.map(|p| p.result));
     if cx.signatures.get(&body.addr).is_some_and(|s| s.prototype.is_some()) {
         return typed;
@@ -644,6 +704,9 @@ pub fn infer_all(bodies: &[Body], cx: &Context) -> (Vec<Typed>, Shared) {
                 shared.params.insert((body.addr, i), kind);
             }
             shared.results.insert(body.addr, t.result.clone());
+            for (field, t) in &t.fields {
+                shared.fields.entry(field.clone()).or_insert_with(|| t.clone());
+            }
             typed.push(t);
         }
         collect_hints(bodies, &typed, cx, &mut shared);

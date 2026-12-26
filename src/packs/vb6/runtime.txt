@@ -1,0 +1,561 @@
+# The functions of the runtime: name, number, name shown to the reader, how
+# they are called, result, parameters, and what they do when it matters.
+#
+# How they are called: `std` removes its parameters from the stack, `c` and
+# `list` leave them there, `list` accepts more than those written, and `fast`
+# takes the first two in registers. `top` has only one, at the top of the
+# floating point stack.
+#
+# What they do: `nothing` for what the source does not have, `free` for the
+# values at the addresses that follow (`free:0` when their number comes first),
+# `store:A:B:S` when parameter B goes where A leads, `into:A:S` when the result
+# goes where A leads, `keep:A` when the result is A itself, `convert` when it is
+# the first parameter seen through another interface, `new` and `create` for a
+# new object, `call:A` and `put:A` for a member of the object A known by its name
+# or its number, `index` for an element of an array, `raise` for an event, and
+# `op:SYMBOL` for an operator, whose sides come in the opposite order of the
+# source. S is 4, or 16 for a variant.
+#
+# Derived from the table of exports of the crate `visualbasic` 0.2.1, under the
+# Apache License 2.0 (see LICENSE-visualbasic next to this file). Changed: the
+# format, the names shown, what the functions do, and several declarations.
+
+__vbaAryConstruct 165 AryConstruct std void array,any*
+__vbaAryConstruct2 164 AryConstruct2 std void array,any*,any*
+__vbaAryCopy 166 AryCopy std void array,array
+__vbaAryDestruct 167 AryDestruct std void short,array* nothing
+__vbaAryLock 108 AryLock std array array,array
+__vbaAryMove 168 AryMove std void array*,array*
+__vbaAryRebase1Var 169 AryRebase1Var std variant* variant*
+__vbaAryRecCopy 170 AryRecCopy std void any*,array,array
+__vbaAryRecMove 171 AryRecMove std void any*,array,array
+__vbaAryUnlock 172 AryUnlock std void array* nothing
+__vbaAryVar 173 AryVar std array short,variant*
+__vbaAryVarVarg 117 AryVarVarg fast variant* variant*,int
+__vbaBoolErrVar 109 CBool std int variant*
+__vbaBoolStr 174 CBool std short text
+__vbaBoolVar 175 CBool std truth variant*
+__vbaBoolVarNull 176 BoolVarNull std flag variant*
+__vbaCastObj 178 CastObj std any* object,any* convert
+__vbaCastObjVar 179 CastObj std any* variant*,any* convert
+__vbaCheckType 180 CheckType std int object,any*
+__vbaCheckTypeVar 181 CheckTypeVar std int variant*,any*
+__vbaChkstk 182 Chkstk special void -
+__vbaCopyBytes 183 CopyBytes std any* int,any*,any*
+__vbaCopyBytesZero 184 CopyBytesZero std any* int,any*,any*
+__vbaCVarAryUdt 177 CVarAryUdt std variant* any*,variant*,int,array
+__vbaCyAbs 185 Abs std money money
+__vbaCyAdd 188 CyAdd std money int,int,int,int
+__vbaCyErrVar 189 CCur std money variant*
+__vbaCyFix 191 Fix std money int,int
+__vbaCyForInit 192 CyForInit std int money*,int,int,int,int,int,int
+__vbaCyForNext 193 CyForNext std int money*,int,int,int,int
+__vbaCyI2 194 CCur std money short
+__vbaCyI4 196 CCur std money int
+__vbaCyInt 197 Int std money int,int
+__vbaCyMul 198 CyMul std money int,int,int,int
+__vbaCyMulI2 200 CyMulI2 std money short,int,int
+__vbaCySgn 201 Sgn std short money
+__vbaCyStr 202 CCur std money text
+__vbaCySub 203 CySub std money int,int,int,int
+__vbaCyUI1 204 CCur std money byte
+__vbaCyVar 205 CCur std money variant*
+__vbaDateR4 206 CDate std double float
+__vbaDateR8 207 CDate std double double
+__vbaDateStr 208 CDate std double text
+__vbaDateVar 209 CDate std double variant*
+__vbaDerefAry 210 DerefAry list any* short,array
+__vbaDerefAry1 211 DerefAry1 std any* array,int
+__vbaEnd 212 End c void -
+__vbaErase 213 Erase std void short,array*
+__vbaEraseKeepData 214 EraseKeepData std void int,array
+__vbaEraseNoPop 215 EraseNoPop std void array
+__vbaError 216 Error std void short
+__vbaErrorOverflow 217 ErrorOverflow c void - nothing
+__vbaExitEachAry 219 ExitEachAry std void array nothing
+__vbaExitEachColl 221 ExitEachColl std void any* nothing
+__vbaExitEachVar 222 ExitEachVar std void any*,array,any* nothing
+__vbaExitProc 223 ExitProc c void - nothing
+__vbaFailedFriend 228 FailedFriend c void - nothing
+__vbaFileClose 229 FileClose std void short
+__vbaFileCloseAll 233 FileCloseAll std void short
+__vbaFileLock 234 FileLock std void int,int,int,short
+__vbaFileOpen 235 FileOpen std void int,short,short,any*
+__vbaFileSeek 236 FileSeek std void int,short
+__vbaFixstrConstruct 237 FixstrConstruct std void int,text*
+__vbaForEachAry 238 ForEachAry std int object,variant*,any*
+__vbaForEachCollAd 239 ForEachCollAd std int any*,any*,object
+__vbaForEachCollObj 240 ForEachCollObj std int int,any*,any*,object
+__vbaForEachCollVar 241 ForEachCollVar std int any*,variant*,object
+__vbaForEachVar 242 ForEachVar std int any*,any*,any*,any*,variant*,variant*
+__vbaFpCDblR4 118 CDbl c void - nothing
+__vbaFpCDblR8 119 CDbl c void - nothing
+__vbaFpCmpCy 122 FpCmpCy std int int,int
+__vbaFpCSngR4 120 CSng c void - nothing
+__vbaFpCSngR8 121 CSng c void - nothing
+__vbaFpCy 123 CCur top money -
+__vbaFPException 224 FPException c void - nothing
+__vbaFPFix 225 Fix top double -
+__vbaFpI2 124 CInt top short -
+__vbaFpI4 125 CLng top int -
+__vbaFPInt 226 Int top double -
+__vbaFpR4 126 CSng top float -
+__vbaFpR8 127 CDbl top double -
+__vbaFpUI1 128 CByte top byte -
+__vbaFreeObj 129 FreeObj fast void any* free
+__vbaFreeObjList 243 FreeObjList list void int free:0
+__vbaFreeStr 130 FreeStr fast void text* free
+__vbaFreeStrList 244 FreeStrList list void int free:0
+__vbaFreeVar 131 FreeVar fast void variant* free
+__vbaFreeVarg 132 FreeVarg fast void variant* free
+__vbaFreeVarList 245 FreeVarList list void int free:0
+__vbaGenerateBoundsError 246 GenerateBoundsError c void - nothing
+__vbaGet3 247 Get3 std void short,int,any*
+__vbaGet4 248 Get4 std void short,int,any*,int
+__vbaGetFxStr3 249 GetFxStr3 std void short,int,text*
+__vbaGetFxStr4 250 GetFxStr4 std void short,int,text*,int
+__vbaGetOwner3 251 GetOwner3 std void short,int,any*
+__vbaGetOwner4 252 GetOwner4 std void short,int,any*,int
+__vbaGosub 253 Gosub std int any*
+__vbaGosubFree 254 GosubFree std void any*
+__vbaGosubReturn 255 GosubReturn std int any*
+__vbaHresultCheck 256 HresultCheck std void int,object,any*,any* nothing
+__vbaHresultCheckNonvirt 257 HresultCheckNonvirt std void int,object,any*,any* nothing
+__vbaHresultCheckObj 258 HresultCheckObj std void int,any*,any*,any* nothing
+__vbaI2Abs 133 Abs fast short short
+__vbaI2Cy 259 CInt std short money
+__vbaI2ErrVar 260 CInt std short variant*
+__vbaI2I4 134 CInt fast short int keep:0
+__vbaI2Sgn 135 Sgn fast int short
+__vbaI2Str 262 CInt std short text
+__vbaI2Var 263 CInt std short variant*
+__vbaI4Abs 136 Abs fast int int
+__vbaI4Cy 264 CLng std int money
+__vbaI4ErrVar 267 CLng std int variant*
+__vbaI4Sgn 137 Sgn fast int int
+__vbaI4Str 272 CLng std int text
+__vbaI4Var 273 CLng std int variant*
+__vbaInputFile 281 InputFile list void any*,short
+__vbaInStr 277 InStr std int int,text,text,int
+__vbaInStrB 278 InStrB std int int,text,text,int
+__vbaInStrVar 279 InStr std variant* variant*,int,variant*,variant*,int into:0:16
+__vbaInStrVarB 280 InStrB std variant* variant*,int,variant*,variant*,int into:0:16
+__vbaLateIdCall 282 LateIdCall list void object,int,int call:0
+__vbaLateIdCallLd 283 LateIdCallLd list variant* variant*,object,int,int call:1
+__vbaLateIdCallSt 285 LateIdCallSt list void object,int,text,int
+__vbaLateIdSt 290 LateIdSt std void object,int,variant put:0
+__vbaLateIdStAd 291 LateIdStAd list void object,object,int,text,int
+__vbaLateMemCall 292 LateMemCall list void object,text,int call:0
+__vbaLateMemCallLd 293 LateMemCallLd list variant* variant*,object,text,int call:1
+__vbaLateMemNamedCallLd 294 LateMemNamedCallLd list variant* variant*,object,any*,int,int
+__vbaLateMemSt 323 LateMemSt std void object,text,variant put:0
+__vbaLateMemStAd 324 LateMemStAd list void object,any*,int,int
+__vbaLbound 325 Lbound std int short,array
+__vbaLdZeroAry 326 LdZeroAry std array array,any*
+__vbaLenBstr 327 Len std int text
+__vbaLenBstrB 328 LenB std int text
+__vbaLenVar 329 Len std variant* variant*,variant* into:0:16
+__vbaLenVarB 330 LenB std variant* variant*,variant* into:0:16
+__vbaLineInputStr 331 LineInputStr std void text*,short
+__vbaLineInputVar 332 LineInputVar std void variant*,short
+__vbaLsetFixstr 333 LsetFixstr std text int,text,text
+__vbaLsetFixstrFree 334 LsetFixstrFree std text int,text,text
+__vbaMidStmtBstr 335 MidStmtBstr std void int,text,int,int,text*
+__vbaMidStmtBstrB 336 MidStmtBstrB std void int,text,int,int,text*
+__vbaMidStmtVar 337 MidStmtVar std void variant*,int,int,variant* into:0:16
+__vbaMidStmtVarB 338 MidStmtVarB std void variant*,int,int,variant* into:0:16
+__vbaNameFile 339 NameFile std void text,text
+__vbaNew 341 New std object any* new
+__vbaNew2 340 New2 std void any*,object* create
+__vbaNextEachAry 342 NextEachAry std int short,array,int*,variant*
+__vbaNextEachCollAd 343 NextEachCollAd std int any*,any*
+__vbaNextEachCollObj 344 NextEachCollObj std int int,any*,any*
+__vbaNextEachCollVar 345 NextEachCollVar std int any*,variant*
+__vbaNextEachVar 346 NextEachVar std int short,array,int*,any*,variant*
+__vbaObjAddref 347 ObjAddref std any* variant*
+__vbaObjIs 348 ObjIs std flag object,object
+__vbaObjSet 349 ObjSet std object object*,object store:0:1:4
+__vbaObjSetAddref 350 ObjSetAddref std object object*,object store:0:1:4
+__vbaObjVar 351 ObjVar std any* variant* keep:0
+__vbaOnError 352 OnError std flag int
+__vbaOnGoCheck 353 OnGoCheck std short short
+__vbaPowerR8 354 Pow std double double,double
+__vbaPrintFile 355 PrintFile list void any*,short
+__vbaPrintObj 356 PrintObj list void any*,object
+__vbaPut3 357 Put3 std void short,int,any*
+__vbaPut4 358 Put4 std void short,int,any*,int
+__vbaPutFxStr3 359 PutFxStr3 std void short,int,text*
+__vbaPutFxStr4 360 PutFxStr4 std void short,int,text*,int
+__vbaPutOwner3 361 PutOwner3 std void short,int,any*
+__vbaPutOwner4 362 PutOwner4 std void short,int,any*,any*
+__vbaR4Cy 363 CSng std float money
+__vbaR4ErrVar 364 CSng std float variant*
+__vbaR4ForNextCheck 365 R4ForNextCheck std int float,float,float
+__vbaR4Sgn 366 Sgn std short float
+__vbaR4Str 367 CSng std float text
+__vbaR4Var 368 CSng std float variant*
+__vbaR8Cy 369 CDbl std double money
+__vbaR8ErrVar 370 CDbl std double variant*
+__vbaR8FixI2 371 Fix top short -
+__vbaR8FixI4 372 Fix top int -
+__vbaR8ForNextCheck 373 R8ForNextCheck std int double,double,double
+__vbaR8IntI2 374 Int top short -
+__vbaR8IntI4 375 Int top int -
+__vbaR8Sgn 376 Sgn std short double
+__vbaR8Str 377 CDbl std double text
+__vbaR8Var 378 CDbl std double variant*
+__vbaRaiseEvent 379 RaiseEvent list void object,int,int raise
+__vbaRecAnsiToUni 380 RecAnsiToUni std any* any*,any*,any*
+__vbaRecAssign 381 RecAssign std any* any*,any*,any*
+__vbaRecDestruct 382 RecDestruct std any* any*,any* nothing
+__vbaRecDestructAnsi 383 RecDestructAnsi std void any*,any* nothing
+__vbaRecUniToAnsi 384 RecUniToAnsi std any* any*,any*,any*
+__vbaRedim 385 Redim list array int,int,array*,int,int
+__vbaRedimPreserve 386 RedimPreserve list array int,int,array*,int,int
+__vbaRedimPreserveVar 387 RedimPreserveVar list array int,array,short,int,any*
+__vbaRedimPreserveVar2 388 RedimPreserveVar2 list array int,array,short,int,any*
+__vbaRedimVar 389 RedimVar list variant* short,variant*,short,any*
+__vbaRedimVar2 110 RedimVar2 list variant* short,short,variant*,any*,any*
+__vbaRefVarAry 390 RefVarAry std array variant*
+__vbaResume 391 Resume std void int
+__vbaRsetFixstr 392 RsetFixstr std text int,text,text
+__vbaRsetFixstrFree 393 RsetFixstrFree std text int,text,text
+__vbaSetSystemError 394 SetSystemError c void - nothing
+__vbaStopExe 395 StopExe std void -
+__vbaStr2Vec 396 Str2Vec std void array*,text
+__vbaStrAryToAnsi 397 StrAryToAnsi std any* array,array
+__vbaStrAryToUnicode 398 StrAryToUnicode std any* array,array
+__vbaStrBool 399 CStr std text short
+__vbaStrCat 405 StrCat std text text,text op:
+__vbaStrCmp 406 StrCmp std int text,text op:
+__vbaStrComp 407 StrComp std int int,text,text
+__vbaStrCompVar 408 StrComp std variant* variant*,int,variant*,variant* into:0:16
+__vbaStrCopy 138 StrCopy fast text text*,text store:0:1:4
+__vbaStrCy 409 CStr std text money
+__vbaStrDate 415 CStr std text double
+__vbaStrErrVarCopy 111 StrErrVarCopy std text variant* keep:0
+__vbaStrFixstr 416 StrFixstr std text text,int
+__vbaStrI2 417 CStr std text short
+__vbaStrI4 418 CStr std text int
+__vbaStrLike 419 StrLike std flag text,text op:
+__vbaStrMove 139 StrMove fast text text*,text store:0:1:4
+__vbaStrR4 422 CStr std text float
+__vbaStrR8 423 CStr std text double
+__vbaStrTextCmp 424 StrTextCmp std int text,text op:
+__vbaStrTextLike 425 StrTextLike std flag text,text op:
+__vbaStrToAnsi 426 StrToAnsi std any* any*,text store:0:1:4
+__vbaStrToUnicode 427 StrToUnicode std text text*,any* store:0:1:4
+__vbaStrUI1 428 CStr std text byte
+__vbaStrVarCopy 429 StrVarCopy std text variant* keep:0
+__vbaStrVarMove 437 StrVarMove std text variant* keep:0
+__vbaStrVarVal 438 CStr std text text*,variant* into:0:4
+__vbaUbound 445 Ubound std int array,short
+__vbaUdtVar 446 UdtVar std any* any*,variant*
+__vbaUI1Cy 439 CByte std byte money
+__vbaUI1ErrVar 442 CByte std byte variant*
+__vbaUI1I2 140 CByte fast byte short keep:0
+__vbaUI1I4 141 CByte fast byte int keep:0
+__vbaUI1Sgn 142 Sgn fast int byte
+__vbaUI1Str 443 CByte std byte text
+__vbaUI1Var 444 CByte std byte variant*
+__vbaUnkVar 447 UnkVar std object variant*
+__vbaVar2Vec 448 Var2Vec std void array*,variant*
+__vbaVarAbs 449 Abs std variant* variant*,variant* into:0:16
+__vbaVarAdd 450 VarAdd std variant* variant*,variant*,variant* op:+
+__vbaVarAnd 451 VarAnd std variant* variant*,variant*,variant* op:&
+__vbaVarCat 452 StrCat std variant* variant*,variant*,variant* op:
+__vbaVarCmpEq 453 VarCmpEq std variant* variant*,variant*,variant* op:==
+__vbaVarCmpGe 454 VarCmpGe std variant* variant*,variant*,variant* op:>=
+__vbaVarCmpGt 455 VarCmpGt std variant* variant*,variant*,variant* op:>
+__vbaVarCmpLe 456 VarCmpLe std variant* variant*,variant*,variant* op:<=
+__vbaVarCmpLt 457 VarCmpLt std variant* variant*,variant*,variant* op:<
+__vbaVarCmpNe 458 VarCmpNe std variant* variant*,variant*,variant* op:!=
+__vbaVarCopy 143 VarCopy fast variant* variant*,variant* store:0:1:16
+__vbaVarDateVar 459 VarDateVar std variant* variant*,variant* into:0:16
+__vbaVarDiv 460 VarDiv std variant* variant*,variant*,variant* op:/
+__vbaVarDup 144 VarDup fast variant* variant*,variant* store:0:1:16
+__vbaVarEqv 461 Eqv std variant* variant*,variant*,variant* op:
+__vbaVarErrI4 462 VarErrI4 std variant* variant*,int into:0:16
+__vbaVarFix 463 Fix std variant* variant*,variant* into:0:16
+__vbaVarForInit 464 VarForInit std int variant*,variant*,variant*,variant*,variant*,variant*
+__vbaVarForNext 465 VarForNext std int variant*,variant*,variant*
+__vbaVargObj 510 VargObj std variant* variant*,object
+__vbaVargObjAddref 511 VargObjAddref std variant* variant*,object
+__vbaVargParmRef 148 VargParmRef fast variant* -
+__vbaVargUnk 602 VargUnk std variant* variant*,object
+__vbaVargUnkAddref 603 VargUnkAddref std variant* variant*,object
+__vbaVargVar 149 VargVar fast variant* any*
+__vbaVargVarCopy 150 VargVarCopy fast variant* variant*,variant* store:0:1:16
+__vbaVargVarMove 151 VargVarMove fast variant* variant*,variant* store:0:1:16
+__vbaVargVarRef 152 VargVarRef fast variant* -
+__vbaVarIdiv 466 IntDiv std variant* variant*,variant*,variant* op:
+__vbaVarImp 467 Imp std variant* variant*,variant*,variant* op:
+__vbaVarIndexLoad 468 VarIndexLoad list variant* variant*,variant*,int index
+__vbaVarIndexLoadRef 469 VarIndexLoadRef list variant* variant*,variant*,int index
+__vbaVarIndexLoadRefLock 470 VarIndexLoadRefLock list variant* variant*,variant*,int index
+__vbaVarIndexStore 471 VarIndexStore list variant* variant*,int,variant*
+__vbaVarIndexStoreObj 472 VarIndexStoreObj list variant* variant*,int,variant*
+__vbaVarInt 473 Int std variant* variant*,variant* into:0:16
+__vbaVarLateMemCallLd 112 VarLateMemCallLd list variant* variant*,variant*,text,int call:1
+__vbaVarLateMemCallLdRf 113 VarLateMemCallLdRf list variant* variant*,variant*,text,int call:1
+__vbaVarLateMemSt 115 VarLateMemSt std void variant*,text,variant put:0
+__vbaVarLateMemStAd 116 VarLateMemStAd list void variant*,any*,int,int
+__vbaVarLike 474 StrLike std flag variant*,variant* op:
+__vbaVarLikeVar 475 StrLike std variant* variant*,variant*,variant* op:
+__vbaVarMod 476 VarMod std variant* variant*,variant*,variant* op:%
+__vbaVarMove 145 VarMove fast variant* variant*,variant* store:0:1:16
+__vbaVarMul 477 VarMul std variant* variant*,variant*,variant* op:*
+__vbaVarNeg 478 Neg std variant* variant*,variant* into:0:16
+__vbaVarNot 479 Not std variant* variant*,variant* into:0:16
+__vbaVarOr 480 VarOr std variant* variant*,variant*,variant* op:|
+__vbaVarPow 481 Pow std variant* variant*,variant*,variant* op:
+__vbaVarSetObj 482 VarSetObj std variant* variant*,object into:0:16
+__vbaVarSetObjAddref 483 VarSetObjAddref std variant* variant*,object into:0:16
+__vbaVarSetUnk 484 VarSetUnk std variant* variant*,object into:0:16
+__vbaVarSetUnkAddref 485 VarSetUnkAddref std variant* variant*,object into:0:16
+__vbaVarSetVar 486 VarSetVar std variant* variant*,variant* into:0:16
+__vbaVarSetVarAddref 487 VarSetVarAddref std variant* variant*,variant* into:0:16
+__vbaVarSub 488 VarSub std variant* variant*,variant*,variant* op:-
+__vbaVarTextCmpEq 489 VarTextCmpEq std variant* variant*,variant*,variant* op:
+__vbaVarTextCmpGe 490 VarTextCmpGe std variant* variant*,variant*,variant* op:
+__vbaVarTextCmpGt 491 VarTextCmpGt std variant* variant*,variant*,variant* op:
+__vbaVarTextCmpLe 492 VarTextCmpLe std variant* variant*,variant*,variant* op:
+__vbaVarTextCmpLt 493 VarTextCmpLt std variant* variant*,variant*,variant* op:
+__vbaVarTextCmpNe 494 VarTextCmpNe std variant* variant*,variant*,variant* op:
+__vbaVarTextLike 495 VarTextLike std flag variant*,variant* op:
+__vbaVarTextLikeVar 496 VarTextLikeVar std variant* variant*,variant*,variant* op:
+__vbaVarTextTstEq 497 VarTextTstEq std flag variant*,variant* op:
+__vbaVarTextTstGe 498 VarTextTstGe std flag variant*,variant* op:
+__vbaVarTextTstGt 499 VarTextTstGt std flag variant*,variant* op:
+__vbaVarTextTstLe 500 VarTextTstLe std flag variant*,variant* op:
+__vbaVarTextTstLt 501 VarTextTstLt std flag variant*,variant* op:
+__vbaVarTextTstNe 502 VarTextTstNe std flag variant*,variant* op:
+__vbaVarTstEq 503 VarTstEq std flag variant*,variant* op:==
+__vbaVarTstGe 504 VarTstGe std flag variant*,variant* op:>=
+__vbaVarTstGt 505 VarTstGt std flag variant*,variant* op:>
+__vbaVarTstLe 506 VarTstLe std flag variant*,variant* op:<=
+__vbaVarTstLt 507 VarTstLt std flag variant*,variant* op:<
+__vbaVarTstNe 508 VarTstNe std flag variant*,variant* op:!=
+__vbaVarVargNofree 146 VarVargNofree fast variant* variant*,variant* store:0:1:16
+__vbaVarXor 509 VarXor std variant* variant*,variant*,variant* op:^
+__vbaVarZero 147 VarZero fast variant* variant*,variant* store:0:1:16
+__vbaVerifyVarObj 604 VerifyVarObj std variant* variant*
+__vbaWriteFile 623 WriteFile list void any*,short
+DllFunctionCall 187 DllFunctionCall std any* any*
+GetMem1 317 GetMem1 std int any*,any*
+GetMem2 300 GetMem2 std int any*,short*
+GetMem4 301 GetMem4 std int any*,int*
+GetMem8 302 GetMem8 std int any*,money*
+GetMemEvent 319 GetMemEvent std int any*,any*,any*,any*
+GetMemNewObj 314 GetMemNewObj std int any*,any*,any*,any*
+GetMemObj 305 GetMemObj std int any*,any*
+GetMemStr 303 GetMemStr std int any*,any*
+GetMemVar 304 GetMemVar std int any*,any*
+MethCallEngine 199 MethCallEngine special void any*
+ProcCallEngine 186 ProcCallEngine special void -
+PutMem1 318 PutMem1 std int any*,int
+PutMem2 306 PutMem2 std int any*,int
+PutMem4 307 PutMem4 std int any*,int
+PutMem8 308 PutMem8 std int any*,int,int
+PutMemEvent 320 PutMemEvent std int any*,any*,any*,any*
+PutMemNewObj 315 PutMemNewObj std int any*,any*,any*,any*
+PutMemObj 311 PutMemObj std int any*,any*
+PutMemStr 309 PutMemStr std int any*,any*
+PutMemVar 310 PutMemVar std int any*,any*
+rtcAbsVar 656 Abs std void variant*,variant* into:0:16
+rtcAnsiValueBstr 516 Asc std short text
+rtcAppActivate 597 AppActivate std void variant*,variant*
+rtcAppleScript 627 AppleScript std void variant*
+rtcArray 601 Array std void variant*,variant* into:0:16
+rtcAtn 585 Atn std double double
+rtcBeep 534 Beep c void -
+rtcBstrFromAnsi 537 Chr std text int
+rtcBstrFromByte 694 ChrB std text byte
+rtcBstrFromChar 697 ChrW std text int
+rtcBstrFromError 651 Error std text variant*
+rtcBstrFromFormatVar 650 Format std text variant*,variant*,short,short
+rtcByteValueBstr 693 AscB std byte text
+rtcCallByName 715 CallByName std void variant*,object,text,int,array,int into:0:16
+rtcChangeDir 530 ChDir std void text
+rtcChangeDrive 533 ChDrive std void text
+rtcCharValueBstr 696 AscW std short text
+rtcChoose 665 Choose std void variant*,float,array into:0:16
+rtcCommandBstr 669 Command c text -
+rtcCommandVar 670 Command std variant* variant* into:0:16
+rtcCompareBstr 649 StrComp std void variant*,text,text,int into:0:16
+rtcCos 583 Cos std double double
+rtcCreateObject 625 CreateObject std void variant*,text into:0:16
+rtcCreateObject2 716 CreateObject2 std void variant*,text,text into:0:16
+rtcCurrentDir 647 CurDir std void variant*,variant* into:0:16
+rtcCurrentDirBstr 646 CurDir std text variant*
+rtcCVErrFromVar 643 CVErr std void variant*,variant* into:0:16
+rtcDateAdd 661 DateAdd std void variant*,text,double,variant*,short into:0:16
+rtcDateDiff 662 DateDiff std void variant*,text,variant*,variant*,short,short into:0:16
+rtcDateFromVar 641 CDate std double variant*
+rtcDatePart 663 DatePart std void variant*,text,variant*,short,short into:0:16
+rtcDDB 673 DDB std double double,double,double,double,variant*
+rtcDeleteSetting 691 DeleteSetting std void text,variant*,variant*
+rtcDir 645 Dir std text variant*,short
+rtcDoEvents 598 DoEvents std int -
+rtcEndOfFile 571 EOF std short short
+rtcEnvironBstr 667 Environ std text variant*
+rtcEnvironVar 666 Environ std void variant*,variant* into:0:16
+rtcErrObj 685 Err c object -
+rtcExp 586 Exp std double double
+rtcFileAttributes 555 FileAttr std int short,short
+rtcFileCopy 576 FileCopy std void text,text
+rtcFileDateTime 577 FileDateTime std void variant*,text into:0:16
+rtcFileLen 578 FileLen std int text
+rtcFileLength 570 LOF std int short
+rtcFileLocation 569 Loc std int short
+rtcFileReset 554 Reset c void -
+rtcFileSeek 568 Seek std int short
+rtcFileWidth 565 FileWidth std void short,short
+rtcFilter 708 Filter std void variant*,variant*,text,short,int into:0:16
+rtcFixVar 655 Fix std void variant*,variant* into:0:16
+rtcFormatCurrency 703 FormatCurrency std text variant*,int,int,int,int
+rtcFormatDateTime 705 FormatDateTime std text variant*,int
+rtcFormatNumber 702 FormatNumber std text variant*,int,int,int,int
+rtcFormatPercent 704 FormatPercent std text variant*,int,int,int,int
+rtcFreeFile 648 FreeFile std short variant*
+rtcFV 678 FV std double double,double,double,variant*,variant*
+rtcGetAllSettings 692 GetAllSettings std void variant*,text,text into:0:16
+rtcGetCurrentCalendar 700 GetCurrentCalendar c int -
+rtcGetDateBstr 609 Date c text -
+rtcGetDateValue 540 DateValue std void variant*,text into:0:16
+rtcGetDateVar 610 Date std void variant* into:0:16
+rtcGetDayOfMonth 542 Day std void variant*,variant* into:0:16
+rtcGetDayOfWeek 552 Weekday std void variant*,variant*,int into:0:16
+rtcGetErl 605 Erl c int -
+rtcGetFileAttr 579 GetAttr std int text
+rtcGetHostLCID 624 GetHostLCID c int -
+rtcGetHourOfDay 543 Hour std void variant*,variant* into:0:16
+rtcGetMinuteOfHour 544 Minute std void variant*,variant* into:0:16
+rtcGetMonthOfYear 545 Month std void variant*,variant* into:0:16
+rtcGetObject 626 GetObject std void variant*,variant*,variant* into:0:16
+rtcGetPresentDate 546 Now std void variant* into:0:16
+rtcGetSecondOfMinute 547 Second std void variant*,variant* into:0:16
+rtcGetSetting 689 GetSetting std text text,text,text,variant
+rtcGetTimeBstr 611 Time c text -
+rtcGetTimer 535 Timer c float -
+rtcGetTimeValue 541 TimeValue std void variant*,text into:0:16
+rtcGetTimeVar 612 Time std void variant* into:0:16
+rtcGetYear 553 Year std void variant*,variant* into:0:16
+rtcHexBstrFromVar 572 Hex std text variant*
+rtcHexVarFromVar 573 Hex std void variant*,variant* into:0:16
+rtcIMEStatus 615 IMEStatus c int -
+rtcImmediateIf 681 IIf std void variant*,variant*,variant*,variant* into:0:16
+rtcInputBox 596 InputBox std text variant*,variant*,variant*,variant*,variant*,variant*,variant*
+rtcInputCharCount 620 Input std text int,int
+rtcInputCharCountVar 621 Input std void variant*,int,int into:0:16
+rtcInputCount 566 InputB std text int,int
+rtcInputCountVar 567 InputB std void variant*,int,int into:0:16
+rtcInStr 630 InStrB std void variant*,variant*,variant*,variant*,variant* into:0:16
+rtcInStrChar 633 InStr std void variant*,variant*,variant*,variant*,int into:0:16
+rtcInStrRev 709 InStrRev std int text,text,int,int
+rtcIntVar 657 Int std void variant*,variant* into:0:16
+rtcIPMT 674 IPMT std double double,double,double,double,int,variant*
+rtcIRR 682 IRR std double array,variant*
+rtcIsArray 556 IsArray std short variant*
+rtcIsDate 557 IsDate std short variant*
+rtcIsEmpty 558 IsEmpty std short variant*
+rtcIsError 559 IsError std short variant*
+rtcIsMissing 592 IsMissing std short variant*
+rtcIsNull 560 IsNull std short variant*
+rtcIsNumeric 561 IsNumeric std short variant*
+rtcIsObject 562 IsObject std short variant*
+rtcJoin 710 Join std text variant*,variant*
+rtcKillFiles 529 Kill std void variant*
+rtcLeftBstr 512 LeftB std text text,int
+rtcLeftCharBstr 616 Left std text text,int
+rtcLeftCharVar 617 Left std void variant*,variant*,int into:0:16
+rtcLeftTrimBstr 521 LTrim std text text
+rtcLeftTrimVar 522 LTrim std void variant*,variant* into:0:16
+rtcLeftVar 513 LeftB std void variant*,variant*,int into:0:16
+rtcLenCharVar 653 Len std void variant*,variant* into:0:16
+rtcLenVar 654 LenB std void variant*,variant* into:0:16
+rtcLog 587 Log std double double
+rtcLowerCaseBstr 517 LCase std text text
+rtcLowerCaseVar 518 LCase std variant* variant*,variant* into:0:16
+rtcMacId 590 MacId std text text
+rtcMakeDir 531 MkDir std void text
+rtcMidBstr 628 MidB std text text,int,variant*
+rtcMidCharBstr 631 Mid std text text,int,variant*
+rtcMidCharVar 632 Mid std variant* variant*,variant*,int,variant* into:0:16
+rtcMidVar 629 MidB std void variant*,variant*,int,variant* into:0:16
+rtcMIRR 683 MIRR std double array,double,double
+rtcMonthName 707 MonthName std text int,short
+rtcMsgBox 595 MsgBox std int variant*,int,variant*,variant*,variant*
+rtcNPer 679 NPer std double double,double,double,variant*,variant*
+rtcNPV 684 NPV std double double,array
+rtcOctBstrFromVar 574 Oct std text variant*
+rtcOctVarFromVar 575 Oct std void variant*,variant* into:0:16
+rtcPackDate 538 DateSerial std void variant*,short,short,short into:0:16
+rtcPackTime 539 TimeSerial std void variant*,short,short,short into:0:16
+rtcPartition 664 Partition std void variant*,variant*,variant*,variant*,variant* into:0:16
+rtcPMT 676 PMT std double double,double,double,variant*,variant*
+rtcPPMT 675 PPMT std double double,double,double,double,variant*,variant*
+rtcPV 677 PV std double double,double,double,variant*,variant*
+rtcQBColor 589 QBColor std int short
+rtcR8ValFromBstr 581 Val std double text
+rtcRandomize 594 Randomize std void variant*
+rtcRandomNext 593 Rnd std void variant*
+rtcRate 680 Rate std double double,double,double,variant*,variant*,variant*
+rtcRemoveDir 532 RmDir std void text
+rtcReplace 712 Replace std text text,text,text,int,int,int
+rtcRgb 588 RGB std int short,short,short
+rtcRightBstr 514 RightB std text text,int
+rtcRightCharBstr 618 Right std text text,int
+rtcRightCharVar 619 Right std void variant*,variant*,int into:0:16
+rtcRightTrimBstr 523 RTrim std text text
+rtcRightTrimVar 524 RTrim std void variant*,variant* into:0:16
+rtcRightVar 515 RightB std void variant*,variant*,int into:0:16
+rtcRound 714 Round std void variant*,variant*,int into:0:16
+rtcSaveSetting 690 SaveSetting std void text,text,text,text
+rtcSendKeys 599 SendKeys std void text,variant*
+rtcSetCurrentCalendar 699 SetCurrentCalendar std void int
+rtcSetDateBstr 549 SetDate std void text
+rtcSetDateVar 548 SetDate std void variant*
+rtcSetFileAttr 580 SetAttr std void text,short
+rtcSetTimeBstr 551 SetTime std void text
+rtcSetTimeVar 550 SetTime std void variant*
+rtcSgnVar 658 Sgn std void variant*,variant* into:0:16
+rtcShell 600 Shell std double variant*,short
+rtcSin 582 Sin std double double
+rtcSLN 671 SLN std double double,double,double
+rtcSpaceBstr 525 Space std text int
+rtcSpaceVar 526 Space std void variant*,int into:0:16
+rtcSplit 711 Split std variant* variant*,text,variant*,int,int into:0:16
+rtcSqr 614 Sqr std double double
+rtcStrConvVar 622 StrConv std variant* variant*,variant*,int into:0:16
+rtcStrConvVar2 717 StrConv std variant* variant*,variant*,int,int into:0:16
+rtcStrFromVar 536 Str std text variant*
+rtcStringBstr 606 String std text int,variant*
+rtcStringVar 607 String std variant* variant*,int,variant* into:0:16
+rtcStrReverse 713 StrReverse std text text
+rtcSwitch 668 Switch std variant* variant*,array into:0:16
+rtcSYD 672 SYD std double double,double,double,double
+rtcTan 584 Tan std double double
+rtcTrimBstr 519 Trim std text text
+rtcTrimVar 520 Trim std variant* variant*,variant* into:0:16
+rtcTypeName 591 TypeName std text variant*
+rtcUpperCaseBstr 527 UCase std text text
+rtcUpperCaseVar 528 UCase std variant* variant*,variant* into:0:16
+rtcVarBstrFromAnsi 608 Chr std variant* variant*,int into:0:16
+rtcVarBstrFromByte 695 ChrB std variant* variant*,short into:0:16
+rtcVarBstrFromChar 698 ChrW std variant* variant*,short into:0:16
+rtcVarDateFromVar 687 CVDate std variant* variant*,variant* into:0:16
+rtcVarFromError 652 Error std variant* variant*,int into:0:16
+rtcVarFromFormatVar 660 Format std variant* variant*,variant*,variant* into:0:16
+rtcVarFromVar 642 CVar std variant* variant*,variant* into:0:16
+rtcVarStrFromVar 613 Str std variant* variant*,variant* into:0:16
+rtcVarType 563 VarType std int variant*
+rtcWeekdayName 706 WeekdayName std text int,short,int
+SetMemEvent 321 SetMemEvent std int any*,short,any*,any*
+SetMemNewObj 316 SetMemNewObj std int any*,any*,any*,any*
+SetMemObj 313 SetMemObj std int any*,any*
+SetMemVar 312 SetMemVar std int any*,any*
+ThunRTMain 100 ThunRTMain std void any*
+UserDllMain 105 UserDllMain std int any*,any*,any*,int,any*
+VBDllGetClassObject 104 VBDllGetClassObject std int any*,any*,any*,any*,any*,any*,any*
+VBDllUnRegisterServer 101 VBDllUnRegisterServer std int any*,any*

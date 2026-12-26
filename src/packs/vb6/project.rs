@@ -3,9 +3,12 @@
 
 use super::events::Events;
 use super::form::Kinds;
+use super::members;
 use super::reader::{quoted, Reader};
+use crate::ctype::CType;
 use crate::image::{Arch, Image};
 use crate::machine::Operand;
+use crate::objects::{Action, Described, Member, Objects};
 use crate::outline::{Control, Handler, Known, Outline, Part};
 use crate::x64::decode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +27,9 @@ struct Project<'a> {
     /// Nothing is machine code.
     interpreted: bool,
     functions: BTreeMap<u64, Known>,
+    objects: Objects,
+    /// Classes with the place of their first method, and their methods.
+    tables: Vec<(usize, u64, Vec<Option<u64>>)>,
 }
 
 /// What is common to all the tables about one object.
@@ -62,11 +68,12 @@ pub fn read(image: &Image) -> Option<Outline> {
     let code = (reader.u32(project + 0xc)?, reader.u32(project + 0x10)?);
     let interpreted = reader.u32(project + 0x20)? == 0;
     let mut forms = forms(&reader, header);
-    let mut p = Project { reader, events: Events::read(), code, interpreted, functions: BTreeMap::new() };
+    let mut p = Project { reader, events: Events::read(), code, interpreted, functions: BTreeMap::new(), objects: super::runtime::objects(), tables: Vec::new() };
 
     let mut outline = Outline { name: p.reader.name(table + 0x40).unwrap_or_default(), code, ..Outline::default() };
     let array = p.reader.address(table + 0x30)?;
     let mut ranges = Vec::new();
+    members::classes(&p.reader, &mut p.objects, array, p.reader.u16(table + 0x2a)?);
     for i in 0..u64::from(p.reader.u16(table + 0x2a)?) {
         let descriptor = array + 0x30 * i;
         let Some(name) = p.reader.name(descriptor + 0x18) else { continue };
@@ -87,14 +94,42 @@ pub fn read(image: &Image) -> Option<Outline> {
     ranges.iter_mut().for_each(|r| r.2.retain(|a| !empty.contains(a)));
     outline.owners = owners(&ranges, code);
     let main = p.reader.u32(header + 0x2c).and_then(|a| p.function_at(a));
-    if let Some((main, owner)) = main.and_then(|m| Some((m, outline.owner(m)?))) {
-        p.know(main, format!("{owner}_Main"), "The program starts here".into());
+    if let Some(main) = main {
+        // Two modules that follow each other can both have it.
+        let name = outline.owner(main).map_or("Main".to_string(), |owner| format!("{owner}_Main"));
+        p.know(main, name, "The program starts here".into());
     }
+    p.name_methods();
+    p.objects.functions.retain(|a, _| !empty.contains(a));
     outline.functions = p.functions.into_values().collect();
+    outline.objects = p.objects;
     if interpreted {
         outline.unreadable = Some("this program was compiled to P-Code, a code of VB6 itself. Its project and its forms are read, but not its code".into());
     }
     Some(outline)
+}
+
+/// The function that a `Declare` of the source names. Its stub asks the runtime
+/// for the address of the function at the first call:
+///
+/// ```text
+/// mov eax, [kept]; or eax, eax; je next; jmp eax
+/// next: push description; mov eax, finder; call eax; jmp eax
+/// ```
+pub fn declared(image: &Image, addr: u64) -> Option<String> {
+    let bytes = image.bytes_at(addr).get(..25)?;
+    let stub = bytes[0] == 0xa1 && bytes[5..12] == [0x0b, 0xc0, 0x74, 0x02, 0xff, 0xe0, 0x68] && bytes[16] == 0xb8 && bytes[21..25] == [0xff, 0xd0, 0xff, 0xe0];
+    let description = u64::from(u32::from_le_bytes(*bytes[12..].first_chunk()?));
+    if !stub {
+        return None;
+    }
+    let reader = Reader::new(image);
+    let name = reader.name(description + 4)?;
+    let library = reader.name(description).unwrap_or_default();
+    Some(match name.strip_prefix('#') {
+        Some(number) => format!("{}_ordinal_{number}", library.split('.').next().unwrap_or("lib")),
+        None => name,
+    })
 }
 
 /// All the forms, in a chain where each one says how far the next one is.
@@ -210,6 +245,24 @@ impl Project<'_> {
         None
     }
 
+    /// The code also calls the functions that are not public through the table of
+    /// their object.
+    fn name_methods(&mut self) {
+        for (class, first, methods) in std::mem::take(&mut self.tables) {
+            for (i, addr) in methods.into_iter().enumerate() {
+                let Some(addr) = addr else { continue };
+                let described = self.objects.functions.get(&addr).filter(|d| d.complete).map(|d| d.params.iter().map(|p| p.1.clone()).collect());
+                let params = described.or_else(|| self.parameters(addr).map(|n| vec![CType::Int(4, true); n]));
+                let class = &mut self.objects.classes[class];
+                let name = self.functions.get(&addr).map_or("", |k| &k.name);
+                let name = name.strip_prefix(&format!("{}_", class.name)).unwrap_or(name).to_string();
+                let member = class.members.entry((first + 4 * i as u64) as u32);
+                let own = Member { name, action: Action::Call, params: params.unwrap_or_default(), result: None, direct: false, function: None };
+                member.or_insert(own).function = Some(addr);
+            }
+        }
+    }
+
     /// Reads an object, puts its events in its form, and gives its functions.
     fn object(&mut self, descriptor: u64, part: &mut Part) -> Vec<u64> {
         let Some(info) = self.reader.address(descriptor) else { return Vec::new() };
@@ -220,6 +273,14 @@ impl Project<'_> {
         let stubs: Vec<u64> = (0..u64::from(count)).map_while(|i| self.reader.u32(links + 4 * i)).collect();
         let methods: Vec<Option<u64>> = stubs.iter().map(|s| self.function_at(*s)).collect();
         let accessors = methods.iter().take_while(|m| m.is_none()).count();
+        let class = self.objects.descriptions.get(&info).copied();
+        for m in methods.iter().flatten() {
+            self.objects.functions.insert(*m, Described { class, ..Described::default() });
+        }
+        if let (Some(class), Some(first)) = (class, first_method(part.kind)) {
+            members::inherit(&mut self.objects, class, part, first as u32);
+            self.tables.push((class, first, methods.clone()));
+        }
         let object = Object { name: part.name.clone(), methods, accessors };
         self.public(descriptor, info, first_method(part.kind), &object);
         self.controls(more, part);
@@ -239,13 +300,21 @@ impl Project<'_> {
         for i in 0..r.u32(descriptor + 0x1c).unwrap_or(0).min(0xffff) {
             let (Some(name), Some(about)) = (r.name(names + 4 * i), r.address(types + 4 * i)) else { continue };
             let (Some(kind), Some(place)) = (r.u16(about), r.u16(about + 2)) else { continue };
-            found.push((name, kind & 3, u64::from(place & !3)));
+            found.push((name, kind & 3, u64::from(place & !3), members::parameters(r, &self.objects, about)));
         }
         let lowest = found.iter().map(|f| f.2).min().unwrap_or(0);
         let first = first.unwrap_or(lowest.saturating_sub(4 * object.accessors as u64));
-        for (name, kind, place) in found {
+        let class = self.objects.descriptions.get(&info).copied();
+        for (name, kind, place, params) in found {
+            if let (Some(class), Some((params, has_result))) = (class, &params) {
+                let member = members::member(&name, kind, params, *has_result);
+                self.objects.classes[class].members.insert(place as u32, member);
+            }
             let method = place.checked_sub(first).and_then(|d| object.methods.get(d as usize / 4)).copied().flatten();
             let Some(addr) = method else { continue };
+            if let Some((params, _)) = params {
+                self.objects.functions.insert(addr, Described { class, params, complete: true });
+            }
             let (verb, what) = match kind {
                 1 => ("get_", "Reads the property"),
                 2 => ("let_", "Changes the property"),
@@ -259,6 +328,7 @@ impl Project<'_> {
     /// The controls of an object and the functions that answer their events.
     fn controls(&mut self, more: u64, part: &mut Part) {
         let Some(controls) = self.reader.address(more + 0x24) else { return };
+        let owner = self.objects.named(&part.name);
         for i in 0..self.reader.u32(more + 0x20).unwrap_or(0).min(0xffff) {
             let about = controls + 0x28 * i;
             let Some(name) = self.reader.name(about + 0x20) else { break };
@@ -276,6 +346,7 @@ impl Project<'_> {
                     handlers.push((source.name(place, None), None));
                 } else if let Some(f) = self.function_at(stub) {
                     // The name can also come from the functions that are public.
+                    self.objects.functions.entry(f).or_default().class = owner;
                     let public = self.functions.get(&f).and_then(|k| k.name.rsplit_once(&format!("{name}_"))).map(|n| n.1.to_string());
                     handlers.push((public.unwrap_or_else(|| source.name(place, self.parameters(f).and_then(|c| c.checked_sub(usize::from(shared))))), Some(f)));
                 }
@@ -304,6 +375,13 @@ impl Project<'_> {
             }
             for (event, function) in handlers {
                 if let Some(f) = function {
+                    let count = self.parameters(f);
+                    if let Some(d) = self.objects.functions.get_mut(&f).filter(|d| !d.complete) {
+                        let params = members::of_event(&event, shared);
+                        if count == Some(params.len()) {
+                            (d.params, d.complete) = (params, true);
+                        }
+                    }
                     let role = format!("Answers {event} of {what}");
                     self.functions.insert(f, Known { addr: f, name: format!("{}_{name}_{event}", part.name), role });
                 }

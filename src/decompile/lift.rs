@@ -220,6 +220,19 @@ impl<'a> Lifter<'a> {
         }
     }
 
+    /// The constant that the code just put on the stack: compilers write
+    /// `push 8` and `pop eax` for a shorter `mov eax, 8`.
+    fn pushed_constant(&self, size: u8) -> Option<Expr> {
+        for s in self.stmts.iter().rev() {
+            match s {
+                Stmt::Store { addr: Expr::Var(v), value: value @ Expr::Const(..), size: s, .. } if *v == RSP as usize && *s == size => return Some(value.clone()),
+                Stmt::Assign(v, e, _) if *v != RSP as usize && !e.has_call() => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
     pub(super) fn flags(&mut self, op: FlagOp, size: u8, a: Expr, b: Expr, result: Expr) {
         self.half = None;
         let e = Expr::Flags { op, size, a: Box::new(a), b: Box::new(b), result: Box::new(result) };
@@ -314,7 +327,7 @@ impl<'a> Lifter<'a> {
                 self.stmts.push(Stmt::Store { addr: reg(RSP), size, float: false, value: v, from: Origins::default() });
             }
             "pop" => {
-                let v = self.temp(Expr::load(reg(RSP), size));
+                let v = self.pushed_constant(size).unwrap_or_else(|| self.temp(Expr::load(reg(RSP), size)));
                 self.move_stack(i64::from(size));
                 self.write(&op(0), v);
             }
@@ -631,7 +644,7 @@ impl<'a> Lifter<'a> {
     fn intrinsic(&mut self, name: &str, args: Vec<Expr>) {
         let guessed_from = args.len();
         let callee = Callee::Import(name.to_string());
-        let call = Call { site: self.at, callee, args, types: Vec::new(), guessed_from, size: self.func.word, float: false };
+        let call = Call { site: self.at, callee, args, types: Vec::new(), guessed_from, size: self.func.word, float: false, result: None };
         self.stmts.push(Stmt::Eval(Expr::Call(Box::new(call)), Origins::default()));
     }
 

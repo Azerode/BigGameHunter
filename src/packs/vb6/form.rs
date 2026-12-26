@@ -105,13 +105,14 @@ impl Kinds {
     fn record(&self, data: &mut Data) -> Option<(Control, bool)> {
         let size = data.0.first_chunk::<4>().map(|b| u32::from_le_bytes(*b))?;
         let mut record = Data(data.take((size & 0x7fff_ffff) as usize)?);
-        record.take(5)?;
+        record.take(4)?;
+        let place = record.byte()?;
         let index = if size >> 31 == 1 { Some(record.u16()?) } else { None };
         let name = record.text()?;
         let number = record.byte()?;
         let class = if number == EXTERNAL { Some(record.text()?) } else { None };
         let (kind, properties) = self.0.get(&number)?;
-        let mut c = Control { name, index, kind: class.unwrap_or_else(|| kind.to_string()), menu: number == MENU, ..Control::default() };
+        let mut c = Control { name, number: place, index, kind: class.unwrap_or_else(|| kind.to_string()), menu: number == MENU, ..Control::default() };
         let mut has_items = false;
         while let Some(p) = record.byte().filter(|p| *p != 0xff) {
             let known = properties.get(&p).and_then(|p| Some((p, record.value(p, &c)?)));
