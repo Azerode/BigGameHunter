@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 26 December 2026, with the code of VB6.
+Last update: 26 December 2026, with the classes of C++.
 
 ## Reading programs
 
@@ -22,9 +22,24 @@ Last update: 26 December 2026, with the code of VB6.
 ## Languages
 
 - [ ] Windows that a C or C++ program makes with code, control by control, and those of toolkits such as Qt and GTK. The `Forms` tab shows the dialogs and menus of Windows, the windows of C# programs (Windows Forms and WPF) and the forms of VB6
-- [ ] C++: classes, inheritance, virtual calls, exceptions. C++ programs are shown as plain C for now
 - [ ] Rust and Go, to prove that languages can be added
 - [ ] Language packs added as files, without building the application again
+
+## C++ programs
+
+The names, the classes, their inheritance and their virtual methods are read. What is left, in the order of the [plan](plans/phase-6.md):
+
+- [ ] Classes with only abstract methods in programs made with MinGW: their tables only have zeros, so they are not shown
+- [ ] Virtual calls by name: they still appear as an address read from a table, and often lose their arguments and their result
+- [ ] Fields of the classes, `new` and `delete` as creation and destruction, `dynamic_cast`
+- [ ] Declarations of the functions of the C++ library, and its usual types: texts, lists, streams
+- [ ] Exceptions: `try`, `catch` and `throw`. The code that catches is not shown, and the code that cleans up appears as a function of its own
+- [ ] Classes without any virtual method: only their names are in the symbols, and they are not in the list of classes
+- [ ] Classes made for the work of a constructor (virtual inheritance) have only one constructor found, not the one that receives the tables from outside
+- [ ] Without the description of the classes (`-fno-rtti`, `/GR-`), a class that inherits from several others keeps only the first one, and a base that the compiler optimised away is not found
+- [ ] Two functions that do the same can be only one in the file. It then has the name of one of its classes, or none
+- [ ] A destructor that has nothing of its own to do has the name of the class that it is based on, since the compiler leaves no trace of the difference
+- [ ] Never tried on a program made by Visual C++ with its own optimisations across files, except the libraries of Qt and Microsoft
 
 ## C# programs
 

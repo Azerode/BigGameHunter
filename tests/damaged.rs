@@ -88,6 +88,35 @@ fn damaged_forms_never_crash() {
 }
 
 #[test]
+fn damaged_classes_never_crash() {
+    let dir = common::scratch("damaged-classes");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/classes/shapes.cpp");
+    let mut files = Vec::new();
+    for compiler in ["g++", "clang++"].into_iter().filter(|c| common::installed(c) && (*c == "g++" || !cfg!(windows))) {
+        files.push(dir.join(format!("{compiler}-gnu.exe")));
+        common::compile(compiler, &["-O1"], &source, files.last().unwrap()).unwrap();
+    }
+    for processor in [["x86_64", "i386:x86-64"], ["i686", "i386"]].into_iter().filter(|_| common::makes_visual()) {
+        files.push(dir.join(format!("{}.exe", processor[0])));
+        common::compile_visual(processor, &["-O1"], &source, files.last().unwrap()).unwrap();
+    }
+    if files.is_empty() {
+        return;
+    }
+    let originals: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    // The names, the descriptions and the tables are in the data.
+    let areas: Vec<Vec<(usize, usize)>> = originals
+        .iter()
+        .map(|bytes| {
+            let image = Image::load(bytes).unwrap();
+            let sections = image.sections.iter().filter(|s| !s.exec && s.data.len() > 64);
+            sections.filter_map(|s| bytes.windows(64).position(|w| w == &s.data[..64]).map(|at| (at, at + s.data.len()))).collect()
+        })
+        .collect();
+    try_damaged(&dir, originals.len(), 1000, &|i, r| Image::load(&damage(&originals[i], &areas[i], r)).ok().map(|i| (i, Project::default())));
+}
+
+#[test]
 fn damaged_symbols_never_crash() {
     let Some(cc) = common::compiler() else { return };
     let dir = common::scratch("damaged-symbols");
@@ -347,6 +376,7 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
             let output = decompiler.write();
             let triggers = bgh::features::triggers::triggers(&program, &decompiler, &output);
             drop(bgh::features::forms::windows(&program, &triggers).map(|o| o.pages()));
+            drop(bgh::classes::text::pages(&program));
             drop(program.outline.iter().map(|o| outline::text(&o.pages(), &|a| a.to_string())).collect::<Vec<String>>());
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
         }));

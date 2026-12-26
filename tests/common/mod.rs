@@ -227,3 +227,35 @@ impl DotNet {
         format!("{}{}{:?}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr), done.status.code())
     }
 }
+
+/// Whether C++ programs can be compiled in the way of Visual C++.
+pub fn makes_visual() -> bool {
+    let ready = ["clang++", "lld-link"].into_iter().all(installed) && Command::new("llvm-dlltool").output().is_ok();
+    if !ready {
+        eprintln!("skipped: no compiler in the way of Visual C++");
+    }
+    ready
+}
+
+/// Compiles a C++ program in the way of Visual C++. `cpu` is the name that Clang
+/// gives to the processor, `machine` the one of `llvm-dlltool`.
+pub fn compile_visual([cpu, machine]: [&str; 2], flags: &[&str], source: &Path, out: &Path) -> Result<(), String> {
+    let target = &format!("--target={cpu}-pc-windows-msvc");
+    let file = |extension| out.with_extension(extension);
+    let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| e.to_string());
+    let run = |command: &mut Command| {
+        let done = command.output().map_err(|e| e.to_string())?;
+        if done.status.success() { Ok(()) } else { Err([done.stdout, done.stderr].map(|t| String::from_utf8_lossy(&t).into_owned()).concat()) }
+    };
+    // What the library of Visual C++ brings. Names for x86 have one more underscore.
+    let (word, handler) = if cpu == "i686" { ("long", "__imp____CxxFrameHandler3") } else { ("quad", "__imp___CxxFrameHandler3") };
+    let library = ".globl __main\n__main: ret\n.globl ___main\n___main: ret\n.globl _purecall\n_purecall: ret\n.globl __purecall\n__purecall: ret\n\
+                   .section .rdata,\"dr\"\n.globl \"??_7type_info@@6B@\"\n\"??_7type_info@@6B@\": .quad 0\n";
+    write(&file("s"), &format!("{library}.{word} {handler}\n"))?;
+    write(&file("def"), "LIBRARY msvcrt.dll\nEXPORTS\n__CxxFrameHandler3\nfree\nmalloc\nprintf\nputchar\nputs\n")?;
+    run(Command::new("clang++").arg(target).args(flags).args(["-w", "-fno-exceptions", "-c", "-o"]).args([&file("o"), source]))?;
+    run(Command::new("clang").args([target, "-c", "-o"]).args([file("start.o"), file("s")]))?;
+    run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("def")).arg("-l").arg(file("lib")))?;
+    let inputs = [file("o"), file("start.o"), file("lib")];
+    run(Command::new("lld-link").args(["/nologo", "/entry:main", "/subsystem:console", "/nodefaultlib", "/safeseh:no"]).args(inputs).arg(format!("/out:{}", out.display())))
+}

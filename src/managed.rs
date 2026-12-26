@@ -188,7 +188,7 @@ fn search(a: &Assembly, chosen: Option<&BTreeSet<usize>>, options: &Request) -> 
             found.push(Found { kind, address: Some(a.item_address(item)), text: a.item_title(item), line: output.items.get(&a.item_address(item)).map(|l| l + 1), ..Found::default() });
         }
         let pages = windows(a, &whole).map(|w| w.pages()).unwrap_or_default();
-        crate::links::forms(&pages, &wanted, &|at| names.get(&at).map(|n| n.to_string()), &mut found);
+        crate::links::forms("form", &pages, &wanted, &|at| names.get(&at).map(|n| n.to_string()), &mut found);
         for s in strings(a, &whole).into_iter().filter(|s| matches(&s.text)) {
             let functions = s.users.iter().filter_map(|u| names.get(u)).map(|n| n.to_string()).collect();
             found.push(Found { kind: "string", address: Some(s.addr), text: s.text, functions, ..Found::default() });
@@ -264,6 +264,7 @@ fn view(a: &Assembly, project: &Project, options: &Request) -> (View, Vec<String
         triggers,
         behaviours,
         forms,
+        classes: Vec::new(),
         ..View::default()
     };
     (view, whole.output.refused)
