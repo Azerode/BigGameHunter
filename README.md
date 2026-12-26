@@ -20,14 +20,14 @@ The goal is reading and understanding a program. The C is not guaranteed to comp
 
 ## State
 
-Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, is done: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [Phase 5](docs/plans/phase-5.md) has started: .NET programs come back as C#, close to how it was written, with `foreach`, lambdas, `async` and `await`. Features, exports, bundles for an AI and projects work for them too. For programs made with Visual Basic 6, it shows the forms, the function that answers each event, and code such as `Me->txtName->Text = L"";`. The windows of C# programs, and the dialogs and menus of other Windows programs, are shown in the same way. [What is missing](docs/missing.md) lists the rest.
+Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, limits and results](docs/plans/phase-1.md). So is [phase 2](docs/plans/phase-2.md), with x86, ARM64, optimised programs, debugging symbols and library recognition. [Phase 3](docs/plans/phase-3.md), the desktop interface, is done: a window shows C and machine code side by side, and names, types and comments are changed there. [Phase 4](docs/plans/phase-4.md), finding features, is done: functions are grouped by what they do, and one feature can be exported alone, starting from a menu, a button or an exported function. [Phase 5](docs/plans/phase-5.md) has started: .NET programs come back as C#, close to how it was written, with `foreach`, lambdas, `async` and `await`. Features, exports, bundles for an AI and projects work for them too. For programs made with Visual Basic 6, it shows the forms, the function that answers each event, and code such as `Me->txtName->Text = L"";`. The windows of C# programs, and the dialogs and menus of other Windows programs, are shown in the same way. [Phase 6](docs/plans/phase-6.md), C++, has started: names are readable, and the classes of a program are listed with their inheritance, their virtual methods and what creates and destroys them. [What is missing](docs/missing.md) lists the rest.
 
 | | Now | Later |
 | --- | --- | --- |
 | Processors | x64, x86, ARM64 | |
 | Symbols | DWARF, PDB | |
 | Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
-| Languages | C, C#, VB6 | C++, and others through language packs |
+| Languages | C, C++ (classes and names), C#, VB6 | The rest of C++, and others through language packs |
 | Interface | Window and command line | |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 
@@ -41,6 +41,7 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 - A right click on a name, an instruction or a function changes it: `N` renames, `Y` changes the declaration, `;` writes a comment. `Edit > Structures` describes structures that declarations can use.
 - The `Features` tab groups functions by what they do, such as files, network or cryptography, and says why. A click on a group limits the list to it.
 - The `Forms` tab shows the windows of the program with their controls, texts and properties: dialogs and menus of Windows programs, windows of C# programs (Windows Forms and WPF), forms of Visual Basic 6. A click on the function of an event opens it.
+- The `Classes` tab lists the classes of a C++ program, each one under those that it is based on. The page of a class has its constructors, its destructor and its virtual methods, with the class that each one comes from. A click opens the function.
 - `Ctrl+Z` undoes and `Ctrl+Y` does again. `Ctrl+S` saves the project, and `File > Export the C` writes the source.
 - The `File` menu opens a program, then a project with its names, types and comments. So does dropping the files on the window, or `bgh window app.exe --project app.bgh`.
 
@@ -58,6 +59,7 @@ bgh features app.exe                     group functions by what they do
 bgh triggers app.exe                     menus, buttons and exported functions, and their code
 bgh forms app.exe                        windows, dialogs and menus with their controls, and the
                                          function that answers each event
+bgh classes app.exe                      classes of a C++ program, their bases and their methods
 bgh behaviours app.exe                   what matters when a program may be harmful
 bgh export app.exe --trigger menu-101-40002 --out ./save
                                          write what one menu runs, with all that it needs

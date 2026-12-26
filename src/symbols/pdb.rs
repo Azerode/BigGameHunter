@@ -431,7 +431,7 @@ impl<'a> Pdb<'a> {
                 let t = c.uint(4)? as u32;
                 let (offset, section) = (c.uint(4)?, c.uint(2)?);
                 c.uint(1)?;
-                let name = identifier(&name(c)?);
+                let name = name(c)?;
                 let mut f = FunctionSymbols { name, size, ..FunctionSymbols::default() };
                 let arguments = self.prototype(t, &mut f);
                 let open = Open { addr: place(section, offset)?, f, arguments, seen: 0, bases: [0; 2], variable: None };
@@ -458,7 +458,7 @@ impl<'a> Pdb<'a> {
                 let t = c.uint(4)? as u32;
                 let (offset, section) = (c.uint(4)?, c.uint(2)?);
                 let own = identifier(&name(c)?);
-                let name = current.as_ref().map_or(own.clone(), |open| format!("{}_{own}", open.f.name));
+                let name = current.as_ref().map_or(own.clone(), |open| format!("{}_{own}", identifier(&open.f.name)));
                 let t = self.ctype(t, 0);
                 out.variables.entry(place(section, offset)?).or_insert(Variable { name, t });
             }
@@ -467,7 +467,7 @@ impl<'a> Pdb<'a> {
                 let (offset, section) = (c.uint(4)?, c.uint(2)?);
                 let name = plain(&name(c)?, self.arch);
                 // Texts and other constants have invented names.
-                let written = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'));
+                let written = name.starts_with('?') && !name.starts_with("??_C") || name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'));
                 if written || flags & 2 != 0 {
                     out.publics.push((place(section, offset)?, name, flags & 2 != 0));
                 }
@@ -866,18 +866,8 @@ struct Found {
 
 /// The name in the source, without what Microsoft tools add to it.
 fn plain(name: &str, arch: Arch) -> String {
-    if let Some(rest) = name.strip_prefix('?') {
-        // `?push@Stack@@...` is `Stack::push`; `??0Stack@@...` creates one.
-        let (rest, special) = match rest.strip_prefix('?') {
-            Some(r) if r.starts_with(['0', '1']) => (&r[1..], if r.starts_with('0') { "::create" } else { "::destroy" }),
-            Some(_) => return name.to_string(),
-            None => (rest, ""),
-        };
-        let parts: Vec<&str> = rest.split("@@").next().unwrap_or(rest).split('@').collect();
-        let simple = |p: &&str| p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !p.is_empty();
-        if parts.iter().all(simple) {
-            return parts.into_iter().rev().collect::<Vec<_>>().join("::") + special;
-        }
+    // The language decodes these ones.
+    if name.starts_with('?') {
         return name.to_string();
     }
     if arch != Arch::X86 {

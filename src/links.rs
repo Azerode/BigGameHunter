@@ -63,6 +63,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         triggers,
         behaviours,
         forms,
+        classes: bgh::classes::text::pages(program),
     };
     (view, output.refused)
 }
@@ -258,7 +259,8 @@ pub fn search(program: &Program, chosen: Option<&Function>, options: &Request) -
         let windows = crate::commands::windows(program, &decompiler, &output);
         names(program, &output, &wanted, &mut found);
         strings(program, &output, &wanted, &mut found);
-        forms(&windows.map(|w| w.pages()).unwrap_or_default(), &wanted, &|a| program.functions.get(&a).map(|f| f.name.clone()), &mut found);
+        forms("class", &bgh::classes::text::pages(program), &wanted, &|a| program.functions.get(&a).map(|f| f.name.clone()), &mut found);
+        forms("form", &windows.map(|w| w.pages()).unwrap_or_default(), &wanted, &|a| program.functions.get(&a).map(|f| f.name.clone()), &mut found);
     }
     lines(program, chosen, &output, &wanted, &mut found);
     show_found(found, options)
@@ -290,12 +292,12 @@ pub fn show_found(found: Vec<Found>, options: &Request) -> Answer {
     text(out)
 }
 
-/// Lines of the windows that the program describes.
-pub fn forms(pages: &[(String, Vec<Line>)], wanted: &str, name: &dyn Fn(u64) -> Option<String>, found: &mut Vec<Found>) {
+/// Lines of the windows or of the classes that the program describes.
+pub fn forms(kind: &'static str, pages: &[(String, Vec<Line>)], wanted: &str, name: &dyn Fn(u64) -> Option<String>, found: &mut Vec<Found>) {
     for (title, lines) in pages {
         for l in lines.iter().filter(|l| l.text.to_lowercase().contains(wanted)) {
             let functions = l.function.and_then(name).into_iter().collect();
-            found.push(Found { kind: "form", address: None, text: format!("{title}: {}", l.text.trim()), functions, users: Vec::new(), line: None });
+            found.push(Found { kind, address: None, text: format!("{title}: {}", l.text.trim()), functions, users: Vec::new(), line: None });
         }
     }
 }

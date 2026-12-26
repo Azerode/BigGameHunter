@@ -2,9 +2,11 @@
 //! written in. The core only uses the `LanguagePack` trait.
 
 mod c;
+mod cpp;
 mod csharp;
 mod vb6;
 
+use crate::classes::Class;
 use crate::ctype::{CType, Prototype};
 use crate::decompile::Output;
 use crate::dotnet::needs::Selection;
@@ -141,6 +143,44 @@ pub trait LanguagePack: Sync {
         None
     }
 
+    /// What the program says about its classes.
+    fn classes(&self, _image: &Image) -> Vec<Class> {
+        Vec::new()
+    }
+
+    /// Whether the code can have classes that the program does not describe.
+    fn has_classes(&self) -> bool {
+        false
+    }
+
+    /// A name for C, and the name as the author wrote it, for a symbol that
+    /// compilers encode.
+    fn readable(&self, _symbol: &str) -> Option<(String, String)> {
+        None
+    }
+
+    /// Name of a method without its class, from its symbol.
+    fn method_name(&self, _symbol: &str) -> Option<String> {
+        None
+    }
+
+    /// What the tables of classes have in place of a method without code.
+    fn is_abstract(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether a function gives back the memory of its first argument.
+    fn frees(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Whether tables have two functions to destroy an object: the first one
+    /// keeps its memory, and the next one gives it back. Otherwise they have one,
+    /// and its caller tells whether to give the memory back.
+    fn destroys_in_two(&self, _image: &Image) -> bool {
+        false
+    }
+
     /// What the program says about its own source, when the language keeps it.
     fn outline(&self, _image: &Image) -> Option<Outline> {
         None
@@ -178,7 +218,7 @@ pub fn manifests() -> Vec<Manifest> {
     PACKS.iter().map(|p| p.manifest()).chain(MANAGED.iter().map(|p| p.manifest())).collect()
 }
 
-static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack];
+static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack, &cpp::CppPack];
 
 pub fn all() -> &'static [&'static dyn LanguagePack] {
     PACKS

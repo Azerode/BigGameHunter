@@ -332,6 +332,11 @@ impl LanguagePack for CPack {
         }
     }
 
+    /// Programs in C can use libraries whose names are encoded.
+    fn readable(&self, symbol: &str) -> Option<(String, String)> {
+        super::cpp::CppPack.readable(symbol)
+    }
+
     fn detect(&self, image: &Image) -> Detection {
         // C is the common base of native code, so it is always a fallback.
         let mut score = 30;

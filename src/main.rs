@@ -35,6 +35,8 @@ Usage:
                                     code that they run
   bgh forms FILE                    windows, dialogs and menus of the program: controls,
                                     properties, and the function that answers each event
+  bgh classes FILE                  classes of the program: what each one is based on,
+                                    its virtual methods, and what creates and destroys it
   bgh behaviours FILE               what matters when a program may be harmful: starting with
                                     the system, entering other programs, watching the user,
                                     addresses, commands and texts that it hides
@@ -217,11 +219,11 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "search"
         }
         ["search", ..] => return Err("`search` needs a file and a text. See `bgh --help`".into()),
-        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "forms" | "behaviours" | "export"), file] => {
+        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "forms" | "classes" | "behaviours" | "export"), file] => {
             options.file = Some(file.into());
             c
         }
-        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "forms" | "behaviours" | "export"] => return Err("which file? See `bgh --help`".into()),
+        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "forms" | "classes" | "behaviours" | "export"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
     if options.out.is_some() && !matches!(command, "decompile" | "export" | "signatures" | "project-new") {

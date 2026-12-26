@@ -3,7 +3,7 @@
 
 mod cut;
 
-use crate::commands::{Answer, FORMS};
+use crate::commands::{Answer, CLASSES, FORMS};
 use crate::view::Finding;
 use bgh::decompile::{Alone, Decompiler, Output, Pieces, Summary};
 use bgh::dotnet::needs::Selection;
@@ -22,7 +22,7 @@ pub const PART: usize = 40_000;
 pub const SMALLEST: usize = 4_000;
 
 /// Files with a fixed name.
-pub const FILES: &[&str] = &["README.md", "map.md", "findings.md", "functions.tsv", "strings.tsv", FORMS];
+pub const FILES: &[&str] = &["README.md", "map.md", "findings.md", "functions.tsv", "strings.tsv", FORMS, CLASSES];
 
 /// `part-001.c`, `part-001.cs` and `data-001.c`.
 pub fn is_part(name: &str) -> bool {
@@ -102,6 +102,11 @@ pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alon
     if forms.is_some() {
         steps.push_str("5. Give it `forms.txt` too: it has the windows with their controls, and the function that answers each event.\n");
     }
+    let classes = crate::commands::classes_text(program);
+    if classes.is_some() {
+        let step = if forms.is_some() { 6 } else { 5 };
+        let _ = writeln!(steps, "{step}. Give it `classes.txt` too: it has the classes of the program, what they are based on, and their virtual methods.");
+    }
     let words = Words {
         end: "c",
         language: "C",
@@ -114,6 +119,7 @@ pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alon
     let parts = b.fit(b.parts(limit), &pieces, limit);
     let mut answer = b.write(parts, tables(output, limit), summary, wanted.is_some(), limit);
     answer.files.extend(forms.map(|f| (FORMS.to_string(), f)));
+    answer.files.extend(classes.map(|c| (CLASSES.to_string(), c)));
     Ok(answer)
 }
 

@@ -9,6 +9,7 @@ use bgh::features::triggers::{triggers, Trigger};
 use bgh::features::{features, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
+use bgh::classes::{Kind, Slot};
 use bgh::outline::{self, Control, Outline};
 use bgh::packs;
 use bgh::dotnet::packed;
@@ -25,8 +26,11 @@ pub const REPORT: &str = "report.json";
 /// The windows of a program that describes them.
 pub const FORMS: &str = "forms.txt";
 
+/// The file with the classes, in the source.
+pub const CLASSES: &str = "classes.txt";
+
 /// Every file `decompile` and `export` can write, apart from bundles.
-pub const FILES: &[&str] = &["program.h", "program.c", "program.cs", "feature.c", "needed.c", FORMS, REPORT];
+pub const FILES: &[&str] = &["program.h", "program.c", "program.cs", "feature.c", "needed.c", FORMS, CLASSES, REPORT];
 
 /// Announce the length of another file that follows the program in the input.
 /// These two are symbols, which the user chose or not.
@@ -267,8 +271,12 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             let only = chosen.map(|f| BTreeSet::from([f.addr]));
             let decompiler = Decompiler::new(&program, only.as_ref());
             let output = decompiler.write();
-            let windows = if chosen.is_none() { windows(&program, &decompiler, &output) } else { None };
-            source(&program, output, windows, options)
+            let mut described: Vec<(String, String)> = Vec::new();
+            if chosen.is_none() {
+                described.extend(windows(&program, &decompiler, &output).map(|w| (FORMS.to_string(), forms_text(&program, &w))));
+                described.extend(classes_text(&program).map(|c| (CLASSES.to_string(), c)));
+            }
+            source(&program, output, described, options)
         }
         "export" => export(&program, chosen, &summary, options)?,
         "triggers" => {
@@ -292,6 +300,7 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             let found = windows(&program, &decompiler, &decompiler.write());
             forms(found.as_ref(), &|a| program.functions.get(&a).map(|f| f.name.clone()), options)
         }
+        "classes" => classes(&program, options),
         "calls" => crate::links::calls(&program, chosen, options),
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
@@ -315,6 +324,47 @@ pub fn unusable(refused: &[String]) -> Option<String> {
 pub fn forms_text(program: &Program, windows: &Outline) -> String {
     let name = |a: u64| program.functions.get(&a).map_or(format!("0x{a:x}"), |f| f.name.clone());
     outline::text(&windows.pages(), &name)
+}
+
+/// The classes of the program, as text. Nothing when it has none.
+pub fn classes_text(program: &Program) -> Option<String> {
+    let name = |a: u64| program.functions.get(&a).map_or(format!("0x{a:x}"), |f| f.name.clone());
+    let pages = bgh::classes::text::pages(program);
+    (!pages.is_empty()).then(|| outline::text(&pages, &name))
+}
+
+/// `bgh classes`: the classes of a program, their bases and their methods.
+fn classes(program: &Program, options: &Request) -> Answer {
+    if !options.json {
+        return text(classes_text(program).unwrap_or("no class was found in this program\n".into()));
+    }
+    let all = &program.classes;
+    let name = |a: &u64| program.functions.get(a).map_or(Json::text(""), |f| Json::text(&f.name));
+    let slot = |s: &Slot| match s {
+        Slot::Code(a) => Json::Object(vec![("address", Json::address(*a)), ("name", name(a))]),
+        Slot::Import(n) => Json::Object(vec![("library", Json::text(bgh::model::shown(program.pack, n)))]),
+        Slot::Abstract => Json::Object(vec![("abstract", Json::Bool(true))]),
+        Slot::Empty => Json::Object(Vec::new()),
+    };
+    json(Json::list(all.list.iter().enumerate(), |(i, c)| {
+        let bases = Json::list(&c.bases, |b| {
+            let mut fields = vec![("name", Json::text(&all.list[b.class].name)), ("public", Json::Bool(b.public)), ("virtual", Json::Bool(b.shared))];
+            fields.extend(b.offset.and_then(|o| u64::try_from(o).ok()).map(|o| ("offset", Json::Number(o))));
+            Json::Object(fields)
+        });
+        let tables = Json::list(&c.tables, |t| {
+            Json::Object(vec![("address", Json::address(t.address)), ("offset", Json::Number(t.offset.unsigned_abs())), ("methods", Json::list(&t.slots, slot))])
+        });
+        let own = |kind: Kind| Json::list(all.methods.iter().filter(|m| m.1.class == i && m.1.kind == kind), |m| name(m.0));
+        Json::Object(vec![
+            ("name", Json::text(&c.name)),
+            ("library", Json::Bool(c.elsewhere)),
+            ("bases", bases),
+            ("constructors", own(Kind::Constructor)),
+            ("destructors", own(Kind::Destructor)),
+            ("tables", tables),
+        ])
+    }))
 }
 
 /// The windows of a program, with the code that answers them.
@@ -627,14 +677,14 @@ fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: 
     }
     let output = decompiler.write_alone(&alone);
     let needed = output.functions.iter().filter(|f| !alone.functions.contains(&f.addr)).count();
-    let mut answer = source(program, output, None, options);
+    let mut answer = source(program, output, Vec::new(), options);
     if !options.json {
         answer.text = format!("{}{needed} of them are there because the others need them.\n", answer.text);
     }
     Ok(answer)
 }
 
-fn source(program: &Program, output: Output, windows: Option<Outline>, options: &Request) -> Answer {
+fn source(program: &Program, output: Output, described: Vec<(String, String)>, options: &Request) -> Answer {
     let warning = unusable(&output.refused);
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();
@@ -673,7 +723,7 @@ fn source(program: &Program, output: Output, windows: Option<Outline>, options: 
         let jumps = if jumps > 0 { format!(" {jumps} use goto.") } else { String::new() };
         format!("{total} functions written.{jumps}{others}\n")
     };
-    files.extend(windows.map(|w| (FORMS.to_string(), forms_text(program, &w))));
+    files.extend(described);
     files.push((REPORT.to_string(), format!("{}\n", Json::Object(report()))));
     Answer { text, files, warning, ..Answer::default() }
 }
