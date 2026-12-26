@@ -14,6 +14,8 @@
 | `this->field_12` | A field of the object of the method, 12 bytes after its start. Fields of the base classes come first, in the same structure |
 | `struct std_string text1` | A text of the C++ library, on the stack of the function. `text1.text` is its characters and `text1.length` their number. `stream` is a file or a text being written |
 | `std_operator_shift_left(&std_cout, "total ")` | `std::cout << "total "`. `program.h` has the full name of each function of the library |
+| `try { … } catch (struct Problem *ptr1) { … }` | What C++ does when something is thrown inside the `try`. `ptr1` is the address of what was thrown, and `catch (...)` takes everything. C has no exceptions: `program.h` only lets a compiler accept these words |
+| `throw std_runtime_error("bad size");`, `throw;` | Leaves the function for the nearest `catch` that takes this type. Without anything, it throws again what the `catch` received |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 
 Types are deductions. A `long` can be a pointer, and an `int` can be a yes or no.

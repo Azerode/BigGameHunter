@@ -19,6 +19,8 @@ pub enum Node {
     For(Option<Stmt>, Expr, Stmt, Vec<Node>, Origins),
     Loop(Vec<Node>),
     Switch(Expr, Vec<Case>, Origins),
+    /// What is protected, then what each `catch` receives and does.
+    Try(Vec<Node>, Vec<Catch>),
     Break,
     Continue,
     Return(Option<Expr>, Origins),
@@ -30,6 +32,15 @@ pub enum Node {
 pub struct Case {
     pub values: Vec<i64>,
     pub default: bool,
+    pub body: Vec<Node>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Catch {
+    /// Its number in `Func::caught`.
+    pub number: usize,
+    /// The variable for what was caught.
+    pub var: Option<VarId>,
     pub body: Vec<Node>,
 }
 
@@ -211,9 +222,9 @@ impl Builder<'_> {
             .collect();
         merges.sort_by_key(|&c| self.dom.position[c]);
         let mut out = Vec::new();
-        for s in &self.func.blocks[b].stmts {
-            out.push(Node::Stmt(s.clone()));
-        }
+        // The start of a `catch` has what it receives.
+        let received = |s: &Stmt| super::tries::received(s).is_some();
+        out.extend(self.func.blocks[b].stmts.iter().filter(|s| !received(s)).map(|s| Node::Stmt(s.clone())));
         if let Term::Switch(e, cases, default) = &self.func.blocks[b].term {
             let targets: BTreeSet<BlockId> = cases.iter().map(|c| c.1).collect();
             let mut after: Vec<BlockId> =
@@ -241,6 +252,16 @@ impl Builder<'_> {
                 out.extend(make_if(c.clone(), a, b, &from));
             }
             Term::Return(values) => out.push(Node::Return(values.first().cloned(), from)),
+            Term::Covered { body, caught, .. } => {
+                let body = self.jump(*body, first, place);
+                let catches = caught.iter().filter_map(|&c| {
+                    let (number, var) = self.func.blocks[c].stmts.iter().find_map(super::tries::received)?;
+                    Some(Catch { number, var, body: self.jump(c, first, place) })
+                });
+                let catches = catches.collect();
+                out.push(Node::Try(body, catches));
+            }
+            Term::Try(t, _) => out.extend(self.jump(*t, first, place)),
             Term::Switch(..) | Term::Stop => {}
         }
         self.append_merges(&mut out, &merges, next, place);
@@ -427,6 +448,7 @@ fn ends(nodes: &[Node]) -> bool {
     match nodes.last() {
         Some(Node::Break | Node::Continue | Node::Return(..) | Node::Goto(_)) => true,
         Some(Node::If(_, a, b, _)) => ends(a) && ends(b),
+        Some(Node::Try(a, list)) => ends(a) && list.iter().all(|c| ends(&c.body)),
         _ => false,
     }
 }
@@ -464,6 +486,7 @@ pub fn count_gotos(nodes: &[Node]) -> usize {
             Node::If(_, a, b, _) => count_gotos(a) + count_gotos(b),
             Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => count_gotos(a),
             Node::Switch(_, cases, _) => cases.iter().map(|c| count_gotos(&c.body)).sum(),
+            Node::Try(a, list) => count_gotos(a) + list.iter().map(|c| count_gotos(&c.body)).sum::<usize>(),
             _ => 0,
         })
         .sum()
@@ -476,6 +499,7 @@ fn size(nodes: &[Node]) -> usize {
             Node::If(_, a, b, _) => 1 + size(a) + size(b),
             Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => 1 + size(a),
             Node::Switch(_, cases, _) => 1 + cases.iter().map(|c| size(&c.body)).sum::<usize>(),
+            Node::Try(a, list) => 1 + size(a) + list.iter().map(|c| size(&c.body)).sum::<usize>(),
             _ => 1,
         })
         .sum()
@@ -487,6 +511,7 @@ fn has_continue(nodes: &[Node]) -> bool {
         Node::Continue => true,
         Node::If(_, a, b, _) => has_continue(a) || has_continue(b),
         Node::Switch(_, cases, _) => cases.iter().any(|c| has_continue(&c.body)),
+        Node::Try(a, list) => has_continue(a) || list.iter().any(|c| has_continue(&c.body)),
         _ => false,
     })
 }
@@ -522,6 +547,10 @@ fn tidy(nodes: &mut Vec<Node>, labels: &BTreeSet<BlockId>) {
             }
             Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => tidy(a, labels),
             Node::Switch(_, cases, _) => cases.iter_mut().for_each(|c| tidy(&mut c.body, labels)),
+            Node::Try(a, list) => {
+                tidy(a, labels);
+                list.iter_mut().for_each(|c| tidy(&mut c.body, labels));
+            }
             _ => {}
         }
     }

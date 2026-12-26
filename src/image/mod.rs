@@ -4,6 +4,7 @@
 //! taken from a file is limited by the size of the file itself.
 
 mod elf;
+pub mod frames;
 mod pe;
 pub mod resources;
 
@@ -132,6 +133,20 @@ pub struct Import {
     pub library: String,
 }
 
+/// A function that wants to know about exceptions.
+#[derive(Debug, Clone)]
+pub struct Protected {
+    pub start: u64,
+    pub end: u64,
+    /// The function that decides what to do, or the place that has its address.
+    pub handler: u64,
+    /// What the compiler wrote for it.
+    pub data: u64,
+    /// The register that leads to the variables, and how far it is from their
+    /// start, when it is not the one of the stack.
+    pub frame: Option<(u8, u32)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Image {
     pub format: Format,
@@ -150,6 +165,11 @@ pub struct Image {
     pub libraries: Vec<String>,
     /// Function ranges (start, end) listed in the unwind tables.
     pub unwind: Vec<(u64, u64)>,
+    /// Functions, or pieces of them, that wait for exceptions.
+    pub protected: Vec<Protected>,
+    /// Bytes of arguments that are on the stack from each address on, which an
+    /// exception takes off.
+    pub pushed: BTreeMap<u64, u32>,
     /// Ranges that the unwind tables describe as pieces of a function.
     pub pieces: Vec<(u64, u64)>,
     /// Value that position independent x86 code keeps in `ebx`.

@@ -5,6 +5,7 @@ pub mod classes;
 pub mod ctype;
 pub mod decompile;
 pub mod dotnet;
+pub mod exceptions;
 pub mod features;
 pub mod guard;
 pub mod image;

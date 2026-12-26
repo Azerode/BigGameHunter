@@ -10,6 +10,7 @@
 mod arm64;
 mod arm64_vector;
 mod build;
+mod caught;
 mod compute;
 mod emit;
 mod graph;
@@ -32,10 +33,12 @@ mod ssa;
 mod stackargs;
 mod structure;
 pub mod switch;
+mod tries;
 mod types;
 mod vector;
 mod x87;
 
+pub(crate) use caught::follow;
 pub(crate) use emit::string_at;
 pub use emit::{Output, SourceFile, Summary, TypePlace};
 pub use hidden::{Contact, Hidden};
@@ -478,8 +481,12 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
         });
     }
     optimize::sink_updates(&mut body.func);
+    tries::separate_throws(cx, &mut body.func);
     ssa::destruct(&mut body.func);
+    optimize::simplify_switches(&mut body.func);
+    tries::find(cx, &mut body.func);
     optimize::merge_blocks(&mut body.func);
+    tries::throws(cx, &mut body.func);
     optimize::thread_conditions(&mut body.func);
     optimize::merge_blocks(&mut body.func);
     optimize::advance_before_test(&mut body.func);
@@ -754,6 +761,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     optimize::optimize(&mut func, &cx.program.image);
     let passed_on: Vec<Option<VarId>> = int_registers(abi).iter().map(|r| received.get(r).copied()).collect();
     drop_guessed_arguments(&mut func, &passed_on);
+    tries::known_methods(cx, &mut func);
     optimize::optimize(&mut func, &cx.program.image);
     // Loops hide some of them until the values around them are gone.
     if drop_guessed_arguments(&mut func, &passed_on) {

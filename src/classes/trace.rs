@@ -2,6 +2,7 @@
 //! function puts in it, and the functions that it gives it to.
 
 use crate::arm64::{self, Address, Op, LAST};
+use crate::exceptions::{Start, Way};
 use crate::image::Abi;
 use crate::machine::{Insn, Mem, Operand, RegClass};
 use crate::model::{Function, Program};
@@ -93,6 +94,9 @@ pub struct Trace {
     pub read: u32,
 }
 
+/// Distance between the stack of a function and the one of its `catch`.
+const APART: i64 = 0x10_0000;
+
 /// Parameters on the stack to look at, on x86.
 const MOST_PARAMS: u8 = 8;
 
@@ -151,10 +155,21 @@ fn run(program: &Program, f: &Function, all: bool) -> Trace {
             if !all && !seen.insert(at) {
                 break;
             }
+            if let Some(to) = f.detours.get(&at).filter(|_| all && !f.ways.is_empty()) {
+                // The function of a `catch` goes back to the one around it.
+                let top = usize::from(if program.image.abi.is_arm64() { LAST } else { RSP });
+                state.general[top] = state.general[top].map(|v| shifted(v, APART));
+                later.push((*to, state));
+                break;
+            }
             if insn.name == "ret" {
                 t.events.push(Event::Return(state.general[0]));
             }
             t.step(&mut state, insn);
+            if all {
+                let ways = f.ways.get(&at).into_iter().flatten();
+                later.extend(ways.map(|w| (w.start, t.caught(&state, f, w))));
+            }
             let inside = insn.target().filter(|t| insn.name != "call" && f.code.contains_key(t));
             later.extend(inside.map(|t| (t, state.clone())));
             if let Some(table) = f.switches.get(&at) {
@@ -220,6 +235,31 @@ impl Tracer<'_> {
         } else {
             self.step_x86(state, insn)
         }
+    }
+
+    /// What a `catch` knows at its start. What it receives is the result of a call
+    /// that has its address.
+    fn caught(&mut self, after: &State, f: &Function, way: &Way) -> State {
+        let mut state = after.clone();
+        let object = Some(Value::Returned(way.start, 0));
+        for insn in way.path.iter().filter_map(|a| self.program.decode(*a)) {
+            self.step(&mut state, &insn);
+        }
+        if let Start::Apart { object: place, copied, .. } = way.catch.place {
+            let image = &self.program.image;
+            let (frame, before) = image.protected.iter().find(|p| p.start == f.addr).and_then(|p| p.frame).unwrap_or((RSP, 0));
+            let start = if image.abi.is_arm64() { Some(Value::Stack(0)) } else { state.general[usize::from(frame)].map(|v| shifted(v, -i64::from(before))) };
+            if let (Some(Value::Stack(at)), Some(place), false) = (start, place, copied) {
+                state.stack.extend(object.map(|o| (at + place, o)));
+            }
+            let (second, top) = if image.abi.is_arm64() { (1, LAST) } else { (RDX, RSP) };
+            state.general[usize::from(second)] = start;
+            // The function of the `catch` has a frame of its own.
+            state.general[usize::from(top)] = start.map(|v| shifted(v, -APART));
+        } else {
+            state.general[0] = object;
+        }
+        state
     }
 
     /// What is in memory.

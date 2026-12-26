@@ -161,6 +161,11 @@ pub enum Callee {
     Member { name: String, action: Action, function: Option<u64> },
     /// The argument itself, seen as another type.
     Same,
+    /// What a `catch` receives, by its number in the function.
+    Caught(usize),
+    /// Throws an object of this type: its value, or what its constructor
+    /// receives when it has a name. Without a type, throws again what was caught.
+    Throw { what: Option<String>, maker: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -433,6 +438,12 @@ pub enum Term {
     Branch(Expr, BlockId, BlockId),
     Switch(Expr, Vec<(i64, BlockId)>, BlockId),
     Return(Vec<Expr>),
+    /// The last call of the block can throw. Goes on at the first block, or at
+    /// one of the others when the exception is caught there.
+    Try(BlockId, Vec<BlockId>),
+    /// A whole `try`: the code that it protects, each `catch`, and where the
+    /// code goes on. Takes the place of the others once variables are final.
+    Covered { body: BlockId, caught: Vec<BlockId>, after: Option<BlockId> },
     /// Execution does not continue: after `exit`, or an invalid instruction.
     Stop,
 }
@@ -442,6 +453,8 @@ impl Term {
         match self {
             Term::Jump(t) => vec![*t],
             Term::Branch(_, a, b) => vec![*a, *b],
+            Term::Try(next, caught) => std::iter::once(next).chain(caught).copied().collect(),
+            Term::Covered { body, caught, after } => std::iter::once(body).chain(caught).chain(after).copied().collect(),
             Term::Switch(_, cases, default) => {
                 let mut out: Vec<BlockId> = Vec::new();
                 for t in cases.iter().map(|c| c.1).chain([*default]) {
@@ -459,6 +472,8 @@ impl Term {
         match self {
             Term::Jump(t) => vec![t],
             Term::Branch(_, a, b) => vec![a, b],
+            Term::Try(next, caught) => std::iter::once(next).chain(caught).collect(),
+            Term::Covered { body, caught, after } => std::iter::once(body).chain(caught).chain(after).collect(),
             Term::Switch(_, cases, default) => cases.iter_mut().map(|c| &mut c.1).chain([default]).collect(),
             Term::Return(_) | Term::Stop => Vec::new(),
         }
@@ -547,6 +562,8 @@ pub struct Func {
     pub loose: bool,
     /// Calls to a method of an object, by their address.
     pub methods: BTreeSet<u64>,
+    /// What each `catch` receives. Nothing for any type.
+    pub caught: Vec<Option<String>>,
 }
 
 impl Func {

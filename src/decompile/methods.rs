@@ -16,6 +16,12 @@ impl Context<'_> {
         self.program.classes.flow.calls.get(&site).copied()
     }
 
+    /// The type of what a `catch` receives.
+    pub fn caught(&self, what: &str) -> Option<CType> {
+        let own = self.program.classes.list.iter().position(|c| c.name == what).filter(|_| self.shows_objects());
+        own.map(|c| self.program.classes.structure(c).pointer()).or_else(|| self.program.pack.caught(what, &self.program.image))
+    }
+
     /// The function that tells the parameters of a method: the one that uses
     /// the most.
     pub fn shown_by(&self, family: Family) -> Option<u64> {

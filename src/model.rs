@@ -4,6 +4,7 @@
 use crate::arm64;
 use crate::decompile::switch;
 use crate::guard::{self, Guarded};
+use crate::exceptions::{Exceptions, Start, Way};
 use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::classes::library::{self, Library};
 use crate::classes::{self, flow, Classes, Shapes};
@@ -13,7 +14,7 @@ use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
 use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols, Variable};
-use crate::x64::{decode, Insn, Operand, RBP, RBX, RSP};
+use crate::x64::{decode, Insn, Operand, RAX, RBP, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Limits that keep damaged or hostile files from exhausting memory.
@@ -107,6 +108,8 @@ pub struct Function {
     pub detours: BTreeMap<u64, u64>,
     /// Calls after which errors go to another place of the function, and where.
     pub handlers: BTreeMap<u64, u64>,
+    /// Calls inside a `try`, and where each type that is caught goes.
+    pub ways: BTreeMap<u64, Vec<Way>>,
     /// Calls that go through a check of Windows. The code has what they do
     /// without it.
     pub guarded: BTreeMap<u64, Guarded>,
@@ -174,6 +177,9 @@ pub struct Program {
     unwind_ends: BTreeMap<u64, u64>,
     /// Pieces of functions that the compiler moved away: start and end.
     parts: BTreeMap<u64, u64>,
+    /// What the hidden cleaning calls: destructors that nothing else can reach.
+    cleaning: BTreeSet<u64>,
+    pub exceptions: Exceptions,
     /// Libraries included in the program, with the number of functions recognised.
     pub libraries: BTreeMap<String, usize>,
     /// Functions that come from them.
@@ -213,6 +219,7 @@ impl Program {
         }
         let mut symbol_names: HashMap<u64, String> = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
         let mut unwind_ends: BTreeMap<u64, u64> = image.unwind.iter().copied().collect();
+        let exceptions = pack.exceptions(&image);
         let parts = image.pieces.iter().copied().collect();
         let mut symbols = Symbols::load(&image);
         let public = symbols.publics.iter().filter(|p| p.2).map(|p| (p.0, &p.1));
@@ -245,6 +252,8 @@ impl Program {
             folded,
             unwind_ends,
             parts,
+            cleaning: BTreeSet::new(),
+            exceptions,
             libraries: BTreeMap::new(),
             recognised: HashMap::new(),
             replaced: HashSet::new(),
@@ -260,10 +269,67 @@ impl Program {
         for (&slot, import) in &program.image.imports {
             program.objects.insert(slot | IMPORTED, (shown(pack, &import.name), 8));
         }
+        program.find_parts_for_exceptions();
         program.discover(&signatures);
         program.find_texts();
         program.check_project();
         program
+    }
+
+    /// Finds the code that only exceptions lead to, when it has its own frame: it
+    /// is a part of the function whose exceptions it receives.
+    fn find_parts_for_exceptions(&mut self) {
+        /// Instructions to look at after each place.
+        const MOST: usize = 400;
+        let around = |a: u64| self.unwind_ends.range(..=a).next_back().map(|(s, e)| (*s, *e)).filter(|p| a < p.1);
+        let mut parts: BTreeMap<u64, u64> = self.exceptions.cleaners.iter().filter_map(|a| around(*a)).collect();
+        let mut called = BTreeSet::new();
+        for (&start, &end) in &parts {
+            let mut at = start;
+            while let Some(i) = (at < end).then(|| self.decode(at)).flatten() {
+                // These functions can end with the call.
+                called.extend(i.target().filter(|t| matches!(i.name, "call" | "jmp") && !(start..end).contains(t)));
+                at = i.end();
+            }
+        }
+        let mut seen: HashSet<u64> = HashSet::new();
+        for r in &self.exceptions.regions {
+            let own = around(r.start);
+            let caught = r.catches.iter().filter_map(|c| if let Start::Apart { address, .. } = c.place { Some(address) } else { None });
+            let mut queue: Vec<u64> = r.cleaning.into_iter().chain(caught).collect();
+            let mut left = MOST;
+            while let Some(mut at) = queue.pop() {
+                let Some(part) = around(at) else { continue };
+                if Some(part) != own {
+                    parts.insert(part.0, part.1);
+                }
+                // The jumps of this code stay in the function, or go to where the
+                // compiler moved the rest.
+                while left > 0 && at < part.1 && seen.insert(at) {
+                    left -= 1;
+                    let Some(i) = self.decode(at) else { break };
+                    match i.name {
+                        "call" => called.extend(i.target()),
+                        "j" | "jmp" => queue.extend(i.target()),
+                        _ => {}
+                    }
+                    if i.stops() {
+                        break;
+                    }
+                    at = i.end();
+                }
+            }
+        }
+        // Two parts can lead to each other: what the program calls is a function.
+        let first = |a: &u64| self.image.entry == Some(*a) || self.image.exports.iter().any(|e| e.addr == *a);
+        parts.retain(|a, _| !first(a));
+        self.parts.extend(parts);
+        self.cleaning = called.into_iter().filter(|a| self.image.is_code(*a) && self.part_at(*a).is_none()).collect();
+    }
+
+    /// The part of a function around an address, when it has a frame of its own.
+    pub fn part_at(&self, address: u64) -> Option<(u64, u64)> {
+        self.parts.range(..=address).next_back().map(|p| (*p.0, *p.1)).filter(|p| address < p.1)
     }
 
     /// Declarations take the way of the symbols, and win over them.
@@ -482,10 +548,15 @@ impl Program {
             }
         }
 
+        starts.retain(|a, _| !self.parts.contains_key(a));
+
         // Functions that never return change the control flow of their callers,
         // so exploration repeats until that set is stable.
         let mut no_return: HashSet<u64> = HashSet::new();
         for round in 0..4 {
+            for &addr in &self.cleaning {
+                starts.entry(addr).or_insert(Found::Called);
+            }
             self.explore_all(&mut starts, &no_return);
             if round == 0 {
                 self.recognise(signatures, &mut names);
@@ -932,11 +1003,12 @@ impl Program {
             detours: BTreeMap::new(),
             guarded: BTreeMap::new(),
             handlers: BTreeMap::new(),
+            ways: BTreeMap::new(),
             damaged: false,
         };
         let limit = self.unwind_ends.get(&addr).copied();
         // A jump that leaves the function is a call in tail position.
-        let in_part = |t: u64| self.parts.range(..=t).next_back().is_some_and(|(_, &end)| t < end);
+        let in_part = |t: u64| self.part_at(t).is_some();
         let leaves = |t: u64| {
             if in_part(t) {
                 return false;
@@ -970,13 +1042,15 @@ impl Program {
                 let mut follow = !insn.stops();
                 match insn.name {
                     "ret" => match f.detours.get(&at).copied() {
-                        Some(t) => queue.push(t),
+                        Some(t) => {
+                            f.leaders.insert(t);
+                            queue.push(t);
+                        }
                         None => f.returns = true,
                     },
                     "push" if self.pack.leaves_through_stack() => {
                         if let Some((ret, t)) = self.way_out(&insn) {
                             f.detours.insert(ret, t);
-                            f.leaders.insert(t);
                         }
                     }
                     "jmp" => match insn.target() {
@@ -1017,6 +1091,13 @@ impl Program {
                             f.handlers.insert(at, t);
                             f.leaders.extend([t, next]);
                             queue.push(t);
+                        }
+                        let ways = self.ways(next, &mut f.detours);
+                        if !ways.is_empty() {
+                            f.leaders.insert(next);
+                            f.leaders.extend(ways.iter().map(|w| w.start));
+                            queue.extend(ways.iter().map(|w| w.start));
+                            f.ways.insert(at, ways);
                         }
                     }
                     _ => {
@@ -1062,6 +1143,63 @@ impl Program {
         let target = target as u64 & 0xffff_ffff;
         let ret = target.checked_sub(1).filter(|r| *r > push.addr && *r - push.addr < 0x10000 && self.image.is_code(*r))?;
         (self.image.bytes_at(ret).first() == Some(&0xc3)).then_some((ret, target))
+    }
+
+    /// Where the exceptions of a call are caught, from the address after it.
+    /// Functions that belong to a `catch` say where to go on: `detours` receives
+    /// it, by the address of their `ret`.
+    fn ways(&self, next: u64, detours: &mut BTreeMap<u64, u64>) -> Vec<Way> {
+        let Some(region) = self.exceptions.after(next) else { return Vec::new() };
+        let called = |t: u64| self.forwarded_import(t).or_else(|| self.symbol_names.get(&t).cloned());
+        let mut out: Vec<Way> = Vec::new();
+        for catch in &region.catches {
+            let way = match &catch.place {
+                Start::Shared { address, number } => {
+                    let Some(found) = crate::decompile::follow(self, *address, *number, &called) else { continue };
+                    Way { catch: catch.clone(), start: found.start, path: found.path }
+                }
+                Start::Apart { address, next, .. } => {
+                    detours.extend(self.ways_on(*address, next));
+                    Way { catch: catch.clone(), start: *address, path: Vec::new() }
+                }
+            };
+            out.push(way);
+            if catch.what.is_none() {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The function of a `catch` gives the address where the one around it goes
+    /// on, or its number in a list.
+    fn ways_on(&self, start: u64, list: &[u64]) -> Vec<(u64, u64)> {
+        let Some(&end) = self.unwind_ends.get(&start) else { return Vec::new() };
+        let mut out = Vec::new();
+        let (mut at, mut result) = (start, None);
+        let mut known = arm64::Addresses::default();
+        while at < end {
+            let Some(i) = self.decode(at) else { break };
+            if self.image.arch == Arch::Arm64 {
+                let op = arm64::decode(i.word, i.addr);
+                if let Some((0, a)) = known.step(&op, &|_| None) {
+                    result = Some(a);
+                }
+            } else {
+                match i.operands[..] {
+                    [Operand::Reg(r), Operand::Mem(m)] if i.name == "lea" && r.num == RAX && m.rip => result = Some(m.disp as u64),
+                    [Operand::Reg(r), Operand::Imm(n)] if i.name == "mov" && r.num == RAX => result = list.get(n as usize).copied(),
+                    [Operand::Reg(r), Operand::Reg(s)] if i.name == "xor" && r.num == RAX && s.num == RAX => result = list.first().copied(),
+                    _ => {}
+                }
+            }
+            if i.name == "ret" {
+                let one = if list.len() == 1 { list.first().copied() } else { result };
+                out.extend(one.filter(|t| self.image.is_code(*t)).map(|t| (at, t)));
+            }
+            at = i.end();
+        }
+        out
     }
 
     /// Where a function that handles its own errors receives them after a call.

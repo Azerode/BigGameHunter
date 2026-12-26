@@ -212,7 +212,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new() };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new() };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -847,7 +847,9 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
             };
             let v = *v;
             let nodes = value.nodes();
-            if counts[v] != 1 || in_phi[v] || nodes > MAX_INLINE {
+            // What a `catch` receives stays at its start.
+            let caught = matches!(value, Expr::Call(c) if matches!(c.callee, Callee::Caught(_)));
+            if caught || counts[v] != 1 || in_phi[v] || nodes > MAX_INLINE {
                 i += 1;
                 continue;
             }
@@ -1229,6 +1231,31 @@ fn narrow(func: &mut Func) {
     simplify_all(func);
 }
 
+/// `switch (x - 5)` with cases 0, 1 is `switch (x)` with 5, 6.
+fn count_from_value(e: &mut Expr, cases: &mut [(i64, BlockId)]) {
+    let Expr::Bin(op @ (Bin::Add | Bin::Sub), size, x, c) = &*e else { return };
+    let Some(c) = c.as_const() else { return };
+    let shift = if *op == Bin::Add { c.wrapping_neg() } else { c };
+    for case in cases.iter_mut() {
+        case.0 = sign_extend((case.0 as u64).wrapping_add(shift) & mask(*size), *size);
+    }
+    *e = (**x).clone();
+}
+
+/// The same once the value that is compared and looked up is written there.
+pub fn simplify_switches(func: &mut Func) {
+    for b in &mut func.blocks {
+        let Term::Switch(e, cases, _) = &mut b.term else { continue };
+        while let Expr::Cast(Cast::Zext, from, _, x) = e {
+            if cases.iter().any(|c| c.0 as u64 > mask(*from) >> 1) {
+                break;
+            }
+            *e = std::mem::replace(&mut **x, Expr::Const(0, 8));
+        }
+        count_from_value(e, cases);
+    }
+}
+
 fn recover_switches(func: &mut Func) {
     // Table jumps: replace the target address by the index.
     let mut tables: Vec<BlockId> = Vec::new();
@@ -1248,16 +1275,7 @@ fn recover_switches(func: &mut Func) {
                 }
                 *e = index;
             }
-            // `switch (x - 5)` with cases 0, 1 is `switch (x)` with 5, 6.
-            if let Expr::Bin(op @ (Bin::Add | Bin::Sub), size, x, c) = &*e {
-                if let Some(c) = c.as_const() {
-                    let shift = if *op == Bin::Add { c.wrapping_neg() } else { c };
-                    for case in cases.iter_mut() {
-                        case.0 = sign_extend((case.0 as u64).wrapping_add(shift) & mask(*size), *size);
-                    }
-                    *e = (**x).clone();
-                }
-            }
+            count_from_value(e, cases);
         }
     }
     // The range check before a table jump becomes the default case.
@@ -1656,7 +1674,7 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new() };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new() };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;

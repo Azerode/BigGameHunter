@@ -2,7 +2,7 @@
 
 use super::ir::*;
 use super::links::{self, mark, Callback, Called, Link};
-use super::structure::{structure, Node};
+use super::structure::{structure, Catch, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Alone, Body, Context, Hidden};
 use crate::classes::Slot;
@@ -168,6 +168,8 @@ struct Files<'a> {
     helpers: RefCell<BTreeSet<&'static str>>,
     /// Library functions without a known declaration.
     unknown: RefCell<BTreeSet<String>>,
+    /// Classes of the objects that are thrown.
+    thrown: RefCell<BTreeSet<String>>,
     /// Functions called but not decompiled.
     missing: RefCell<BTreeSet<u64>>,
     /// Type and element count of each global.
@@ -189,6 +191,8 @@ struct Global {
 
 /// Helper functions that the output may need.
 const HELPERS: &[(&str, &str)] = &[
+    ("try", "// C has no exceptions: this only lets a compiler read the code. Nothing is caught.\n#define try if (1)\n#define catch(...) else if (0)"),
+    ("throw", "// Stops the program there.\n#define throw while (1)"),
     ("bgh_rol8", "static inline uint8_t bgh_rol8(uint8_t x, int n) { n &= 7; return x << n | x >> (-n & 7); }"),
     ("bgh_rol16", "static inline uint16_t bgh_rol16(uint16_t x, int n) { n &= 15; return x << n | x >> (-n & 15); }"),
     ("bgh_rol32", "static inline uint32_t bgh_rol32(uint32_t x, int n) { return x << (n & 31) | x >> (-n & 31); }"),
@@ -1394,6 +1398,8 @@ impl Printer<'_> {
                 return self.member(c, name, *action);
             }
             Callee::Same => return Text { t: c.result.clone().unwrap_or(self.address_int()), ..self.exact(&c.args[0]) },
+            Callee::Throw { what, maker } => return self.throw(c, what.as_deref(), maker.as_deref()),
+            Callee::Caught(_) => return Text::new("0 /* what was caught */", UNARY, c.result.clone().unwrap_or(self.address_int())),
             Callee::Import(name) => {
                 let constants: Option<Vec<u64>> = c.args.iter().map(Expr::as_const).collect();
                 if let Some(short) = constants.and_then(|a| program.pack.rename_call(name, &a)) {
@@ -1719,6 +1725,18 @@ impl Printer<'_> {
                     }
                     let _ = writeln!(out, "{pad}}}");
                 }
+                Node::Try(body, catches) => {
+                    self.files.helper("try");
+                    let mut inner = String::new();
+                    self.nodes(body, depth + 1, &mut inner);
+                    let _ = write!(out, "{pad}try {{\n{inner}{pad}}}");
+                    for c in catches {
+                        let mut inner = String::new();
+                        self.nodes(&c.body, depth + 1, &mut inner);
+                        let _ = write!(out, " catch ({}) {{\n{inner}{pad}}}", self.received(c));
+                    }
+                    out.push('\n');
+                }
                 Node::Break => {
                     let _ = writeln!(out, "{pad}break;");
                 }
@@ -1739,6 +1757,41 @@ impl Printer<'_> {
                 }
             }
         }
+    }
+
+    fn throw(&self, c: &Call, what: Option<&str>, maker: Option<&str>) -> Text {
+        self.files.helper("throw");
+        let Some(what) = what else { return Text::new("throw", ATOM, CType::Void) };
+        let value = match maker {
+            // The object is somewhere in memory.
+            Some("") => {
+                let t = self.files.cx.caught(what).map_or(CType::Void.pointer(), |t| if what.ends_with('*') { t.pointer() } else { t });
+                let object = self.assigned(&c.args[0], &t);
+                if matches!(&object.t, CType::Pointer(t) if **t != CType::Void) { format!("*{}", object.at(UNARY)) } else { object.s }
+            }
+            Some(name) => {
+                self.files.thrown.borrow_mut().insert(name.to_string());
+                let args: Vec<String> = c.args.iter().map(|a| self.exact(a).at(TERNARY)).collect();
+                format!("{name}({})", args.join(", "))
+            }
+            None => {
+                // For an address, the type is the one of the value itself.
+                let t = match self.files.cx.caught(what) {
+                    Some(CType::Pointer(t)) if !what.ends_with('*') => *t,
+                    Some(t) => t,
+                    None => self.address_int(),
+                };
+                self.assigned(&c.args[0], &t).s
+            }
+        };
+        Text::new(format!("throw {value}"), 0, CType::Void)
+    }
+
+    /// What is between the parentheses of a `catch`.
+    fn received(&self, c: &Catch) -> String {
+        let Some(what) = &self.body.func.caught[c.number] else { return "...".into() };
+        let t = self.files.cx.caught(what).unwrap_or(CType::Void.pointer());
+        c.var.map_or_else(|| t.name(), |v| t.declare(&self.names[v]))
     }
 
     fn label(&self, b: BlockId) -> String {
@@ -1855,6 +1908,7 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
         headers: RefCell::new(BTreeSet::from(["stdint.h"])),
         helpers: RefCell::default(),
         unknown: RefCell::default(),
+        thrown: RefCell::default(),
         missing: RefCell::default(),
         used: RefCell::default(),
         globals,
@@ -1980,6 +2034,11 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
             }
             let _ = writeln!(header, "{};{last}", result.declare(&format!("{name}()")));
         }
+    }
+    let thrown = files.thrown.borrow();
+    if !thrown.is_empty() {
+        header.push_str("\n// Objects made to be thrown.\n");
+        thrown.iter().for_each(|name| header.push_str(&format!("int {name}();\n")));
     }
     let missing = files.missing.borrow();
     let hidden: Vec<u64> = missing.iter().copied().filter(|a| !prototypes.contains_key(a)).collect();
@@ -2126,8 +2185,10 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     }
     let mut declarations = String::new();
     let mut by_type: Vec<(String, Vec<String>)> = Vec::new();
+    // `return f();` no longer needs a variable, for example.
+    let words: BTreeSet<&str> = code.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
     for v in used {
-        if body.func.vars[v].param.is_some() && body.param_vars.contains(&Some(v)) {
+        if !words.contains(printer.names[v].as_str()) || body.func.vars[v].param.is_some() && body.param_vars.contains(&Some(v)) {
             continue;
         }
         let t = &typed.vars[v];
@@ -2240,7 +2301,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                 Callee::Import(name) => {
                     taken.insert(crate::model::shown(files.cx.program.pack, name));
                 }
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same => {}
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Caught(_) | Callee::Throw { .. } => {}
             },
             _ => {}
         })
@@ -2286,6 +2347,10 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                     counters(b, out);
                 }
                 Node::Switch(_, cases, _) => cases.iter().for_each(|c| counters(&c.body, out)),
+                Node::Try(a, list) => {
+                    counters(a, out);
+                    list.iter().for_each(|c| counters(&c.body, out));
+                }
                 _ => {}
             }
         }

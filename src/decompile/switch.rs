@@ -49,10 +49,11 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         window.push(insn);
     }
     window.reverse();
-    // The jump is taken for values above the limit: `ja`, or `jae`.
-    let guard = guard?;
+    // Otherwise a jump leads there, for the values that are in the table.
+    let guard = guard.or_else(|| code.values().find(|i| i.name == "j" && i.target() == Some(end)))?;
+    let leads = guard.target() == Some(end);
     let mut before = Vec::new();
-    let mut end = guard.addr;
+    end = guard.addr;
     for (_, insn) in code.range(..guard.addr).rev().take(8) {
         if insn.end() != end || insn.stops() || matches!(insn.name, "j" | "call") {
             break;
@@ -67,8 +68,12 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     let subtracts = |i: &&&Insn| i.name == "sub" && std::ptr::eq(**i, before[0]);
     let limit = before.iter().find(|i| i.name == "cmp" || subtracts(i) || i.word != 0 && compared(i).is_some()).and_then(|i| compared(i))?;
     let count = match guard.cond? {
-        7 => limit + 1,
-        3 => limit,
+        // The jump is taken for values above the limit: `ja`, or `jae`.
+        7 if !leads => limit + 1,
+        3 if !leads => limit,
+        // Or for the others: `jbe`, or `jb`.
+        6 if leads => limit + 1,
+        2 if leads => limit,
         _ => return None,
     };
     if count == 0 || count > MAX_CASES {
@@ -77,7 +82,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
 
     // Places of bytes read once the value is known to be small.
     let after_guard: Vec<u64> = window.iter().flat_map(|i| i.operands.get(1)).filter_map(|o| if let Operand::Mem(m) = o { Some(m.disp as u64 & mask(image.abi.word())) } else { None }).collect();
-    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new() };
+    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new(), caught: Vec::new() };
     for _ in 0..LOCATIONS {
         func.new_var(func.word, Origin::Temp);
     }
