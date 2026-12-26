@@ -3,9 +3,10 @@
 //! `decode` accepts nothing that would break the window.
 
 use bgh::features::{Feature, Member};
+use bgh::outline::Line;
 
 /// Announces the format, so that two versions never mix.
-const MAGIC: &[u8] = b"BGH view 7\n";
+const MAGIC: &[u8] = b"BGH view 8\n";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct View {
@@ -32,6 +33,8 @@ pub struct View {
     pub triggers: Vec<Finding>,
     /// Behaviours, traces and texts that the program hides.
     pub behaviours: Vec<Finding>,
+    /// The parts and the windows that the program describes, with a title.
+    pub forms: Vec<(String, Vec<Line>)>,
 }
 
 /// A menu item, a button or another start of a feature. Also the evidence of a
@@ -246,6 +249,13 @@ impl View {
                 });
             });
         }
+        w.list(&self.forms, |w, (title, lines)| {
+            w.text(title);
+            w.list(lines, |w, l| {
+                w.text(&l.text);
+                w.option(l.function);
+            });
+        });
         w.0
     }
 
@@ -279,12 +289,13 @@ impl View {
         let place = |r: &mut Reader| Some((r.number()?, r.number()?));
         let mut findings = || r.list(|r| Some(Finding { id: r.text()?, group: r.text()?, title: r.text()?, note: r.text()?, places: r.list(place)? }));
         let (triggers, behaviours) = (findings()?, findings()?);
+        let forms = r.list(|r| Some((r.text()?, r.list(|r| Some(Line { text: r.text()?, function: r.option()? }))?)))?;
         let count = source.lines().count();
         let inside = |(first, length): (usize, usize)| first.checked_add(length).is_some_and(|end| end <= count);
         let ordered = links.is_sorted_by(|a, b| a.0 < b.0) && links.last().is_none_or(|l| l.0 < count);
         let sorted = functions.is_sorted_by(|a, b| a.addr < b.addr) && functions.iter().all(|f| f.code.is_sorted_by(|a, b| a.addr < b.addr));
         let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines));
-        whole.then_some(View { program, managed, summary, functions, source, header, links, strings, variables, calls, items, locals, features, triggers, behaviours })
+        whole.then_some(View { program, managed, summary, functions, source, header, links, strings, variables, calls, items, locals, features, triggers, behaviours, forms })
     }
 }
 
@@ -310,6 +321,7 @@ mod tests {
             features: vec![Feature { id: "network".into(), title: "Network".into(), members: vec![Member { addr: 16, evidence: vec!["calls connect".into()], deduced: true }] }],
             triggers: vec![Finding { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Open".into(), note: String::new(), places: vec![(16, 17)] }],
             behaviours: vec![Finding { group: "Watches".into(), title: "calls f".into(), note: "why".into(), places: vec![(16, 17)], ..Finding::default() }],
+            forms: vec![("Main".into(), vec![Line { text: "on Load:".into(), function: Some(16) }, Line { text: "Width = 7".into(), function: None }])],
         }
     }
 

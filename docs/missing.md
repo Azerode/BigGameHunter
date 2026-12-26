@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 25 December 2026, with features and projects for C#.
+Last update: 25 December 2026, with the forms and the events of VB6.
 
 ## Reading programs
 
@@ -21,7 +21,7 @@ Last update: 25 December 2026, with features and projects for C#.
 
 ## Languages
 
-- [ ] Native VB6
+- [ ] VB6: the code itself, in the next section
 - [ ] C++: classes, inheritance, virtual calls, exceptions. C++ programs are shown as plain C for now
 - [ ] Rust and Go, to prove that languages can be added
 - [ ] Language packs added as files, without building the application again
@@ -45,6 +45,21 @@ Last update: 25 December 2026, with features and projects for C#.
 - [ ] About 1 method in 130 of the libraries of .NET still uses `goto`, and 9 of 110,644 are not complete. They say so
 - [ ] Resources of .NET programs: texts, images and forms
 
+## VB6 programs
+
+The project, the forms and the functions that answer events are read. What is left:
+
+- [ ] The code of the functions: calls to the runtime keep names such as `__vbaStrCat`, texts, variants and objects appear as memory, and the handling of errors as small functions of its own
+- [ ] Functions of Windows that the program declares with `Declare` appear as small functions without a name
+- [ ] Names of private functions that answer no event, and of the variables: the program does not have them. Members declared `Friend` have no name either
+- [ ] Programs compiled to P-Code: the project and the forms are shown, but not the code
+- [ ] Controls of other makers: their name, their type, their position and their events are shown, but not their own properties. For those made by the project itself, some events are only a number
+- [ ] Pictures of the forms are announced with their size, and cannot be saved
+- [ ] When two modules follow each other in the project, the program does not say which one has a function. It is then called `sub_` with its address
+- [ ] The window does not search the forms. `bgh search` does
+- [ ] Texts of the forms are read with the code page of Western Europe, so those in Russian or Chinese are wrong
+- [ ] Programs made with VB5, or by VB6 with rare controls such as those for databases, were not tried
+
 ## Using the application
 
 - [ ] Types of local variables. Those of parameters come from the declaration of their function
@@ -66,7 +81,7 @@ Last update: 25 December 2026, with features and projects for C#.
 - [ ] Map of features: a library built into the program without being recognised looks like its own code
 - [ ] Map of features: on ARM64, cryptography that is only known by numbers in the code is not found. Tables in the data are
 - [ ] Map of features: functions called through a pointer kept in a table are not linked to those that call them
-- [ ] Triggers: menus and windows that a program builds without resources, those of Qt, network messages, and options of command line programs
+- [ ] Triggers: menus and windows that a program builds without resources (those of .NET and VB6 are found), those of Qt, network messages, and options of command line programs
 - [ ] Triggers: a command that a program passes on with `SendMessage`, or finds in a table of its own. Tables of the Microsoft Foundation Classes and signals of GTK are read, but were only tried on small programs made for the test
 - [ ] Export of one feature: one that can report an error often needs a large part of the program. `--depth` limits it, but nothing chooses the limit
 - [ ] Export of one feature: the C does not always compile when the program uses system functions or structures that are not declared yet

@@ -8,6 +8,7 @@ pub mod features;
 pub mod image;
 pub mod machine;
 pub mod model;
+pub mod outline;
 pub mod packs;
 pub mod project;
 pub mod signatures;

@@ -33,6 +33,8 @@ Usage:
                                     and others, with the evidence
   bgh triggers FILE                 menus, buttons, shortcuts and exported functions, and the
                                     code that they run
+  bgh forms FILE                    windows of a program made with Visual Basic 6: controls,
+                                    properties, and the function that answers each event
   bgh behaviours FILE               what matters when a program may be harmful: starting with
                                     the system, entering other programs, watching the user,
                                     addresses, commands and texts that it hides
@@ -215,11 +217,11 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "search"
         }
         ["search", ..] => return Err("`search` needs a file and a text. See `bgh --help`".into()),
-        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "behaviours" | "export"), file] => {
+        [c @ ("identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "forms" | "behaviours" | "export"), file] => {
             options.file = Some(file.into());
             c
         }
-        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "behaviours" | "export"] => return Err("which file? See `bgh --help`".into()),
+        ["identify" | "functions" | "disasm" | "decompile" | "calls" | "features" | "triggers" | "forms" | "behaviours" | "export"] => return Err("which file? See `bgh --help`".into()),
         _ => return Err("command not understood. See `bgh --help`".into()),
     };
     if options.out.is_some() && !matches!(command, "decompile" | "export" | "signatures" | "project-new") {
@@ -383,7 +385,7 @@ fn run(mut options: Options) -> Result<(), String> {
         }
         None if answer.files.is_empty() || options.request.iter().any(|a| a == "--json") => print(&printable(&answer.text)),
         None => {
-            for (_, text) in answer.files.iter().filter(|f| f.0 != commands::REPORT) {
+            for (_, text) in answer.files.iter().filter(|f| ![commands::REPORT, commands::FORMS].contains(&f.0.as_str())) {
                 print(&printable(text));
             }
         }

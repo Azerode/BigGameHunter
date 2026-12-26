@@ -6,6 +6,7 @@ use crate::decompile::switch;
 use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
+use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
 use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols};
@@ -42,6 +43,7 @@ pub enum Found {
     Entry,
     Symbol,
     Export,
+    Described,
     Startup,
     Unwind,
     Called,
@@ -54,6 +56,7 @@ impl Found {
             Found::Entry => "entry point",
             Found::Symbol => "symbol",
             Found::Export => "export",
+            Found::Described => "project tables",
             Found::Startup => "start-up code",
             Found::Unwind => "unwind table",
             Found::Called => "call",
@@ -117,6 +120,8 @@ pub struct Program {
     pub image: Image,
     pub pack: &'static dyn LanguagePack,
     pub detection: Detection,
+    /// What the program says about its own source.
+    pub outline: Option<Outline>,
     pub symbols: Symbols,
     pub functions: BTreeMap<u64, Function>,
     /// Names of global variables, with their size when known.
@@ -167,8 +172,10 @@ impl Program {
             unwind_ends.entry(addr).or_insert(addr.saturating_add(f.size));
         }
         symbols.rename(&|name| pack.library_type(name, &image));
+        let outline = pack.outline(&image);
         let mut program = Program {
             image,
+            outline,
             symbols,
             pack,
             detection,
@@ -367,6 +374,10 @@ impl Program {
         }
         // Compilers only list some of the data here, so what follows can be anything.
         let mut lone: HashSet<u64> = HashSet::new();
+        for k in self.outline.iter().flat_map(|o| &o.functions) {
+            add(k.addr, Found::Described);
+            names.entry(k.addr).or_insert_with(|| k.name.clone());
+        }
         for (addr, name, function) in &self.symbols.publics {
             if *function && self.image.is_code(*addr) {
                 add(*addr, Found::Symbol);
@@ -593,7 +604,8 @@ impl Program {
                 }
             }
             for (t, how) in references {
-                if self.image.is_code(t) && !starts.contains_key(&t) && !self.inside_described(t) {
+                let table = how == Found::Referenced && self.outline.as_ref().is_some_and(|o| !o.has_code(t));
+                if self.image.is_code(t) && !table && !starts.contains_key(&t) && !self.inside_described(t) {
                     starts.insert(t, how);
                     queue.push(t);
                 }
@@ -615,7 +627,8 @@ impl Program {
                 let value = s.data[at..at + word].iter().rev().fold(0, |v, &b| v << 8 | u64::from(b));
                 let code = image.is_code(value);
                 in_table = code && (in_table || tables.contains(&(s.addr + at as u64)));
-                if code && !in_table && self.may_start(value) && !self.inside_described(value) {
+                let table = self.outline.as_ref().is_some_and(|o| !o.has_code(value));
+                if code && !in_table && !table && self.may_start(value) && !self.inside_described(value) {
                     out.insert(value);
                 }
             }
@@ -836,7 +849,10 @@ impl Program {
                 Some(n) => identifier(n),
                 None => match &f.forwards {
                     Some(import) => identifier(import),
-                    None => format!("sub_{addr:x}"),
+                    None => match self.outline.as_ref().and_then(|o| o.owner(*addr)) {
+                        Some(part) => identifier(&format!("{part}_sub_{addr:x}")),
+                        None => format!("sub_{addr:x}"),
+                    },
                 },
             };
             if f.forwards.is_none() && !used.insert(name.clone()) {

@@ -4,6 +4,7 @@
 use crate::decompile::{Alone, Callback, Decompiler, Output, Partial};
 use crate::image::{Format, Image};
 use crate::model::Program;
+use crate::outline::{Control, Outline};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +60,9 @@ const STANDARD: u32 = 11;
 /// Finds the triggers of a program. `output` is everything it contains.
 pub fn triggers(program: &Program, decompiler: &Decompiler, output: &Output) -> Vec<Trigger> {
     let mut out = commands(program, decompiler, output);
+    for (_, window) in program.outline.iter().flat_map(Outline::windows) {
+        of_window(window, &mut out);
+    }
     if program.image.library || program.image.format == Format::Pe {
         let own: BTreeSet<u64> = program.own_functions().map(|f| f.addr).collect();
         for e in &program.image.exports {
@@ -78,6 +82,36 @@ pub fn triggers(program: &Program, decompiler: &Decompiler, output: &Output) -> 
     }
     distinct(&mut out);
     out
+}
+
+/// Events of a window that the program describes, menus first.
+fn of_window(window: &Control, out: &mut Vec<Trigger>) {
+    let answers = |function: Option<u64>| function.map(Answer::whole).into_iter().collect::<Vec<Answer>>();
+    let id = |c: &Control| match c.index {
+        Some(i) => format!("{}-{}-{i}", window.name, c.name),
+        None => format!("{}-{}", window.name, c.name),
+    };
+    let caption = |c: &Control| if c.text.is_empty() { String::new() } else { format!(" \"{}\"", c.text) };
+    // The texts that lead to each item, from the bar at the top.
+    let mut waiting: Vec<(&Control, String)> = window.children.iter().rev().filter(|c| c.menu).map(|c| (c, String::new())).collect();
+    while let Some((c, above)) = waiting.pop() {
+        let path = format!("{above}{}", c.text.replace('&', ""));
+        for h in &c.handlers {
+            let keys = c.keys.as_ref().map_or(String::new(), |k| format!(" ({k})"));
+            out.push(trigger("menu", &id(c), &format!("menu of {}", window.name), &format!("{path}{keys}"), answers(h.function)));
+        }
+        waiting.extend(c.children.iter().rev().map(|child| (child, format!("{path} > "))));
+    }
+    let group = format!("{} {}{}", window.kind.to_lowercase(), window.name, caption(window));
+    for c in window.all().into_iter().filter(|c| !c.menu) {
+        for h in &c.handlers {
+            let (id, title) = match std::ptr::eq(c, window) {
+                true => (window.name.clone(), h.event.clone()),
+                false => (id(c), format!("{} {}{}, {}", c.kind, c.full_name(), caption(c), h.event)),
+            };
+            out.push(trigger("event", &format!("{id}-{}", h.event), &group, &title, answers(h.function)));
+        }
+    }
 }
 
 /// Keeps the first of the triggers that share a name.

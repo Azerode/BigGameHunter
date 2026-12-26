@@ -244,6 +244,7 @@ fn view(a: &Assembly, project: &Project, options: &Request) -> (View, Vec<String
         features,
         triggers,
         behaviours,
+        forms: Vec::new(),
         ..View::default()
     };
     (view, whole.output.refused)

@@ -3,6 +3,7 @@
 
 mod c;
 mod csharp;
+mod vb6;
 
 use crate::ctype::{CType, Prototype};
 use crate::decompile::Output;
@@ -10,6 +11,7 @@ use crate::dotnet::needs::Selection;
 use crate::dotnet::Assembly;
 use crate::image::Image;
 use crate::model::Program;
+use crate::outline::Outline;
 use crate::symbols::LibraryType;
 
 /// Version of the `LanguagePack` contract.
@@ -75,6 +77,11 @@ pub trait LanguagePack: Sync {
 
     /// Finds functions by following the language's start-up code.
     fn find_functions(&self, program: &Program) -> Vec<(u64, String)>;
+
+    /// What the program says about its own source, when the language keeps it.
+    fn outline(&self, _image: &Image) -> Option<Outline> {
+        None
+    }
 }
 
 /// A pack for the programs that keep the intermediate code of .NET. It writes
@@ -105,7 +112,7 @@ pub fn manifests() -> Vec<Manifest> {
     PACKS.iter().map(|p| p.manifest()).chain(MANAGED.iter().map(|p| p.manifest())).collect()
 }
 
-static PACKS: &[&dyn LanguagePack] = &[&c::CPack];
+static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack];
 
 pub fn all() -> &'static [&'static dyn LanguagePack] {
     PACKS
