@@ -8,6 +8,7 @@ mod vb6;
 use crate::ctype::{CType, Prototype};
 use crate::decompile::Output;
 use crate::dotnet::needs::Selection;
+use crate::dotnet::signature::Type;
 use crate::dotnet::Assembly;
 use crate::image::Image;
 use crate::model::Program;
@@ -156,6 +157,9 @@ pub trait ManagedPack: Sync {
 
     /// Writes the program, or only a part of it.
     fn write(&self, assembly: &Assembly, only: Option<&Selection>) -> Output;
+
+    /// The names of the value of an enumeration of a library.
+    fn constant(&self, assembly: &Assembly, ty: &Type, value: i64) -> Option<String>;
 }
 
 static MANAGED: &[&dyn ManagedPack] = &[&csharp::CSharpPack];

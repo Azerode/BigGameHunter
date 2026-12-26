@@ -174,3 +174,37 @@ The functions have the right names since part 4, but their code is hard to read:
 - **Names.** Two members of objects in three have their name. The others belong to controls and libraries of other makers, which the program only knows by their place.
 - **Speed.** All these programs together take 15 seconds, on four processors.
 - **Tests.** The program written by the tests has a method with all that the compiler adds, and it comes back line by line as its source.
+
+## Part 6 in detail: forms for the others
+
+The `Forms` tab and the command `forms` only know VB6. C# programs and ordinary Windows programs have windows too: this part shows them in the same way, with the function that answers each event.
+
+### What each kind of program keeps
+
+- **Windows programs in C or C++** describe their dialogs, menus and shortcuts as resources, apart from the code. Each control has a number, and the code that answers a number is found by the search for triggers, since phase 4.
+- **Windows Forms** has no description at all: a method, usually `InitializeComponent`, makes each control and sets its properties one by one. The application already follows this method to find the events. Translated programs keep the texts in resources.
+- **WPF** describes its windows in files of its own (BAML), a compact form of the XAML that the author wrote. The code only connects the events.
+
+### Steps
+
+1. **Dialogs and menus of Windows.** All the controls of a dialog, with their kind, number, text, position and style, and the menus as trees with their shortcuts. The function that answers each one comes from the triggers.
+2. **Windows Forms.** The properties that the code sets, as they were written: texts, positions, sizes, colours, fonts, and named values such as `DockStyle.Fill`. The controls one inside the other.
+3. **Resources of .NET.** The format that keeps texts and files inside a program. It gives the texts of translated forms, and contains the windows of WPF.
+4. **WPF.** The tree of elements with their names, properties, bindings and events, close to the XAML.
+5. **Commands and window.** `bgh forms`, the `Forms` tab, `forms.txt` in the source and in the bundle for an AI, and `search`. The triggers of WPF receive their texts.
+6. **Tests.** Dialogs made by the compiler of resources, programs with Windows Forms and with a small window of WPF written by the test, damaged files, and real programs outside the repository.
+
+### Choices
+
+- **The same description for all.** The pages that exist for VB6 are used as they are, so the window, the export and the search need nothing new.
+- **What is not known is left out.** A property whose value the code computes is not shown, rather than shown wrong.
+- **Pictures are only announced**, as for VB6.
+
+### Results of part 6
+
+- **Dialogs and menus.** The program of the tests, in eight builds (x86 and x64, four levels of optimisation), always gives the same page: two dialogs and a menu of three levels, with the function of each control.
+- **Windows Forms.** on the test runner NUnit, 35 windows and controls come back with what is inside, their properties, events and resources. Windows whose base is in another library of the same author are recognised by what they contain.
+- **WPF.** All of the 487 files of windows and styles in 27 libraries were read, with 136,000 elements and 253,000 properties. No compiler of XAML works on the machine that runs the tests, so the test writes its own file. The pages were not compared with the original XAML.
+- **Triggers.** The menus and buttons of WPF have their texts: `File > Open` instead of `items that call OnOpen`.
+- **Damaged files.** Each byte of a WPF file was replaced by five other values, and the file cut at each place. Programs with such windows are part of the damaged programs that the tests try.
+- **Not tried** on a real Windows computer, except by the automatic tests.

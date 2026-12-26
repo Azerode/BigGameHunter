@@ -48,6 +48,7 @@ pub const FIELD_RVA: u8 = 0x1d;
 pub const ASSEMBLY: u8 = 0x20;
 pub const ASSEMBLY_REF: u8 = 0x23;
 pub const EXPORTED_TYPE: u8 = 0x27;
+pub const RESOURCE: u8 = 0x28;
 pub const NESTED: u8 = 0x29;
 pub const GENERIC_PARAM: u8 = 0x2a;
 pub const METHOD_SPEC: u8 = 0x2b;

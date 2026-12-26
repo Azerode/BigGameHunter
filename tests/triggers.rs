@@ -87,6 +87,15 @@ fn menus_and_buttons_lead_to_their_code() {
     }
 }
 
+/// Dialogs and menus with all their controls, and the code of each one.
+#[test]
+fn dialogs_and_menus_are_shown() {
+    for (cc, level, file) in windows_programs("forms_of_windows") {
+        let text = bgh(&["forms", file.to_str().unwrap()]);
+        assert!(text.lines().eq(include_str!("triggers/forms.txt").lines()), "{cc} {level}\n{text}");
+    }
+}
+
 #[test]
 fn a_menu_is_exported_alone() {
     for (cc, level, file) in windows_programs("menu_alone") {

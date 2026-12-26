@@ -21,7 +21,7 @@ Last update: 26 December 2026, with the code of VB6.
 
 ## Languages
 
-- [ ] The `Forms` tab for C# windows, and for the dialogs and menus of Windows programs. It only works for VB6
+- [ ] Windows that a C or C++ program makes with code, control by control, and those of toolkits such as Qt and GTK. The `Forms` tab shows the dialogs and menus of Windows, the windows of C# programs (Windows Forms and WPF) and the forms of VB6
 - [ ] C++: classes, inheritance, virtual calls, exceptions. C++ programs are shown as plain C for now
 - [ ] Rust and Go, to prove that languages can be added
 - [ ] Language packs added as files, without building the application again
@@ -33,7 +33,8 @@ Last update: 26 December 2026, with the code of VB6.
 - [ ] Texts with `$"{value}"` that are written to a buffer. The others are found
 - [ ] Symbols of old versions of Mono (`.mdb`). PDB files are read, those of today and those of Windows. Without symbols, the names are made from the types
 - [ ] Features: texts that the code decrypts are only found in machine code
-- [ ] Menus and buttons: texts of WPF windows, which are in a format of their own (BAML), and texts of Windows Forms that are translated, which are in resources. The control still shows its event and its method
+- [ ] Windows: styles and other lists of resources of WPF that are in a file without a class, windows of Avalonia, MAUI and WinUI, and Windows Forms whose controls are made in a loop
+- [ ] Windows: translations that are in separate files (`fr/App.resources.dll`). Only the texts inside the program are shown
 - [ ] Projects: types cannot be changed, since the program says them. Neither can names that the language, a library or `dynamic` looks for
 - [ ] Window: choosing another library inside a program published as a single file. `--inside NAME` does it from the command line
 - [ ] Programs compiled in advance to machine code (Native AOT) are shown as C
@@ -43,7 +44,7 @@ Last update: 26 December 2026, with the code of VB6.
 - [ ] Constants by name for libraries other than .NET, Windows Forms and WPF. The others appear as numbers
 - [ ] The C# of large libraries does not compile at once: 0 to 74 errors each on twelve libraries of .NET, about half of them because C# only allows spans in `async` methods since version 13. The others are mostly the rules on references that must not outlive their variable
 - [ ] About 1 method in 130 of the libraries of .NET still uses `goto`, and 9 of 110,644 are not complete. They say so
-- [ ] Resources of .NET programs: texts, images and forms
+- [ ] Resources of .NET programs: images and other files cannot be saved. The texts that the windows use are shown
 
 ## VB6 programs
 

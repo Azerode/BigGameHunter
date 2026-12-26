@@ -20,6 +20,7 @@ mod sugar;
 use super::{Detection, ManagedPack, Manifest};
 use crate::decompile::{Link, Output, SourceFile};
 use crate::dotnet::needs::Selection;
+use crate::dotnet::signature::Type;
 use crate::dotnet::Assembly;
 use declare::{automatic, Declarer};
 use lines::Lines;
@@ -56,6 +57,10 @@ impl ManagedPack for CSharpPack {
             100
         };
         Detection { score, evidence }
+    }
+
+    fn constant(&self, a: &Assembly, ty: &Type, value: i64) -> Option<String> {
+        library::named(a, ty, value)
     }
 
     fn write(&self, a: &Assembly, only: Option<&Selection>) -> Output {

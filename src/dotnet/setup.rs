@@ -4,9 +4,13 @@
 
 use super::code::{Body, Insn, Op, Operand, Protection};
 use super::lift::Role;
+use super::markup;
+use super::resources::{self, Entry, Lists};
 use super::signature::Signature;
 use super::{Assembly, FieldRef, Member, MethodRef, Type, TypeId};
-use std::collections::BTreeMap;
+use crate::outline::quoted;
+use crate::packs::{self, ManagedPack};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Place of an object in the list.
 pub type Id = usize;
@@ -21,6 +25,8 @@ enum Value {
     Function(usize),
     /// A field of a library, such as the name of an event.
     Named(String),
+    /// Something simple, as the reader sees it: a number, a place, a colour.
+    Shown(String),
 }
 
 /// Something that the code makes or receives. All the objects that a field
@@ -40,10 +46,16 @@ pub struct Object {
     pub keys: Option<i64>,
     pub parent: Option<Id>,
     pub answers: Vec<Answers>,
+    /// What the program sets when it makes the window.
+    pub properties: Vec<(String, String)>,
+    /// A file of the program describes it.
+    pub described: bool,
     /// What a list holds, for lists.
-    items: Option<Vec<Id>>,
+    pub(super) items: Option<Vec<Id>>,
+    /// The texts of a list.
+    pub(super) texts: Vec<String>,
     /// The object that it turned out to be.
-    same: Option<Id>,
+    pub(super) same: Option<Id>,
 }
 
 /// A method that answers an event of an object.
@@ -74,17 +86,43 @@ pub struct Setup {
     /// object.
     methods: BTreeMap<usize, usize>,
     types: BTreeMap<usize, Id>,
+    /// Those that some controls always contain.
+    parts: BTreeMap<(Id, String), Id>,
 }
 
 /// Longest list of parents that is followed.
-pub const DEEPEST: usize = 32;
+pub const DEEPEST: usize = 100;
 
 /// Reads all the methods of a program.
 pub fn setup(a: &Assembly) -> Setup {
     let mut out = Setup::default();
-    for method in 0..a.methods.len() {
+    let (lists, makers, pack) = (resources::lists(a), makers(a), packs::managed(a).0);
+    let windows = markup::windows(a, &lists);
+    windows.iter().for_each(|w| markup::add(a, w, &mut out));
+    for method in (0..a.methods.len()).filter(|m| windows.iter().all(|w| !w.connect.contains(m))) {
         if let Some(body) = a.body(method) {
-            Reader { a, method, setup: &mut out, stack: Vec::new(), locals: BTreeMap::new() }.read(&body);
+            Reader { a, method, lists: &lists, pack, makes: makers.contains(&method), setup: &mut out, stack: Vec::new(), locals: BTreeMap::new() }.read(&body);
+        }
+    }
+    out
+}
+
+/// The methods that only run when an object is made: constructors, and what they
+/// call in the same type. Elsewhere, a property changes while the program runs.
+fn makers(a: &Assembly) -> BTreeSet<usize> {
+    let mut waiting: Vec<usize> = (0..a.methods.len()).filter(|m| [".ctor", ".cctor", "InitializeComponent"].contains(&a.methods[*m].name.as_str())).collect();
+    let mut out = BTreeSet::new();
+    while let Some(m) = waiting.pop() {
+        if !out.insert(m) {
+            continue;
+        }
+        for i in a.body(m).iter().flat_map(|b| &b.code).filter(|i| matches!(i.op, Op::Call | Op::Callvirt)) {
+            let Operand::Token(t) = i.operand else { continue };
+            if let Some(Member::Method(MethodRef { own: Some(to), .. })) = a.member(t) {
+                if a.methods[to].owner == a.methods[m].owner {
+                    waiting.push(to);
+                }
+            }
         }
     }
     out
@@ -108,13 +146,13 @@ impl Setup {
         &mut self.objects[id]
     }
 
-    fn add(&mut self, object: Object) -> Id {
+    pub fn add(&mut self, object: Object) -> Id {
         self.objects.push(object);
         self.objects.len() - 1
     }
 
     /// Both are the same object from now on.
-    fn join(&mut self, one: Id, other: Id) {
+    pub fn join(&mut self, one: Id, other: Id) {
         let (one, other) = (self.find(one), self.find(other));
         if one == other {
             return;
@@ -132,10 +170,13 @@ impl Setup {
         kept.keys = kept.keys.or(gone.keys);
         kept.parent = kept.parent.or(gone.parent);
         kept.answers.extend(gone.answers);
+        gone.properties.into_iter().for_each(|(name, value)| set(&mut kept.properties, name, value));
+        kept.described |= gone.described;
+        kept.texts.extend(gone.texts);
         kept.items = kept.items.take().or(gone.items);
     }
 
-    fn of_type(&mut self, a: &Assembly, index: usize) -> Id {
+    pub fn of_type(&mut self, a: &Assembly, index: usize) -> Id {
         if let Some(id) = self.types.get(&index) {
             return *id;
         }
@@ -144,7 +185,7 @@ impl Setup {
         id
     }
 
-    fn of_field(&mut self, a: &Assembly, index: usize) -> Id {
+    pub fn of_field(&mut self, a: &Assembly, index: usize) -> Id {
         if let Some(id) = self.fields.get(&index) {
             return *id;
         }
@@ -155,14 +196,14 @@ impl Setup {
         id
     }
 
-    fn put(&mut self, child: Id, parent: Id) {
+    pub fn put(&mut self, child: Id, parent: Id) {
         let (child, parent) = (self.find(child), self.find(parent));
         if child != parent {
             self.objects[child].parent = Some(parent);
         }
     }
 
-    fn answer(&mut self, id: Id, event: &str, method: usize) {
+    pub fn answer(&mut self, id: Id, event: &str, method: usize) {
         let new = Answers { event: event.to_string(), method };
         let all = &mut self.object(id).answers;
         if !all.contains(&new) {
@@ -183,6 +224,14 @@ impl Setup {
     }
 }
 
+/// Gives a property its last value.
+fn set(all: &mut Vec<(String, String)>, name: String, value: String) {
+    match all.iter_mut().find(|p| p.0 == name) {
+        Some(p) => p.1 = value,
+        None => all.push((name, value)),
+    }
+}
+
 /// Full name of a type, without what it is made for.
 fn kind(a: &Assembly, ty: &Type) -> String {
     match ty {
@@ -194,6 +243,10 @@ fn kind(a: &Assembly, ty: &Type) -> String {
 struct Reader<'s, 'a> {
     a: &'s Assembly<'a>,
     method: usize,
+    lists: &'s Lists<'a>,
+    pack: &'static dyn ManagedPack,
+    /// Whether the method only runs when an object is made.
+    makes: bool,
     setup: &'s mut Setup,
     stack: Vec<Value>,
     locals: BTreeMap<usize, Value>,
@@ -259,7 +312,8 @@ impl Reader<'_, '_> {
                 let id = self.setup.of_type(self.a, owner);
                 self.stack.push(Value::Object(id));
             }
-            Ldarg0 | Ldarg1 | Ldarg2 | Ldarg3 | LdargS | Ldarg | LdargaS | Ldarga | Sizeof | Arglist | LdcR4 | LdcR8 | Ldnull | Ldtoken => self.stack.push(Value::Unknown),
+            Ldarg0 | Ldarg1 | Ldarg2 | Ldarg3 | LdargS | Ldarg | LdargaS | Ldarga | Sizeof | Arglist | Ldnull | Ldtoken => self.stack.push(Value::Unknown),
+            LdcR4 | LdcR8 => self.stack.push(if let Operand::Float(n) = i.operand { Value::Shown(if i.op == LdcR4 { (n as f32).to_string() } else { n.to_string() }) } else { Value::Unknown }),
             Ldloc0 | Ldloc1 | Ldloc2 | Ldloc3 => self.load(i.op as usize - Ldloc0 as usize),
             LdlocS | Ldloc | LdlocaS | Ldloca => self.load(var),
             Stloc0 | Stloc1 | Stloc2 | Stloc3 => self.store(i.op as usize - Stloc0 as usize),
@@ -310,10 +364,12 @@ impl Reader<'_, '_> {
             }
             StelemRef | Stelem | StelemI | StelemI1 | StelemI2 | StelemI4 | StelemI8 | StelemR4 | StelemR8 => {
                 let all = self.take(3);
-                if let (Value::Object(array), Value::Object(item)) = (&all[0], &all[2]) {
-                    if let Some(items) = &mut self.setup.object(*array).items {
-                        items.push(*item);
-                    }
+                let Value::Object(array) = &all[0] else { return };
+                let array = self.setup.object(*array);
+                match (&mut array.items, &all[2]) {
+                    (Some(items), Value::Object(item)) => items.push(*item),
+                    (Some(_), Value::Text(t)) => array.texts.push(t.clone()),
+                    _ => {}
                 }
             }
             Castclass | Isinst => {
@@ -410,9 +466,94 @@ impl Reader<'_, '_> {
         if let [_, Value::Function(f)] = args {
             return Value::Function(*f);
         }
+        if let Some(shown) = self.drawn(m, args) {
+            return Value::Shown(shown);
+        }
         let id = self.make(&m.owner);
         self.receive(id, args);
         Value::Object(id)
+    }
+
+    /// Places, sizes, fonts and colours are only what they are made of.
+    fn drawn(&self, m: &MethodRef, args: &[Value]) -> Option<String> {
+        let kind = kind(self.a, &m.owner);
+        let name = kind.strip_prefix("System.Drawing.").or(kind.strip_prefix("System.Windows.Forms.").filter(|k| *k == "Padding"))?;
+        // The unit and the letters of a font are always the same.
+        let count = match name {
+            "Point" | "PointF" | "Size" | "SizeF" | "Rectangle" | "Padding" | "Color" => args.len(),
+            "Font" => args.len().min(3),
+            _ => return None,
+        };
+        let shown: Option<Vec<String>> = args.iter().zip(&m.signature.params).take(count).map(|(v, t)| self.show(v, t)).collect();
+        shown.filter(|s| !s.is_empty()).map(|s| s.join(", "))
+    }
+
+    /// A value as the reader sees it.
+    fn show(&self, value: &Value, ty: &Type) -> Option<String> {
+        match (value, ty) {
+            (Value::Text(t), _) => Some(quoted(t)),
+            (Value::Shown(t), _) => Some(t.clone()),
+            (Value::Int(n), Type::Bool) => Some(if *n == 0 { "False" } else { "True" }.into()),
+            (Value::Int(n), Type::Named(..)) => self.pack.constant(self.a, ty, *n),
+            (Value::Int(n), t) if t.is_primitive() => Some(n.to_string()),
+            (Value::Object(id), _) => self.setup.get(*id).field.as_ref().map(|f| f.1.clone()),
+            _ => None,
+        }
+    }
+
+    fn set(&mut self, id: Id, name: &str, value: String) {
+        /// What the designer writes for itself.
+        const HIDDEN: [&str; 5] = ["Name", "UseVisualStyleBackColor", "FormattingEnabled", "AutoScaleDimensions", "AutoScaleMode"];
+        if self.makes && !HIDDEN.contains(&name) {
+            set(&mut self.setup.object(id).properties, name.to_string(), value);
+        }
+    }
+
+    /// The list of the resources of the type that has the code, or a list that
+    /// has the name.
+    fn entry(&self, name: &str) -> Option<&Entry<'_>> {
+        let own = self.lists.get(&self.a.type_title(TypeId::Own(self.owner())).replace('+', "."));
+        own.and_then(|l| l.get(name)).or_else(|| self.lists.values().find_map(|l| l.get(name)))
+    }
+
+    fn resource(&self, name: &str) -> Value {
+        match self.entry(name) {
+            Some(Entry::Text(t)) => Value::Text(t.clone()),
+            Some(Entry::Shown(t)) => Value::Shown(t.clone()),
+            _ => Value::Shown(format!("resource {}", quoted(name))),
+        }
+    }
+
+    /// The resource that a property of the program gives.
+    fn behind_resource(&self, method: usize) -> Option<Value> {
+        let body = self.a.body(method)?;
+        let gives = body.code.iter().any(|i| {
+            let Operand::Token(t) = i.operand else { return false };
+            matches!(self.a.member(t), Some(Member::Method(m)) if ["GetString", "GetObject"].contains(&m.name.as_str()))
+        });
+        let name = body.code.iter().find_map(|i| self.a.string_of(i)).filter(|_| gives)?;
+        Some(self.resource(&String::from_utf16_lossy(&name)))
+    }
+
+    /// Sets all that the resources have for an object. Translated windows keep
+    /// their texts there.
+    fn apply(&mut self, id: Id, name: &str) {
+        let start = format!("{name}.");
+        let Some(list) = self.lists.get(&self.a.type_title(TypeId::Own(self.owner())).replace('+', ".")) else { return };
+        for (key, entry) in list.range(start.clone()..).take_while(|e| e.0.starts_with(&start)) {
+            let property = &key[start.len()..];
+            let shown = match entry {
+                Entry::Text(t) => {
+                    if property == "Text" {
+                        self.setup.object(id).text = Some(t.clone());
+                    }
+                    quoted(t)
+                }
+                Entry::Shown(t) => t.clone(),
+                Entry::File(_) | Entry::Other(_) => format!("resource {}", quoted(key)),
+            };
+            self.set(id, property, shown);
+        }
     }
 
     /// What constructors, and methods that make an item, do with arguments.
@@ -440,10 +581,23 @@ impl Reader<'_, '_> {
         }
     }
 
+    /// A control that another one always contains.
+    fn part(&mut self, id: Id, name: &str, ty: &Type) -> Id {
+        let id = self.setup.find(id);
+        if let Some(part) = self.setup.parts.get(&(id, name.to_string())) {
+            return *part;
+        }
+        let part = self.make(ty);
+        self.setup.object(part).field = Some((self.owner(), name.to_string()));
+        self.setup.put(part, id);
+        self.setup.parts.insert((id, name.to_string()), part);
+        part
+    }
+
     fn called(&mut self, m: &MethodRef, object: &Value, args: &[Value]) -> Value {
         let property = self.a.property_of(m);
         if let (Some(own), Some((name, role))) = (m.own, &property) {
-            let Some(field) = self.behind(own, name) else { return Value::Unknown };
+            let Some(field) = self.behind(own, name) else { return self.behind_resource(own).filter(|_| *role == Role::Get).unwrap_or(Value::Unknown) };
             return match (role, args) {
                 (Role::Get, []) => Value::Object(self.setup.of_field(self.a, field)),
                 (Role::Set, [Value::Object(id)]) => {
@@ -464,6 +618,20 @@ impl Reader<'_, '_> {
                 self.setup.mapped.push(Mapped { call: m.name.clone(), address, method, maker });
             }
         }
+        match (m.name.as_str(), args) {
+            ("ApplyResources", [Value::Object(id), Value::Text(name), ..]) => self.apply(*id, name),
+            ("GetString" | "GetObject", [Value::Text(name), ..]) if kind(self.a, &m.owner).ends_with("ResourceManager") => return self.resource(name),
+            ("FromArgb", _) => return self.drawn(m, args).map_or(Value::Unknown, Value::Shown),
+            _ => {}
+        }
+        if let (false, Some((name, Role::Get))) = (m.signature.instance, &property) {
+            // `Color.Red`, `SystemColors.Control`
+            let from = kind(self.a, &m.owner);
+            let short = from.rsplit('.').next().unwrap_or_default();
+            if from.starts_with("System.Drawing.") || short == "Cursors" {
+                return Value::Shown(if ["Color", "Cursors"].contains(&short) { name.clone() } else { format!("{short}.{name}") });
+            }
+        }
         let id = match object {
             Value::Object(id) => *id,
             // Something that nothing tells apart from others can still have an
@@ -471,12 +639,29 @@ impl Reader<'_, '_> {
             _ if args.iter().any(|a| matches!(a, Value::Function(_))) => self.make(&m.owner),
             _ => return Value::Unknown,
         };
+        if let (Some((name, Role::Set)), [.., value], [.., ty]) = (&property, args, &m.signature.params[..]) {
+            if let Some(shown) = self.show(value, ty) {
+                self.set(id, name, shown);
+            }
+        }
         match (property.as_ref().map(|p| (p.0.as_str(), p.1)), args) {
             (Some((event, Role::Add)), [Value::Function(f)]) => self.setup.answer(id, event, *f),
-            (Some(("Text" | "Header" | "Content" | "Title", Role::Set)), [Value::Text(t)]) => self.setup.object(id).text = Some(t.clone()),
+            (Some(("Text" | "Header" | "Content" | "Title", Role::Set)), [Value::Text(t)]) => {
+                // The text of a control that has a name changes while the program
+                // runs.
+                let runs = !self.makes && self.setup.get(id).field.is_some();
+                if !runs || self.setup.get(id).text.is_none() && !self.setup.get(id).described {
+                    self.setup.object(id).text = Some(t.clone());
+                }
+            }
             (Some(("ShortcutKeys" | "Shortcut", Role::Set)), [Value::Int(n)]) => self.setup.object(id).keys = Some(*n),
             // A list of what is in an object stands for it.
-            (Some(("Items" | "DropDownItems" | "MenuItems" | "Controls" | "Children", Role::Get)), []) => return Value::Object(id),
+            (Some(("Items" | "DropDownItems" | "MenuItems" | "Controls" | "Children" | "Columns" | "TabPages" | "Nodes" | "Panels" | "Buttons", Role::Get)), []) => return Value::Object(id),
+            (Some((part @ ("Panel1" | "Panel2" | "ContentPanel" | "TopToolStripPanel" | "BottomToolStripPanel" | "LeftToolStripPanel" | "RightToolStripPanel"), Role::Get)), []) => return Value::Object(self.part(id, part, &m.signature.returns)),
+            (None, [Value::Object(list)]) if m.name == "AddRange" && !self.setup.object(*list).texts.is_empty() => {
+                let texts: Vec<String> = std::mem::take(&mut self.setup.object(*list).texts).iter().map(|t| quoted(t)).collect();
+                self.set(id, "Items", texts.join(", "));
+            }
             (None, [Value::Named(event), Value::Function(f), ..]) if m.name == "AddHandler" => self.setup.answer(id, event.trim_end_matches("Event"), *f),
             (None, [Value::Object(item), ..]) if ["Add", "AddRange"].contains(&m.name.as_str()) => self.contain(id, *item),
             (None, [Value::Text(_), ..]) if m.name == "Add" => {

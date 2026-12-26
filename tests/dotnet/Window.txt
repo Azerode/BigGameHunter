@@ -1,0 +1,37 @@
+Form About
+    Text = "About Notes"
+    Panel panel
+        Dock = Bottom
+        TabIndex = 3
+        Label words
+            Text = "Written for the \"tests\""
+        ListBox names
+            Items = "one", "two"
+
+Form MainForm
+    Text = "My notes"
+    on Load: Notes.MainForm.OnLoaded
+    Button
+        Text = "&More && more"
+        on Click: part of Notes.MainForm..ctor
+    MenuStrip bar
+        ToolStripMenuItem file
+            Text = "&File"
+            ToolStripMenuItem open
+                Text = "&Open..."
+                ShortcutKeys = O, Control
+                on Click: Notes.MainForm.OnOpen
+            ToolStripMenuItem save
+                Text = "&Save"
+                on Click: Notes.MainForm.OnSave
+            ToolStripItem
+                Text = "E&xit"
+                on Click: part of Notes.MainForm.InitializeComponent
+    Button go
+        Text = "Go"
+        on Click: part of Notes.MainForm..ctor
+        on Click: Notes.MainForm.OnOpen
+    Timer clock
+        on Tick: Notes.MainForm.OnTick
+    TextBox text
+        on TextChanged: Notes.MainForm.OnText

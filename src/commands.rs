@@ -3,13 +3,13 @@
 use crate::bundle::bundle;
 use crate::json::Json;
 use crate::sandbox;
-use bgh::decompile::{decompile, Alone, Decompiler, Output};
+use bgh::decompile::{Alone, Decompiler, Output};
 use bgh::features::subject::Subject;
 use bgh::features::triggers::{triggers, Trigger};
 use bgh::features::{features, Feature};
 use bgh::image::{Arch, Image};
 use bgh::model::{Function, Program};
-use bgh::outline::{self, Control};
+use bgh::outline::{self, Control, Outline};
 use bgh::packs;
 use bgh::dotnet::packed;
 use bgh::project::{fingerprint, Project};
@@ -265,7 +265,10 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
         "disasm" => disassemble(&program, chosen, options),
         "decompile" => {
             let only = chosen.map(|f| BTreeSet::from([f.addr]));
-            source(&program, decompile(&program, only.as_ref()), chosen.is_none(), options)
+            let decompiler = Decompiler::new(&program, only.as_ref());
+            let output = decompiler.write();
+            let windows = if chosen.is_none() { windows(&program, &decompiler, &output) } else { None };
+            source(&program, output, windows, options)
         }
         "export" => export(&program, chosen, &summary, options)?,
         "triggers" => {
@@ -284,7 +287,11 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             let subject = Subject::native(&program, &decompiler, &output);
             if command == "features" { crate::links::features(&subject, chosen.map(|f| f.addr), options) } else { crate::links::behaviours(&subject, options) }
         }
-        "forms" => forms(&program, options),
+        "forms" => {
+            let decompiler = Decompiler::new(&program, None);
+            let found = windows(&program, &decompiler, &decompiler.write());
+            forms(found.as_ref(), &|a| program.functions.get(&a).map(|f| f.name.clone()), options)
+        }
         "calls" => crate::links::calls(&program, chosen, options),
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
@@ -305,21 +312,30 @@ pub fn unusable(refused: &[String]) -> Option<String> {
 }
 
 /// The parts of the program and its windows, as text.
-pub fn forms_text(program: &Program) -> Option<String> {
+pub fn forms_text(program: &Program, windows: &Outline) -> String {
     let name = |a: u64| program.functions.get(&a).map_or(format!("0x{a:x}"), |f| f.name.clone());
-    Some(outline::text(&program.outline.as_ref()?.pages(), &name))
+    outline::text(&windows.pages(), &name)
 }
 
-/// `bgh forms`: the parts of a program and its windows.
-fn forms(program: &Program, options: &Request) -> Answer {
-    let Some(described) = &program.outline else {
+/// The windows of a program, with the code that answers them.
+pub fn windows(program: &Program, decompiler: &Decompiler, output: &Output) -> Option<Outline> {
+    // Only what is apart from the code needs a search.
+    let search = program.image.resources != Default::default();
+    let triggers = if search { triggers(program, decompiler, output) } else { Vec::new() };
+    bgh::features::forms::windows(program, &triggers)
+}
+
+/// `bgh forms`: the parts of a program and its windows. `name` gives the
+/// functions of the program.
+pub fn forms(windows: Option<&Outline>, name: &dyn Fn(u64) -> Option<String>, options: &Request) -> Answer {
+    let Some(described) = windows else {
         return match options.json {
             true => json(Json::Object(vec![("parts", Json::List(Vec::new()))])),
-            false => text("this program does not describe its windows in a way that is known here. `bgh triggers` shows its menus and dialogs\n".into()),
+            false => text("this program does not describe its windows in a way that is known here\n".into()),
         };
     };
     if !options.json {
-        return text(forms_text(program).unwrap_or_default());
+        return text(outline::text(&described.pages(), &|a| name(a).unwrap_or_else(|| format!("0x{a:x}"))));
     }
     json(Json::Object(vec![
         ("project", Json::text(&described.name)),
@@ -327,26 +343,27 @@ fn forms(program: &Program, options: &Request) -> Answer {
             "parts",
             Json::list(&described.parts, |p| {
                 let mut fields = vec![("name", Json::text(&p.name)), ("kind", Json::text(p.kind))];
-                fields.extend(p.window.as_ref().map(|w| ("window", control(program, w))));
+                fields.extend(p.window.as_ref().map(|w| ("window", control(w, name))));
                 Json::Object(fields)
             }),
         ),
     ]))
 }
 
-fn control(program: &Program, c: &Control) -> Json {
-    let properties = Json::list(&c.properties, |(name, value)| Json::Object(vec![("name", Json::text(*name)), ("value", Json::text(value))]));
+fn control(c: &Control, name: &dyn Fn(u64) -> Option<String>) -> Json {
+    let properties = Json::list(&c.properties, |(name, value)| Json::Object(vec![("name", Json::text(name)), ("value", Json::text(value))]));
     let handlers = Json::list(&c.handlers, |h| {
         let mut fields = vec![("event", Json::text(&h.event))];
         if let Some(a) = h.function {
-            fields.extend(program.functions.get(&a).map(|f| ("function", Json::text(&f.name))));
+            fields.extend(name(a).map(|f| ("function", Json::text(f))));
             fields.push(("address", Json::address(a)));
+            fields.extend(h.part.then(|| ("part", Json::Bool(true))));
         }
         Json::Object(fields)
     });
     let mut fields = vec![("name", Json::text(&c.name)), ("kind", Json::text(&c.kind))];
     fields.extend(c.index.map(|i| ("index", Json::Number(i.into()))));
-    fields.extend([("properties", properties), ("events", handlers), ("controls", Json::list(&c.children, |c| control(program, c)))]);
+    fields.extend([("properties", properties), ("events", handlers), ("controls", Json::list(&c.children, |c| control(c, name)))]);
     Json::Object(fields)
 }
 
@@ -610,14 +627,14 @@ fn export(program: &Program, chosen: Option<&Function>, summary: &str, options: 
     }
     let output = decompiler.write_alone(&alone);
     let needed = output.functions.iter().filter(|f| !alone.functions.contains(&f.addr)).count();
-    let mut answer = source(program, output, false, options);
+    let mut answer = source(program, output, None, options);
     if !options.json {
         answer.text = format!("{}{needed} of them are there because the others need them.\n", answer.text);
     }
     Ok(answer)
 }
 
-fn source(program: &Program, output: Output, whole: bool, options: &Request) -> Answer {
+fn source(program: &Program, output: Output, windows: Option<Outline>, options: &Request) -> Answer {
     let warning = unusable(&output.refused);
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
     let total = output.functions.len();
@@ -656,7 +673,7 @@ fn source(program: &Program, output: Output, whole: bool, options: &Request) -> 
         let jumps = if jumps > 0 { format!(" {jumps} use goto.") } else { String::new() };
         format!("{total} functions written.{jumps}{others}\n")
     };
-    files.extend(forms_text(program).filter(|_| whole).map(|t| (FORMS.to_string(), t)));
+    files.extend(windows.map(|w| (FORMS.to_string(), forms_text(program, &w))));
     files.push((REPORT.to_string(), format!("{}\n", Json::Object(report()))));
     Answer { text, files, warning, ..Answer::default() }
 }

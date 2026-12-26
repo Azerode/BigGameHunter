@@ -106,6 +106,27 @@ pub fn constants(a: &Assembly, t: &Type) -> Option<(Vec<(i64, &'static str)>, bo
     Some((list.collect(), e.kind == "flags"))
 }
 
+/// The names of a value of an enumeration, one after the other when it is a
+/// combination.
+pub fn named(a: &Assembly, t: &Type, value: i64) -> Option<String> {
+    let (all, flags) = constants(a, t)?;
+    if let Some((_, name)) = all.iter().find(|c| c.0 == value) {
+        return Some(name.to_string());
+    }
+    let mut left = value;
+    let mut names = Vec::new();
+    let mut parts: Vec<&(i64, &str)> = all.iter().filter(|c| flags && c.0 > 0).collect();
+    parts.sort_by_key(|c| std::cmp::Reverse(c.0));
+    for (n, name) in parts {
+        if left & n == *n {
+            left &= !n;
+            names.push(*name);
+        }
+    }
+    names.reverse();
+    (left == 0 && !names.is_empty()).then(|| names.join(", "))
+}
+
 /// `out` or `in`, when a method of .NET receives an address in this way.
 pub fn mode(a: &Assembly, method: &MethodRef, index: usize) -> Option<&'static str> {
     let start = format!("{}/{}:", method.name, method.signature.params.len());

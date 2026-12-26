@@ -8,16 +8,27 @@ namespace System.Windows.Forms
     [Flags]
     public enum Keys { None = 0, O = 79, S = 83, F1 = 112, Shift = 0x10000, Control = 0x20000 }
 
+    public enum DockStyle { None, Top, Bottom, Left, Right, Fill }
+
     public class Control
     {
         public class ControlCollection { public virtual void Add(Control value) { } }
         public ControlCollection Controls { get { return null; } }
         public virtual string Text { get; set; }
+        public DockStyle Dock { get; set; }
+        public int TabIndex { get; set; }
         public event EventHandler Click { add { } remove { } }
         public event EventHandler TextChanged { add { } remove { } }
     }
     public class Form : Control { public event EventHandler Load { add { } remove { } } public void Close() { } }
     public class Button : Control { }
+    public class Label : Control { }
+    public class Panel : Control { }
+    public class ListBox : Control
+    {
+        public class ObjectCollection { public void AddRange(object[] items) { } }
+        public ObjectCollection Items { get { return null; } }
+    }
     public class TextBox : Control { }
     public class Timer : Component { public event EventHandler Tick { add { } remove { } } }
 

@@ -9,6 +9,7 @@ use bgh::features::subject::Subject;
 use bgh::features::triggers::Trigger;
 use bgh::features::{texts, traces, users};
 use bgh::model::{Function, Program};
+use bgh::outline::Line;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -19,7 +20,9 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     let mut output = decompiler.write();
     let subject = Subject::native(program, &decompiler, &output);
     let features = bgh::features::features(&subject);
-    let triggers = shown_triggers(bgh::features::triggers::triggers(program, &decompiler, &output));
+    let triggers = bgh::features::triggers::triggers(program, &decompiler, &output);
+    let forms = bgh::features::forms::windows(program, &triggers).map(|w| w.pages()).unwrap_or_default();
+    let triggers = shown_triggers(triggers);
     let behaviours = findings(&subject);
     drop(subject);
     let mut found = Vec::new();
@@ -59,7 +62,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         features,
         triggers,
         behaviours,
-        forms: program.outline.as_ref().map(|o| o.pages()).unwrap_or_default(),
+        forms,
     };
     (view, output.refused)
 }
@@ -248,12 +251,14 @@ pub fn search(program: &Program, chosen: Option<&Function>, options: &Request) -
         return Answer { error: Some("which text?".into()), ..Answer::default() };
     }
     let only = chosen.map(|f| BTreeSet::from([f.addr]));
-    let output = decompile(program, only.as_ref());
+    let decompiler = Decompiler::new(program, only.as_ref());
+    let output = decompiler.write();
     let mut found = Vec::new();
     if chosen.is_none() {
+        let windows = crate::commands::windows(program, &decompiler, &output);
         names(program, &output, &wanted, &mut found);
         strings(program, &output, &wanted, &mut found);
-        forms(program, &wanted, &mut found);
+        forms(&windows.map(|w| w.pages()).unwrap_or_default(), &wanted, &|a| program.functions.get(&a).map(|f| f.name.clone()), &mut found);
     }
     lines(program, chosen, &output, &wanted, &mut found);
     show_found(found, options)
@@ -286,10 +291,10 @@ pub fn show_found(found: Vec<Found>, options: &Request) -> Answer {
 }
 
 /// Lines of the windows that the program describes.
-fn forms(program: &Program, wanted: &str, found: &mut Vec<Found>) {
-    for (title, lines) in program.outline.iter().flat_map(|o| o.pages()) {
+pub fn forms(pages: &[(String, Vec<Line>)], wanted: &str, name: &dyn Fn(u64) -> Option<String>, found: &mut Vec<Found>) {
+    for (title, lines) in pages {
         for l in lines.iter().filter(|l| l.text.to_lowercase().contains(wanted)) {
-            let functions = named(program, &l.function.into_iter().collect::<Vec<u64>>());
+            let functions = l.function.and_then(name).into_iter().collect();
             found.push(Found { kind: "form", address: None, text: format!("{title}: {}", l.text.trim()), functions, users: Vec::new(), line: None });
         }
     }

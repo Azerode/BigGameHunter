@@ -64,6 +64,9 @@ struct Words<'a> {
     reading: &'static str,
 }
 
+/// The step about the windows of a .NET program.
+const FORMS_STEP: &str = "4. Give it `forms.txt` too: it has the windows with their controls, and the method that answers each event.\n";
+
 /// The characters that a part can have.
 fn limit(size: Option<&str>) -> Result<usize, String> {
     match size {
@@ -94,7 +97,7 @@ pub fn bundle(program: &Program, name: &str, summary: &str, wanted: Option<&Alon
     let output = pieces.selected();
     let functions: BTreeMap<u64, &Summary> = output.functions.iter().map(|f| (f.addr, f)).collect();
     let down = called(output, &functions);
-    let forms = crate::commands::forms_text(program);
+    let forms = crate::commands::windows(program, decompiler, &everything).map(|w| crate::commands::forms_text(program, &w));
     let mut steps = "4. Give it a file `data-NNN.c` when a part needs the content of a table that it only declares.\n".to_string();
     if forms.is_some() {
         steps.push_str("5. Give it `forms.txt` too: it has the windows with their controls, and the function that answers each event.\n");
@@ -126,17 +129,19 @@ pub fn managed(a: &Assembly, project: &Project, language: &str, name: &str, summ
     // Constructors that do nothing are not written.
     let functions: BTreeMap<u64, &Summary> = output.functions.iter().filter(|f| output.places.contains_key(&f.addr)).map(|f| (f.addr, f)).collect();
     let down = called(output, &functions);
+    let forms = crate::managed::forms_text(a, &whole);
     let words = Words {
         end: "cs",
         language,
         code: "intermediate code",
         link: "Say which type and method each piece of the result comes from.",
-        tables: "",
+        tables: if forms.is_some() { FORMS_STEP } else { "" },
         reading: include_str!("reading-managed.md"),
     };
     let b = Bundle { subject: &subject, name, words: &words, functions, down, features: &features, findings: &findings };
     let parts = cut::parts(output, limit).into_iter().map(|p| (Part { titles: p.titles, functions: p.functions, size: p.code.len() }, p.code));
-    let answer = b.write(parts.collect(), Vec::new(), summary, wanted.is_some(), limit);
+    let mut answer = b.write(parts.collect(), Vec::new(), summary, wanted.is_some(), limit);
+    answer.files.extend(forms.map(|f| (FORMS.to_string(), f)));
     Ok(Answer { warning: crate::commands::unusable(&whole.output.refused), ..answer })
 }
 

@@ -1,8 +1,8 @@
 //! Compiled forms: a tree of records, one for each control, with the properties
 //! that differ from the usual ones.
 
-use super::reader::{quoted, text};
-use crate::outline::Control;
+use super::reader::text;
+use crate::outline::{quoted, Control};
 use std::collections::HashMap;
 
 const PROPERTIES: &str = include_str!("properties.txt");
@@ -118,7 +118,7 @@ impl Kinds {
             let known = properties.get(&p).and_then(|p| Some((p, record.value(p, &c)?)));
             let Some((p, value)) = known else {
                 if number != EXTERNAL {
-                    c.properties.push(("others", "not read".to_string()));
+                    c.properties.push(("others".into(), "not read".to_string()));
                 }
                 break;
             };
@@ -128,19 +128,19 @@ impl Kinds {
                 ("Index", _) => {}
                 ("Shortcut", Value::Number(n)) => {
                     c.keys = shortcut(n);
-                    c.properties.extend(c.keys.iter().map(|k| (p.name, k.clone())));
+                    c.properties.extend(c.keys.iter().map(|k| (p.name.to_string(), k.clone())));
                 }
-                (n, Value::Number(v)) => c.properties.push((n, v.to_string())),
+                (n, Value::Number(v)) => c.properties.push((n.to_string(), v.to_string())),
                 (n, Value::Text(t)) => {
-                    c.properties.push((n, quoted(&t)));
+                    c.properties.push((n.to_string(), quoted(&t)));
                     if matches!(n, "Caption" | "Text") {
                         c.text = t;
                     }
                 }
-                (n, Value::Shown(t)) => c.properties.push((n, t)),
+                (n, Value::Shown(t)) => c.properties.push((n.to_string(), t)),
                 (n, Value::Scale(mode, redraw)) => {
-                    c.properties.extend(mode.map(|m| (n, m)));
-                    c.properties.extend(redraw.then(|| ("AutoRedraw", "True".to_string())));
+                    c.properties.extend(mode.map(|m| (n.to_string(), m)));
+                    c.properties.extend(redraw.then(|| ("AutoRedraw".to_string(), "True".to_string())));
                 }
                 (_, Value::Nothing) => {}
             }
