@@ -140,8 +140,12 @@ fn decompiled(file: &Path) -> String {
     let out = file.with_extension("src");
     bgh(&["decompile", "--out", out.to_str().unwrap()], file);
     // It only has to be correct C, not to work. For x86, addresses have another size.
-    let x86 = file.display().to_string().contains("i686");
-    if let Some(c) = common::compiler().filter(|c| !x86 || common::makes_x86(c)) {
+    let name = file.display().to_string();
+    let x86 = name.contains("i686");
+    // The start-up code of MinGW calls functions of Windows that the application
+    // declares in another way than the headers there: see docs/missing.md.
+    let mingw = name.contains("mingw32") || cfg!(windows) && name.contains("g++");
+    if let Some(c) = common::compiler().filter(|c| !mingw && (!x86 || common::makes_x86(c))) {
         let size: &[&str] = if x86 { &["-m32"] } else { &[] };
         compile(c, &[&["-std=gnu17", "-w", "-c"], size].concat(), &out.join("program.c"), &out.join("program.o")).unwrap();
     }

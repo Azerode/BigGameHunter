@@ -38,6 +38,7 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 - [ ] Fields that are objects themselves, or arrays: they appear as separate numbers and addresses
 - [ ] With symbols in a PDB or DWARF file, the tables of the classes keep the way that the symbols describe them, which makes virtual calls longer to read
 - [ ] Control Flow Guard on ARM64, when the program was not optimised and the address of the check was kept on the stack
+- [ ] Programs made with MinGW: functions of Windows whose parameters are not known are declared again in `program.h`, which can contradict the headers of the compiler
 - [ ] Classes without any virtual method: only their names are in the symbols, and they are not in the list of classes
 - [ ] Classes made for the work of a constructor (virtual inheritance) have only one constructor found, not the one that receives the tables from outside
 - [ ] Without the description of the classes (`-fno-rtti`, `/GR-`), a class that inherits from several others keeps only the first one, and a base that the compiler optimised away is not found
