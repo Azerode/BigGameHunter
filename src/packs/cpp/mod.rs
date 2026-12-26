@@ -9,7 +9,7 @@ mod visual;
 
 use super::c::CPack;
 use super::{Detection, LanguagePack, Manifest, CONTRACT};
-use crate::classes::{Class, Slot};
+use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
 use crate::ctype::{CType, Prototype};
 use crate::image::{Format, Image};
 use crate::model::Program;
@@ -85,7 +85,13 @@ impl LanguagePack for CppPack {
 
     fn destroys_in_two(&self, image: &Image) -> bool {
         // MinGW also makes programs for Windows, with the format of GCC.
-        image.format == Format::Elf || !visual::has_classes(image) && gnu::has_classes(image)
+        image.format == Format::Elf || !visual::has_classes(image) && gnu::made(image)
+    }
+
+    fn abstract_as_zero(&self, image: &Image) -> bool {
+        // MinGW only links the function that tells the mistake when something
+        // else needs it.
+        image.format == Format::Pe && self.destroys_in_two(image)
     }
 
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
@@ -172,9 +178,11 @@ fn places<'a>(image: &'a Image, wanted: &'a dyn Fn(u64) -> bool, size: usize) ->
 /// A table that starts at an address, and stops where `ends` says so.
 fn slots(image: &Image, address: u64, ends: &dyn Fn(u64) -> bool) -> Vec<Slot> {
     let word = u64::from(image.abi.word());
+    let zeros = CppPack.abstract_as_zero(image);
+    let most = if zeros { MOST_ZEROS } else { 2 };
     let mut out = Vec::new();
     let mut empty = 0;
-    for i in 0..crate::classes::MOST_SLOTS as u64 {
+    for i in 0..MOST_SLOTS as u64 {
         let place = address + i * word;
         let slot = match image.imports.get(&place) {
             Some(i) if CppPack.is_abstract(&i.name) || i.name.contains("deleted_virtual") => Slot::Abstract,
@@ -182,7 +190,7 @@ fn slots(image: &Image, address: u64, ends: &dyn Fn(u64) -> bool) -> Vec<Slot> {
             Some(_) => break,
             None => match image.read_uint(place, word) {
                 // Abstract classes have no function to destroy their objects.
-                Some(0) if empty < 2 && !ends(place) => {
+                Some(0) if empty < most && !ends(place) => {
                     empty += 1;
                     continue;
                 }
@@ -190,7 +198,10 @@ fn slots(image: &Image, address: u64, ends: &dyn Fn(u64) -> bool) -> Vec<Slot> {
                 _ => break,
             },
         };
-        out.extend(std::iter::repeat_n(Slot::Empty, empty));
+        // The functions to destroy the object are the first two.
+        let nothing = if out.is_empty() && empty >= 2 || !zeros { empty.min(2) } else { 0 };
+        out.extend(std::iter::repeat_n(Slot::Empty, nothing));
+        out.extend(std::iter::repeat_n(Slot::Abstract, empty - nothing));
         empty = 0;
         out.push(slot);
     }

@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, HashSet};
 /// Limits that keep damaged or hostile files from taking all the memory.
 pub const MOST_CLASSES: usize = 100_000;
 pub const MOST_SLOTS: usize = 10_000;
+/// Abstract methods in a row, when they are zeros.
+pub const MOST_ZEROS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Slot {

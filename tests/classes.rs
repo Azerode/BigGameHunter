@@ -18,9 +18,10 @@ fn bgh(args: &[&str], file: &Path) -> String {
     String::from_utf8(done.stdout).unwrap()
 }
 
-/// Compilers of C++ in the way of GCC. On Windows, Clang has the other way.
+/// Compilers of C++ in the way of GCC, the last one for Windows. On Windows, Clang
+/// has the other way.
 fn compilers() -> impl Iterator<Item = &'static str> {
-    ["g++", "clang++"].into_iter().filter(|c| installed(c) && (*c == "g++" || !cfg!(windows)))
+    ["g++", "clang++", "x86_64-w64-mingw32-g++"].into_iter().filter(|c| installed(c) && (!cfg!(windows) || *c == "g++"))
 }
 
 /// Compiles the program in every way that works here, without its symbols.

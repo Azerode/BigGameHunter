@@ -2,7 +2,7 @@
 //! that put its tables in an object, since they create or destroy it.
 
 use super::trace::{adjusted, trace, Event, Target, Value};
-use super::{Base, Class, Classes, Kind, Method, Slot, Table, MOST_CLASSES, MOST_SLOTS};
+use super::{Base, Class, Classes, Kind, Method, Slot, Table, MOST_CLASSES, MOST_SLOTS, MOST_ZEROS};
 use crate::model::{Function, Program};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -44,11 +44,23 @@ pub fn complete(program: &Program) -> Vec<Class> {
     for &address in starts.iter().take(MOST_CLASSES) {
         let end = starts.range(address + 1..).next().copied().or(known.range(address..).next().map(|k| *k.0)).unwrap_or(u64::MAX);
         let places = (0..MOST_SLOTS as u64).map(|i| address + i * word).take_while(|p| *p < end);
+        let nothing = |place: u64| image.read_uint(place, word) == Some(0) && !image.imports.contains_key(&place);
         // GCC leaves out the two functions that destroy objects of abstract classes.
-        let nothing = |i: u64| image.read_uint(address + i * word, word) == Some(0) && !image.imports.contains_key(&(address + i * word));
-        let empty = if nothing(0) && nothing(1) { 2 } else { 0 };
+        let empty = if nothing(address) && nothing(address + word) { 2 } else { 0 };
+        let zeros = program.pack.abstract_as_zero(image);
         let mut slots = vec![Slot::Empty; empty];
-        slots.extend(places.skip(empty).map_while(|p| slot(program, p)));
+        let mut waiting = 0;
+        for place in places.skip(empty) {
+            // After a function, two zeros can be the start of the next table.
+            let most = if slots.len() == empty { MOST_ZEROS } else { 1 };
+            if zeros && waiting < most && nothing(place) {
+                waiting += 1;
+                continue;
+            }
+            let Some(slot) = slot(program, place) else { break };
+            slots.extend(std::iter::repeat_n(Slot::Abstract, std::mem::take(&mut waiting)));
+            slots.push(slot);
+        }
         // Only functions, one of them of the program.
         if slots.len() == empty || !slots.iter().any(|s| matches!(s, Slot::Code(_) | Slot::Abstract)) {
             continue;

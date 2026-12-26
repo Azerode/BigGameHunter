@@ -29,6 +29,7 @@ Last update: 26 December 2026, with the classes of C++.
 
 The names, the classes, their inheritance and their virtual methods are read. What is left, in the order of the [plan](plans/phase-6.md):
 
+- [ ] Classes with only abstract methods in programs made with MinGW: their tables only have zeros, so they are not shown
 - [ ] Virtual calls by name: they still appear as an address read from a table, and often lose their arguments and their result
 - [ ] Fields of the classes, `new` and `delete` as creation and destruction, `dynamic_cast`
 - [ ] Declarations of the functions of the C++ library, and its usual types: texts, lists, streams

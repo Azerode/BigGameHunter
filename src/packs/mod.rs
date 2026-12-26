@@ -181,6 +181,11 @@ pub trait LanguagePack: Sync {
         false
     }
 
+    /// Whether abstract methods are zeros in the tables.
+    fn abstract_as_zero(&self, _image: &Image) -> bool {
+        false
+    }
+
     /// What the program says about its own source, when the language keeps it.
     fn outline(&self, _image: &Image) -> Option<Outline> {
         None

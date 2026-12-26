@@ -32,6 +32,13 @@ pub fn has_classes(image: &Image) -> bool {
     image.imports.values().any(|i| known(&i.name)) || image.symbols.iter().chain(&image.exports).any(|s| known(&s.name)) || !names(image).is_empty()
 }
 
+/// Whether the program has something of this format, even without classes that
+/// describe themselves.
+pub fn made(image: &Image) -> bool {
+    let known = |name: &str| ["_Z", "__Z", "__gxx_personality", "___gxx_personality"].iter().any(|start| name.starts_with(start));
+    image.imports.values().any(|i| known(&i.name)) || has_classes(image)
+}
+
 fn form(symbol: &str) -> Option<Form> {
     let name = symbol.trim_start_matches('_').strip_prefix("ZTV")?;
     FORMS.iter().find(|f| f.0 == name).map(|f| f.1)
