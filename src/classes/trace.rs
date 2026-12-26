@@ -66,8 +66,8 @@ pub enum Event {
 #[derive(Clone, Default, PartialEq)]
 struct State {
     general: [Option<Value>; 32],
-    /// The first eight bytes of the vector registers.
-    vector: [Option<Value>; 32],
+    /// The first two addresses that the vector registers have.
+    vector: [[Option<Value>; 2]; 32],
     stack: BTreeMap<i64, Value>,
 }
 
@@ -354,7 +354,9 @@ impl Tracer<'_> {
             Abi::Arm64 | Abi::WinArm64 => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30],
         };
         lost.iter().for_each(|r| state.general[usize::from(*r)] = None);
-        state.vector = [None; 32];
+        // Windows keeps the last registers of x64.
+        let kept = if self.program.image.abi == Abi::Win64 { 6..16 } else { 0..0 };
+        state.vector.iter_mut().enumerate().filter(|(i, _)| !kept.contains(i)).for_each(|(_, v)| *v = [None; 2]);
         state.general[0] = Some(Value::Returned(insn.addr, 0));
     }
 
@@ -436,7 +438,7 @@ impl Tracer<'_> {
     fn read(&mut self, state: &State, o: &Operand) -> Option<Value> {
         match o {
             Operand::Reg(r) if r.class == RegClass::Gp && r.size == self.word => state.general[usize::from(r.num & 31)],
-            Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)],
+            Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)][0],
             Operand::Mem(m) if m.size >= self.word => {
                 let place = self.place(state, m)?;
                 self.load(state, place)
@@ -449,10 +451,22 @@ impl Tracer<'_> {
         }
     }
 
+    /// The two addresses that a vector register or its place in memory has.
+    fn pair(&mut self, state: &State, o: &Operand) -> [Option<Value>; 2] {
+        match o {
+            Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)],
+            Operand::Mem(m) if m.size >= 2 * self.word => {
+                let place = self.place(state, m);
+                [0, i64::from(self.word)].map(|by| place.and_then(|p| self.load(state, shifted(p, by))))
+            }
+            _ => [self.read(state, o), None],
+        }
+    }
+
     fn write(&mut self, state: &mut State, o: &Operand, value: Option<Value>, size: u8) {
         match o {
             Operand::Reg(r) if matches!(r.class, RegClass::Gp | RegClass::GpHigh) => state.general[usize::from(r.num & 31)] = value,
-            Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)] = value,
+            Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)] = [value, None],
             Operand::Mem(m) => {
                 let place = self.place(state, m);
                 self.store(state, place, value, size)
@@ -480,12 +494,23 @@ impl Tracer<'_> {
                 self.write(state, to, value, size);
             }
             ("movq" | "movd" | "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu", [to, from]) => {
-                let value = self.read(state, from);
-                let size = if let Operand::Mem(m) = to { m.size } else { self.word };
-                self.write(state, to, value, size);
+                let pair = self.pair(state, from);
+                match to {
+                    Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)] = pair,
+                    Operand::Mem(m) => {
+                        let place = self.place(state, m);
+                        self.store(state, place, pair[0], m.size);
+                        if m.size >= 2 * self.word && pair[1].is_some() {
+                            self.store(state, place.map(|p| shifted(p, word)), pair[1], self.word);
+                        }
+                    }
+                    _ => self.write(state, to, pair[0], self.word),
+                }
             }
-            // The first half stays.
-            ("movhps" | "movhpd" | "movlhps" | "punpcklqdq" | "pinsrq" | "punpckldq" | "pinsrd", [Operand::Reg(_), ..]) => {}
+            // The first half stays, and the second one changes.
+            ("movhps" | "movhpd" | "movlhps" | "punpcklqdq" | "pinsrq" | "punpckldq" | "pinsrd", [Operand::Reg(r), from, ..]) if r.class == RegClass::Vector => {
+                state.vector[usize::from(r.num & 31)][1] = self.read(state, from);
+            }
             ("lea", [to, Operand::Mem(m)]) => {
                 let value = self.place(state, m);
                 self.write(state, to, value, self.word);

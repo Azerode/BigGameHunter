@@ -206,6 +206,17 @@ fn own_functions_with_any_arguments_are_recognised() {
     }
 }
 
+/// GCC can put two addresses in an array at once, with a vector register.
+#[test]
+fn objects_stored_together_are_followed() {
+    let dir = scratch("classes-vectors");
+    for compiler in compilers().filter(|c| c.contains("g++") && !c.contains("clang")) {
+        let file = dir.join(format!("{compiler}-O2.exe"));
+        compile(compiler, &["-fvect-cost-model=unlimited", "-s", "-O2"], &source(), &file).unwrap();
+        check_objects(&file);
+    }
+}
+
 /// Windows programs hide these calls behind the checks of Control Flow Guard.
 #[test]
 fn checked_calls_are_followed() {
