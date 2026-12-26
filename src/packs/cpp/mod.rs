@@ -8,7 +8,7 @@ mod names;
 mod visual;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, CONTRACT};
+use super::{DeclaredTypes, Detection, LanguagePack, Manifest, CONTRACT};
 use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
 use crate::ctype::{CType, Prototype};
 use crate::image::{Format, Image};
@@ -88,6 +88,31 @@ impl LanguagePack for CppPack {
         image.format == Format::Elf || !visual::has_classes(image) && gnu::made(image)
     }
 
+    fn declared_types(&self, symbol: &str) -> Option<DeclaredTypes> {
+        let d = decode(symbol)?;
+        let params = d.params?;
+        // The class is all that comes before the name of the function.
+        let (mut depth, mut class) = (0, None);
+        for (i, c) in d.full.char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                '(' if depth == 0 && !d.full[i..].starts_with("(anonymous") => break,
+                ':' if depth == 0 && d.full[i..].starts_with("::") => class = Some(d.full[..i].to_string()),
+                _ => {}
+            }
+        }
+        Some(DeclaredTypes { class, params })
+    }
+
+    fn class_asked(&self, name: &str) -> Option<usize> {
+        match name {
+            "__dynamic_cast" => Some(2),
+            "__RTDynamicCast" | "___RTDynamicCast" => Some(3),
+            _ => None,
+        }
+    }
+
     fn abstract_as_zero(&self, image: &Image) -> bool {
         // MinGW only links the function that tells the mistake when something
         // else needs it.
@@ -95,7 +120,7 @@ impl LanguagePack for CppPack {
     }
 
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
-        CPack.prototype(name, image)
+        memory(name, image).or_else(|| CPack.prototype(name, image))
     }
 
     fn role(&self, name: &str, image: &Image) -> Option<Prototype> {
@@ -156,6 +181,33 @@ fn named(name: &Decoded) -> Class {
     Class { name: name.full.clone(), short: name.identifier(), ..Class::default() }
 }
 
+/// Declaration of the functions that give memory to objects and take it back, and
+/// of those behind `dynamic_cast`.
+fn memory(name: &str, image: &Image) -> Option<Prototype> {
+    if name.trim_start_matches('_') == "dynamic_cast" || name.trim_start_matches('_') == "RTDynamicCast" {
+        let (object, number) = (CType::Void.pointer(), CType::Int(image.abi.word(), true));
+        let params = match name.contains("RTD") {
+            true => vec![object.clone(), CType::Int(4, true), object.clone(), object.clone(), CType::Int(4, true)],
+            false => vec![object.clone(), object.clone(), object.clone(), number],
+        };
+        return Some(Prototype { name: name.to_string(), result: object, params, variadic: false });
+    }
+    if !["_Zn", "_Zd", "__Zn", "__Zd", "??2@", "??3@", "??_U@", "??_V@"].iter().any(|start| name.starts_with(start)) {
+        return None;
+    }
+    let d = decode(name).filter(|d| d.path.len() == 1)?;
+    let word = image.abi.word();
+    let types = d.params.as_ref()?.iter().map(|p| match p.as_str() {
+        "void*" => CType::Void.pointer(),
+        p if p.starts_with("unsigned") => CType::Int(word, false),
+        // How to align the memory, and what to do without memory.
+        p if p.starts_with("std::align_val_t") => CType::Int(word, false),
+        _ => CType::Void.pointer(),
+    });
+    let result = if d.path[0].starts_with("operator_new") { CType::Void.pointer() } else { CType::Void };
+    Some(Prototype { name: d.identifier(), result, params: types.collect(), variadic: false })
+}
+
 /// Text before a zero, in any kind of data.
 fn text(image: &Image, addr: u64) -> Option<&str> {
     let bytes = image.bytes_at(addr);
@@ -176,9 +228,9 @@ fn places<'a>(image: &'a Image, wanted: &'a dyn Fn(u64) -> bool, size: usize) ->
 }
 
 /// A table that starts at an address, and stops where `ends` says so.
-fn slots(image: &Image, address: u64, ends: &dyn Fn(u64) -> bool) -> Vec<Slot> {
+/// With `zeros`, abstract methods can be zeros.
+fn slots(image: &Image, address: u64, zeros: bool, ends: &dyn Fn(u64) -> bool) -> Vec<Slot> {
     let word = u64::from(image.abi.word());
-    let zeros = CppPack.abstract_as_zero(image);
     let most = if zeros { MOST_ZEROS } else { 2 };
     let mut out = Vec::new();
     let mut empty = 0;

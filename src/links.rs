@@ -113,7 +113,7 @@ fn insn(program: &Program, f: &Function, addr: u64, i: &bgh::x64::Insn) -> Shown
     let target = i.target().filter(|t| *t != f.addr && !f.code.contains_key(t));
     let known = target.and_then(|t| program.functions.get(&t));
     let note = known.map(|f| format!("  ; {}", f.name)).unwrap_or_default();
-    ShownInsn { addr, text: format!("{i}{note}"), target: known.map(|f| f.addr) }
+    ShownInsn { addr, text: format!("{}{note}", f.written(addr, i)), target: known.map(|f| f.addr) }
 }
 
 /// First line and number of lines of each function, with its comments.

@@ -76,7 +76,7 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
 
     // Places of bytes read once the value is known to be small.
     let after_guard: Vec<u64> = window.iter().flat_map(|i| i.operands.get(1)).filter_map(|o| if let Operand::Mem(m) = o { Some(m.disp as u64 & mask(image.abi.word())) } else { None }).collect();
-    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false };
+    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new() };
     for _ in 0..LOCATIONS {
         func.new_var(func.word, Origin::Temp);
     }

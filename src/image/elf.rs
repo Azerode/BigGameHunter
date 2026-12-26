@@ -135,6 +135,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
             _ => Abi::SysV,
         },
         library: false,
+        guarded: false,
         entry: (entry != 0).then_some(entry),
         base: elf.segments.iter().map(|s| s.addr).min().unwrap_or(0),
         sections: Vec::new(),

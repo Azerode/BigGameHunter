@@ -113,7 +113,7 @@ impl Symbols {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.functions.is_empty() && self.variables.is_empty()
+        self.functions.is_empty() && self.variables.is_empty() && self.records.is_empty()
     }
 
     /// Replaces the names of structures that a language already names.

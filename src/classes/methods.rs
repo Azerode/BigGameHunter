@@ -41,13 +41,13 @@ pub fn complete(program: &Program) -> Vec<Class> {
     for a in copies {
         starts.remove(&a);
     }
+    let zeros = program.pack.abstract_as_zero(image);
     for &address in starts.iter().take(MOST_CLASSES) {
         let end = starts.range(address + 1..).next().copied().or(known.range(address..).next().map(|k| *k.0)).unwrap_or(u64::MAX);
         let places = (0..MOST_SLOTS as u64).map(|i| address + i * word).take_while(|p| *p < end);
         let nothing = |place: u64| image.read_uint(place, word) == Some(0) && !image.imports.contains_key(&place);
         // GCC leaves out the two functions that destroy objects of abstract classes.
         let empty = if nothing(address) && nothing(address + word) { 2 } else { 0 };
-        let zeros = program.pack.abstract_as_zero(image);
         let mut slots = vec![Slot::Empty; empty];
         let mut waiting = 0;
         for place in places.skip(empty) {
@@ -106,13 +106,13 @@ pub fn find_methods(program: &Program, mut classes: Classes) -> Classes {
     for t in classes.list.iter().flat_map(|c| &c.tables).rev() {
         parts.extend(t.slots.iter().filter_map(|s| if let Slot::Code(a) = s { Some((*a, t.offset)) } else { None }));
     }
+    let in_two = program.pack.destroys_in_two(&program.image);
     let behaviours: HashMap<u64, Behaviour> = program
         .functions
         .values()
         .filter(|f| f.forwards.is_none())
-        .filter_map(|f| Some((f.addr, behaviour(program, &tables, f, parts.get(&f.addr).map_or(0, |p| -p))?)))
+        .filter_map(|f| Some((f.addr, behaviour(program, &tables, f, parts.get(&f.addr).map_or(0, |p| -p), in_two)?)))
         .collect();
-    let in_two = program.pack.destroys_in_two(&program.image);
     let listed: HashSet<u64> = classes.functions().collect();
     // What the tables lead to, directly or by one more call: only destructors
     // are there, never constructors.
@@ -197,7 +197,8 @@ fn mark_abstract(program: &Program, classes: &mut Classes) {
 }
 
 /// `start` is where the object starts, from what the function receives.
-fn behaviour(program: &Program, tables: &BTreeMap<u64, (usize, usize)>, f: &Function, start: i64) -> Option<Behaviour> {
+/// `in_two` tells that one function destroys the object and another frees it.
+fn behaviour(program: &Program, tables: &BTreeMap<u64, (usize, usize)>, f: &Function, start: i64, in_two: bool) -> Option<Behaviour> {
     let events = trace(program, f);
     let class_of = |address: &u64| tables.get(address).filter(|t| t.1 == 0).map(|t| t.0);
     // On x86 the object comes in a register or on the stack.
@@ -209,7 +210,6 @@ fn behaviour(program: &Program, tables: &BTreeMap<u64, (usize, usize)>, f: &Func
     // The constructors of some compilers give their object back, and their callers can
     // go on with this value.
     let mut same: HashSet<u64> = HashSet::new();
-    let returned = !program.pack.destroys_in_two(&program.image);
     for e in &events {
         let own = |v: &Value| match v {
             Value::Param(n, at) => *at == start && stored.is_none_or(|s| s == *n),
@@ -225,7 +225,7 @@ fn behaviour(program: &Program, tables: &BTreeMap<u64, (usize, usize)>, f: &Func
                     Target::Code(t) => out.given.push(*t),
                     Target::Unknown => {}
                 }
-                if returned {
+                if !in_two {
                     same.insert(*at);
                 }
             }

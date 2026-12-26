@@ -35,6 +35,14 @@ pub struct Detection {
     pub evidence: Vec<String>,
 }
 
+/// What the symbol of a function says about its parameters.
+pub struct DeclaredTypes {
+    /// The class or the namespace that it belongs to.
+    pub class: Option<String>,
+    /// As the author wrote them, without the object of a method.
+    pub params: Vec<String>,
+}
+
 pub trait LanguagePack: Sync {
     fn manifest(&self) -> Manifest;
 
@@ -179,6 +187,17 @@ pub trait LanguagePack: Sync {
     /// and its caller tells whether to give the memory back.
     fn destroys_in_two(&self, _image: &Image) -> bool {
         false
+    }
+
+    /// The class of a method and the types of its parameters, from its symbol.
+    fn declared_types(&self, _symbol: &str) -> Option<DeclaredTypes> {
+        None
+    }
+
+    /// For a function that gives an object of the class that it is asked for:
+    /// which argument has the description of this class.
+    fn class_asked(&self, _name: &str) -> Option<usize> {
+        None
     }
 
     /// Whether abstract methods are zeros in the tables.

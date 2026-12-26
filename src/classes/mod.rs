@@ -2,13 +2,17 @@
 //! the functions that belong to them. A language pack reads what the program
 //! says about its classes. The rest is found in the code.
 
+pub mod flow;
 mod methods;
+pub mod shapes;
 pub mod text;
 mod trace;
 
 pub use methods::{complete, find_methods};
+pub use shapes::Shapes;
 
 use crate::image::Image;
+use flow::Flow;
 use crate::packs::LanguagePack;
 use std::collections::{BTreeMap, HashSet};
 
@@ -31,7 +35,8 @@ pub enum Slot {
 /// Addresses of functions, that objects of a class lead to.
 #[derive(Debug, Clone, Default)]
 pub struct Table {
-    /// The first function, which is what objects have.
+    /// The first function, which is what objects have. Zero when the program does
+    /// not have the table, and only classes based on this one show it.
     pub address: u64,
     /// Where an object has the address of this table.
     pub offset: i64,
@@ -94,6 +99,10 @@ pub struct Classes {
     pub methods: BTreeMap<u64, Method>,
     /// The class and the position of each table, by address.
     pub places: BTreeMap<u64, (usize, usize)>,
+    /// How the source writes the objects.
+    pub shapes: Shapes,
+    /// What the code does with the objects.
+    pub flow: Flow,
 }
 
 impl Classes {
@@ -106,6 +115,29 @@ impl Classes {
             c.bases.retain(|b| b.class < count);
         }
         Classes { list, ..Classes::default() }
+    }
+
+    /// Compilers leave out the tables of classes without any object of their own.
+    /// Those of the classes based on them show how many methods they have.
+    pub fn add_missing_tables(&mut self) {
+        /// Bases can be based on others that have no table either.
+        const LEVELS: usize = 5;
+        for _ in 0..LEVELS {
+            let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+            for c in &self.list {
+                for b in c.bases.iter().filter(|b| self.list[b.class].tables.is_empty()) {
+                    let Some(t) = c.tables.iter().find(|t| Some(t.offset) == b.offset) else { continue };
+                    let count = counts.entry(b.class).or_insert(usize::MAX);
+                    *count = (*count).min(t.slots.len());
+                }
+            }
+            if counts.is_empty() {
+                break;
+            }
+            for (class, count) in counts {
+                self.list[class].tables.push(Table { address: 0, offset: 0, slots: vec![Slot::Empty; count] });
+            }
+        }
     }
 
     /// The functions that the tables lead to.
@@ -131,7 +163,7 @@ impl Classes {
     /// The class and the position of each table, by address.
     pub fn tables(&self) -> BTreeMap<u64, (usize, usize)> {
         let all = self.list.iter().enumerate().flat_map(|(c, class)| class.tables.iter().enumerate().map(move |(t, table)| (table.address, (c, t))));
-        all.collect()
+        all.filter(|t| t.0 != 0).collect()
     }
 
     /// The table of methods at an address.
@@ -148,6 +180,25 @@ impl Classes {
             let bases = level.iter().flat_map(|c| &self.list[*c].bases).map(|b| b.class);
             level = bases.filter(|b| seen.insert(*b)).collect();
             out.extend(&level);
+        }
+        out
+    }
+
+    /// The nearest class that starts the objects of both classes.
+    pub fn common(&self, a: usize, b: usize) -> Option<usize> {
+        let (first, second) = (self.starts(a), self.starts(b));
+        first.into_iter().find(|c| second.contains(c))
+    }
+
+    /// The classes whose objects can start at the same address, itself first.
+    fn starts(&self, class: usize) -> Vec<usize> {
+        let mut out = vec![class];
+        let mut at = 0;
+        while at < out.len() {
+            let bases = self.list[out[at]].bases.iter().filter(|b| b.offset == Some(0) && !b.shared);
+            let new: Vec<usize> = bases.map(|b| b.class).filter(|b| !out.contains(b)).collect();
+            out.extend(new);
+            at += 1;
         }
         out
     }

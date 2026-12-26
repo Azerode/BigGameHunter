@@ -3,14 +3,15 @@
 
 use crate::arm64;
 use crate::decompile::switch;
+use crate::guard::{self, Guarded};
 use crate::image::{Abi, Arch, Image, SymbolKind};
-use crate::classes::{self, Classes};
+use crate::classes::{self, flow, Classes, Shapes};
 use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
 use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
 use crate::signatures;
-use crate::symbols::{FunctionSymbols, Symbols};
+use crate::symbols::{FunctionSymbols, Symbols, Variable};
 use crate::x64::{decode, Insn, Operand, RBP, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -105,11 +106,24 @@ pub struct Function {
     pub detours: BTreeMap<u64, u64>,
     /// Calls after which errors go to another place of the function, and where.
     pub handlers: BTreeMap<u64, u64>,
+    /// Calls that go through a check of Windows. The code has what they do
+    /// without it.
+    pub guarded: BTreeMap<u64, Guarded>,
     /// Bytes that could not be decoded were reached.
     pub damaged: bool,
 }
 
 impl Function {
+    /// An instruction as it is in the file, with a note when the code goes on as
+    /// if it was another one.
+    pub fn written(&self, addr: u64, insn: &Insn) -> String {
+        match self.guarded.get(&addr) {
+            Some(g) if !g.goes_there => format!("{}  ; only checks the next call", g.written),
+            Some(g) => format!("{}  ; checks, then {insn}", g.written),
+            None => insn.to_string(),
+        }
+    }
+
     pub fn instructions(&self) -> impl Iterator<Item = &Insn> {
         self.code.values()
     }
@@ -491,12 +505,42 @@ impl Program {
         }
         self.assign_names(&names);
         self.mark_library();
+        self.find_objects();
+    }
+
+    /// Follows the objects of the classes, and describes them like symbols do.
+    fn find_objects(&mut self) {
+        self.classes.add_missing_tables();
+        self.classes.shapes = Shapes::new(&self.classes);
+        let mut flow = flow::find(self);
+        // Symbols know the names of the fields. Those of the runtime alone do
+        // not count.
+        flow.shown = self.classes.methods.keys().all(|a| self.described(*a).is_none());
+        if flow.shown {
+            let word = self.image.abi.word();
+            for (name, record) in self.classes.records(&flow, &self.symbols, word) {
+                self.symbols.records.entry(name).or_insert(record);
+            }
+            for (&addr, lead) in &flow.globals {
+                let own = self.image.section_at(addr).is_some_and(|s| !s.exec) && !self.image.imports.contains_key(&addr);
+                let start = self.object_containing(addr).unwrap_or(addr);
+                if !own || start != addr || self.symbols.variables.contains_key(&addr) {
+                    continue;
+                }
+                let name = self.objects.entry(addr).or_insert_with(|| (format!("g_{addr:x}"), word.into())).0.clone();
+                self.symbols.variables.insert(addr, Variable { name, t: self.classes.lead_type(lead) });
+            }
+        }
+        self.classes.flow = flow;
     }
 
     /// Names the tables of classes, for those without a symbol.
     fn name_tables(&mut self) {
         let word = u64::from(self.image.abi.word());
         for c in &self.classes.list {
+            if let Some(address) = c.described {
+                self.objects.entry(address).or_insert_with(|| (format!("{}_type", c.short), 2 * word));
+            }
             for t in &c.tables {
                 let around = self.objects.range(..=t.address).next_back().map(|(a, o)| (*a, o.1));
                 match around {
@@ -836,6 +880,7 @@ impl Program {
             library: known.is_none() && self.recognised.contains_key(&addr),
             returns: false,
             detours: BTreeMap::new(),
+            guarded: BTreeMap::new(),
             handlers: BTreeMap::new(),
             damaged: false,
         };
@@ -862,11 +907,15 @@ impl Program {
                     f.damaged = true;
                     break;
                 }
-                let Some(insn) = self.image.is_code(at).then(|| self.decode(at)).flatten()
+                let Some(mut insn) = self.image.is_code(at).then(|| self.decode(at)).flatten()
                 else {
                     f.damaged = true;
                     break;
                 };
+                if let Some((without, guarded)) = guard::without_check(&self.image, &f.code, &insn) {
+                    insn = without;
+                    f.guarded.insert(at, guarded);
+                }
                 let next = insn.end();
                 let mut follow = !insn.stops();
                 match insn.name {

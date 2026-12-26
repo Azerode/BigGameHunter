@@ -132,7 +132,7 @@ pub fn classes(image: &Image) -> Vec<Class> {
     let is_header: HashSet<u64> = headers.iter().map(|h| h.0).collect();
     for (at, locator) in headers {
         let (class, offset) = locators[&locator];
-        let slots = slots(image, at + word, &|place| is_header.contains(&place));
+        let slots = slots(image, at + word, false, &|place| is_header.contains(&place));
         if !slots.is_empty() {
             r.list[class].tables.push(Table { address: at + word, offset, slots });
         }

@@ -212,7 +212,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new() };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -836,6 +836,7 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
     }
     let vars = &func.vars;
     let loose = func.loose;
+    let methods = &func.methods;
     let mut changed = false;
     for b in &mut func.blocks {
         let mut i = 0;
@@ -872,7 +873,7 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
                         !other_call && !other_load || loose && comes_first(&exprs, v, image)
                     } else if load && other_call {
                         // Arguments are read before the call happens.
-                        exprs.len() == 1 && exprs[0].has_call() && uses_only_in_arguments(exprs[0], v)
+                        exprs.len() == 1 && exprs[0].has_call() && uses_only_in_arguments(exprs[0], v, methods)
                     } else {
                         true
                     };
@@ -927,14 +928,17 @@ fn comes_first(exprs: &[&Expr], v: VarId, image: &Image) -> bool {
     })
 }
 
-fn uses_only_in_arguments(e: &Expr, v: VarId) -> bool {
+/// The place of a method in the tables is also read before its call.
+fn uses_only_in_arguments(e: &Expr, v: VarId, methods: &BTreeSet<u64>) -> bool {
     match e {
         Expr::Call(c) => {
-            !c.args.iter().any(|a| a.has_call()) && c.args.iter().any(|a| a.any(&mut |e| *e == Expr::Var(v)))
+            let method = matches!(c.callee, Callee::Pointer(_)) && methods.contains(&c.site);
+            let first = if method { e.children() } else { c.args.iter().collect() };
+            !first.iter().any(|a| a.has_call()) && first.iter().any(|a| a.any(&mut |e| *e == Expr::Var(v)))
         }
         _ => e.children().into_iter().all(|c| {
             let used = c.any(&mut |e| *e == Expr::Var(v));
-            !used || uses_only_in_arguments(c, v)
+            !used || uses_only_in_arguments(c, v, methods)
         }),
     }
 }
@@ -1652,7 +1656,7 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new() };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;

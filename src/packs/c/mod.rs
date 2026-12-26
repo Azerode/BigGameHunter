@@ -69,7 +69,7 @@ const RUNTIME_PREFIXES: &[&str] = &[
     "__copybits", "__any_on", "__increment", "__decrement", "__set_ones", "__ULtod", "__gethex", "__hexnan",
     "__hexdig", "__sum_D2A", "__ulp", "__tens", "__isnan", "__fpclassify", "__mbrtowc", "__wcrtomb", "__lc_",
     "__ms_", "___", "dtoa_", "gnu_exception", "__C_specific", "__daemon", "__FrameHandler", "__stdio_common",
-    "_dyn_tls", "tls_", "__do_", "__cxa", "__gmon",
+    "_guard_", "_dyn_tls", "tls_", "__do_", "__cxa", "__gmon",
 ];
 
 /// Windows start-up code of MinGW and Visual C++ ends with
@@ -542,6 +542,8 @@ impl LanguagePack for CPack {
                 out.push((addr, "__chkstk".to_string()));
             }
         }
+        let checks: BTreeSet<(u64, bool)> = program.functions.values().flat_map(|f| f.guarded.values()).map(|g| (g.check, g.goes_there)).collect();
+        out.extend(checks.into_iter().map(|(a, goes)| (a, if goes { "_guard_dispatch_icall_nop" } else { "_guard_check_icall_nop" }.to_string())));
         if image.abi == Abi::WinArm64 {
             // On ARM64, the caller reserves the memory after the call: sub sp, sp, x15, lsl #4
             let instructions: Vec<&Insn> = program.functions.values().flat_map(|f| f.instructions()).collect();

@@ -62,3 +62,44 @@ Each part is one pull request, with its own plan below, written before the work 
 - **Large programs.** LLVM, with 130 MB and 6,850 classes, takes 30 seconds in a test build. The libraries of Qt take 1 to 4 seconds.
 - **Damaged files.** 1,000 damaged versions of four builds were read without a crash.
 - **Not tried** on a real Windows computer, except by the automatic tests.
+
+## Part 2 in detail: objects in the code
+
+### Goal
+
+The body of a function should show objects the way the author used them:
+
+```c
+// before
+func1 = (void *)*(int64_t *)(*ptr2 + 24);
+str1 = (char *)((int64_t (*)())func1)(ptr2);
+*(int *)(a1 + 12) = a3;
+
+// after
+str1 = shape->methods->name(shape);
+this->field_12 = a3;
+```
+
+### Steps
+
+1. **Which object is where.** Methods receive an object of their class, and constructors tell the class of new memory. From there, objects are followed through registers, the stack, calls, results, and fields of other objects, over the whole program. When callers give objects of different classes, their common base is kept, and nothing when they have none.
+2. **Structures.** Each class becomes a `struct` with the fields that the code uses, by their distance from the start: `field_12`. Fields of the base classes come first, in the same structure, because compilers put the fields of a class in the unused end of its base.
+3. **Tables.** Each table becomes a `struct` of functions with their names, so that a virtual call reads `shape->methods->area(shape)`. Its parameters and its result are those of the functions that it can reach.
+4. **`this`.** The object that a method receives is named so.
+5. **`dynamic_cast`.** Its result has the class that it asks for, and the descriptions of classes have names.
+6. **Tests.** The program of part 1, in the same builds: every virtual call of the source must appear by name, with its parameters and its result. The C must still compile. Programs with symbols keep what the symbols say about their fields.
+
+### Limits accepted in this part
+
+- Fields have a number instead of a name, unless the symbols have names.
+- The class of an object that comes from somewhere unknown, such as an array without a type, is not guessed from its uses.
+- A method that receives another part of its object, for a second base, keeps a plain address.
+
+### Results of part 2
+
+- **Virtual calls.** The program of the tests is now compiled in 15 ways: GCC and Clang for Linux x64, MinGW, and the format of Visual C++ for x64, x86 and ARM64, with and without optimisation, then for the last three with Control Flow Guard. The calls of the source come back by name, with their parameters and their result, and the C compiles. The exception is a call on a base shared by several others (virtual inheritance) in the format of Visual C++.
+- **Control Flow Guard.** Most programs for Windows now check their calls through pointers. This hid nearly all the virtual calls of the libraries of Qt, which the first tests did not show. These checks are now followed. The machine code keeps them, with a note.
+- **Real libraries.** In `Qt6Widgets.dll` (6.5 MB), about 3,400 lines call a method by name, against none before. About 4,600 other calls go through a pointer. Those that were looked at, in `Qt6Xml.dll`, use objects of classes that are in other libraries.
+- **Time.** Following the objects does not change the time to decompile `Qt6Widgets.dll` in a measurable way, about 50 seconds in a test build. The list of its classes now takes 5 seconds instead of 22, because one check was made again for each table.
+- **Found on the way.** On ARM64 and Linux, two parameters could be swapped when the compiler saved them in another order. This is corrected.
+- **Not tried** on a real Windows computer, except by the automatic tests.

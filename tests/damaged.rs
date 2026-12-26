@@ -98,7 +98,7 @@ fn damaged_classes_never_crash() {
     }
     for processor in [["x86_64", "i386:x86-64"], ["i686", "i386"]].into_iter().filter(|_| common::makes_visual()) {
         files.push(dir.join(format!("{}.exe", processor[0])));
-        common::compile_visual(processor, &["-O1"], &source, files.last().unwrap()).unwrap();
+        common::compile_visual(processor, &["-O1", "-Xclang", "-cfguard"], &source, files.last().unwrap()).unwrap();
     }
     if files.is_empty() {
         return;

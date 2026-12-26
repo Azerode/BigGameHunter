@@ -134,3 +134,69 @@ fn programs_in_c_have_no_class() {
     assert!(bgh(&["classes"], &file).contains("no class"));
     assert!(!bgh(&["identify"], &file).contains("C++"));
 }
+
+/// The C source of a program.
+fn decompiled(file: &Path) -> String {
+    let out = file.with_extension("src");
+    bgh(&["decompile", "--out", out.to_str().unwrap()], file);
+    // It only has to be correct C, not to work. For x86, addresses have another size.
+    let x86 = file.display().to_string().contains("i686");
+    if let Some(c) = common::compiler().filter(|c| !x86 || common::makes_x86(c)) {
+        let size: &[&str] = if x86 { &["-m32"] } else { &[] };
+        compile(c, &[&["-std=gnu17", "-w", "-c"], size].concat(), &out.join("program.c"), &out.join("program.o")).unwrap();
+    }
+    std::fs::read_to_string(out.join("program.c")).unwrap()
+}
+
+/// The code of a function, from a text that it has.
+fn body<'a>(source: &'a str, has: &str) -> &'a str {
+    source.split("\n}\n").find(|f| f.contains(has)).unwrap_or_else(|| panic!("no function with {has} in\n{source}"))
+}
+
+fn check_objects(file: &Path) {
+    let source = decompiled(file);
+    let gnu = file.display().to_string().contains("g++-O") || file.display().to_string().contains("clang++-O");
+    // Two functions destroy an object there.
+    let (area, name) = if gnu { ("method_2", "method_3") } else { ("method_1", "method_2") };
+    let has = |part: &str, texts: &[&str]| {
+        for text in texts {
+            assert!(part.contains(text), "{}: `{text}` is not in\n{part}", file.display());
+        }
+    };
+    let total = body(&source, &format!("->methods->{name}("));
+    has(total, &["(struct draw_Shape **a1, int a2)", &format!("->methods->{area}(")]);
+    has(body(&source, "(struct Printer *a1)\n"), &["a1->methods->method_0(a1);"]);
+    has(body(&source, "struct Output *a3)\n"), &["a2->methods->method_0(a2)"]);
+    has(body(&source, &format!("int draw_Circle_{area}(struct draw_Circle *this)\n")), &["this->field_"]);
+    has(body(&source, "Square_constructor(struct Square *this, int a2, int a3)\n"), &["draw_Shape_constructor((struct draw_Shape *)this, a2);", "->methods = (struct Square_table *)Square_methods;", "->field_", " = a3;"]);
+    has(body(&source, "Terminal_constructor(ptr"), &["->methods->delete(", "->methods->method_"]);
+    let header = std::fs::read_to_string(file.with_extension("src").join("program.h")).unwrap();
+    let table = header.split("};\n").find(|s| s.contains("\nstruct draw_Shape_table {")).unwrap();
+    has(table, &["(*delete)(struct draw_Shape *", &format!("    int (*{area})(struct draw_Shape *);"), &format!("    char *(*{name})(struct draw_Shape *);")]);
+    let square = header.split("};\n").find(|s| s.contains("\nstruct Square {")).unwrap();
+    has(square, &["struct Square_table *methods;", "    struct Square_table_", "    int field_"]);
+}
+
+/// The calls through the tables of the classes have the names of the methods,
+/// and objects have their fields.
+#[test]
+fn objects_are_followed_in_the_code() {
+    for file in builds(&scratch("classes-objects"), &[]) {
+        check_objects(&file);
+    }
+}
+
+/// Windows programs hide these calls behind the checks of Control Flow Guard.
+#[test]
+fn checked_calls_are_followed() {
+    let dir = scratch("classes-guarded");
+    for [cpu, machine] in PROCESSORS.into_iter().filter(|_| makes_visual()) {
+        let file = dir.join(format!("{cpu}.exe"));
+        compile_visual([cpu, machine], &["-Xclang", "-cfguard", "-O2"], &source(), &file).unwrap();
+        check_objects(&file);
+        let code = bgh(&["disasm"], &file);
+        let note = if cpu == "x86_64" { "  ; checks, then call rax" } else { "  ; only checks the next call" };
+        assert!(code.matches(note).count() >= 8, "{cpu}:\n{code}");
+        assert!(!code.contains("_guard_"), "{cpu}:\n{code}");
+    }
+}

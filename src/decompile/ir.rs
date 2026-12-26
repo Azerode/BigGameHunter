@@ -541,6 +541,8 @@ pub struct Func {
     pub maps: Vec<CaseMap>,
     /// Variables of the stack can be temporaries of the compiler.
     pub loose: bool,
+    /// Calls to a method of an object, by their address.
+    pub methods: BTreeSet<u64>,
 }
 
 impl Func {

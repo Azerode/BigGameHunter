@@ -81,7 +81,12 @@ impl Writer<'_> {
             }
             out.extend(found.into_iter().map(|f| Line { text: format!("    {title}"), function: Some(f) }));
         }
-        for t in &class.tables {
+        for (table, t) in class.tables.iter().enumerate() {
+            if t.address == 0 {
+                out.push(plain("    Virtual methods, seen in the classes based on it".into()));
+                out.extend(self.classes.labels(c, table).iter().enumerate().map(|(i, l)| plain(format!("        {i}: {l}"))));
+                continue;
+            }
             let place = if t.offset == 0 { String::new() } else { format!(", for its part at +{}", t.offset) };
             out.push(plain(format!("    Virtual methods{place} (table at 0x{:x})", t.address)));
             for (i, s) in t.slots.iter().enumerate() {

@@ -3,9 +3,10 @@
 //! that start with the address of this description.
 
 use super::itanium::decode_type;
-use super::{named, places, slots, text};
+use super::{named, places, slots, text, CppPack};
 use crate::classes::{Base, Class, Slot, Table};
 use crate::image::Image;
+use crate::packs::LanguagePack;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// How a description goes on after the name of the class.
@@ -75,12 +76,19 @@ struct Reader<'a> {
     image: &'a Image,
     word: u64,
     symbols: HashMap<u64, &'a str>,
+    /// Abstract methods can be zeros in the tables.
+    zeros: bool,
 }
 
 impl<'a> Reader<'a> {
     fn new(image: &'a Image) -> Self {
         let all = image.exports.iter().chain(&image.symbols);
-        Reader { image, word: image.abi.word().into(), symbols: all.map(|s| (s.addr, s.name.as_str())).collect() }
+        Reader {
+            image,
+            word: image.abi.word().into(),
+            symbols: all.map(|s| (s.addr, s.name.as_str())).collect(),
+            zeros: CppPack.abstract_as_zero(image),
+        }
     }
 
     fn read(&self, at: u64) -> Option<u64> {
@@ -195,7 +203,7 @@ fn tables(r: &Reader, known: &HashMap<u64, usize>, list: &mut Vec<Class>) {
     for (at, value) in headers {
         let class = known[&value];
         let Some(offset) = r.signed(at.wrapping_sub(word)).filter(|o| (-(1 << 24)..=0).contains(o)) else { continue };
-        let table = Table { address: at + word, offset: -offset, slots: slots(r.image, at + word, &ends) };
+        let table = Table { address: at + word, offset: -offset, slots: slots(r.image, at + word, r.zeros, &ends) };
         if offset == 0 {
             groups[class].push(vec![table]);
         } else if let Some(group) = groups[class].last_mut() {
@@ -225,7 +233,7 @@ fn undescribed(r: &Reader, list: &mut Vec<Class>) {
         }
         let Some(class) = decode_type(&symbol.trim_start_matches('_')[3..]) else { continue };
         let address = at + 2 * r.word;
-        let slots = slots(r.image, address, &|place| r.symbols.get(&place).is_some_and(|n| n.contains("_ZT")));
+        let slots = slots(r.image, address, r.zeros, &|place| r.symbols.get(&place).is_some_and(|n| n.contains("_ZT")));
         if slots.iter().any(|s| !matches!(s, Slot::Empty)) {
             list.push(Class { tables: vec![Table { address, offset: 0, slots }], ..named(&class) });
         }

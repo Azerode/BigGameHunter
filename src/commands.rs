@@ -613,7 +613,7 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
     if options.json {
         return json(Json::list(shown, |f| {
             let code = Json::list(f.code.iter(), |(a, i)| {
-                let mut fields = vec![("address", Json::address(*a)), ("text", Json::text(i.to_string()))];
+                let mut fields = vec![("address", Json::address(*a)), ("text", Json::text(f.written(*a, i)))];
                 if let Some(name) = target(i) {
                     fields.push(("target", Json::text(name)));
                 }
@@ -630,7 +630,7 @@ fn disassemble(program: &Program, chosen: Option<&Function>, options: &Request) 
                 let _ = writeln!(out, "0x{a:x}:");
             }
             let note = target(i).map(|n| format!("  ; {n}")).unwrap_or_default();
-            let _ = writeln!(out, "  0x{a:x}  {i}{note}");
+            let _ = writeln!(out, "  0x{a:x}  {}{note}", f.written(*a, i));
         }
         out.push('\n');
     }

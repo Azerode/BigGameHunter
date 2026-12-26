@@ -138,6 +138,8 @@ pub struct Image {
     pub arch: Arch,
     pub abi: Abi,
     pub library: bool,
+    /// Windows checks its calls through pointers, with Control Flow Guard.
+    pub guarded: bool,
     pub entry: Option<u64>,
     pub base: u64,
     pub sections: Vec<Section>,

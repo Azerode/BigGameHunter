@@ -154,6 +154,9 @@ fn part_type(cx: &Context, t: &CType, parts: &Parts, delta: i64, value: Option<(
         return None;
     }
     let offset = parts.offset.wrapping_add(delta);
+    if parts.terms.is_empty() && cx.is_outside(t, offset) {
+        return None;
+    }
     let open = symbols.is_open(t) && offset >= unit as i64;
     let scales: Vec<u64> = parts.terms.iter().map(|x| x.1).filter(|s| open || s % unit != 0).collect();
     let offset = if open { offset } else { offset.rem_euclid(unit as i64) } as u64;
@@ -254,7 +257,8 @@ impl Inference<'_> {
             Expr::Call(c) => match &c.callee {
                 Callee::Address(a) => self.shared.results.get(a).cloned(),
                 Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same => None,
+                Callee::Pointer(_) => self.cx.virtual_result(c.site, self.shared).filter(|t| *t != CType::Void),
+                Callee::Member { .. } | Callee::Same => None,
             },
             Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
                 let a = self.type_of(a).filter(|t| t.is_pointer());
@@ -387,7 +391,8 @@ impl Inference<'_> {
                     self.object_sizes[i].push((size, float));
                 }
                 if let Some(t) = value.filter(|t| t.is_pointer() || is_variant(t)) {
-                    self.objects[i].pointer = Some(t);
+                    let both = self.objects[i].pointer.as_ref().and_then(|old| self.cx.program.classes.common_type(old, &t));
+                    self.objects[i].pointer = Some(both.unwrap_or(t));
                 }
             }
             return;
@@ -463,6 +468,7 @@ impl Inference<'_> {
                     let known = match (&c.callee, c.declared(i)) {
                         (_, Some(t)) => Some(t.clone()),
                         (Callee::Address(f), _) => self.shared.params.get(&(*f, i)).cloned(),
+                        (Callee::Pointer(_), _) => self.cx.virtual_parameter(c.site, i, self.shared),
                         _ => None,
                     };
                     if let Some(t) = known {
@@ -487,6 +493,12 @@ impl Inference<'_> {
                 s.exprs().into_iter().for_each(|e| self.walk(e));
                 match s {
                     Stmt::Assign(v, e, _) => {
+                        // New memory has the class of what is created there.
+                        if let (Expr::Call(c), true) = (e, self.cx.shows_objects()) {
+                            if let Some(l) = self.cx.program.classes.flow.results.get(&c.site) {
+                                self.set_declared(&Expr::Var(*v), &self.cx.program.classes.lead_type(l));
+                            }
+                        }
                         if let Some(t) = self.type_of(e) {
                             self.set_declared(&Expr::Var(*v), &t);
                         }
@@ -572,6 +584,13 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
             state.set_declared(&Expr::Var(v), t);
             if t.is_pointer() || described && same(v, t) {
                 state.vars[v].declared = Some(t.clone());
+            }
+        }
+    }
+    for (p, v) in body.params.iter().zip(&body.param_vars) {
+        if let (Some(v), Some(t)) = (*v, cx.received(body.addr, p.place)) {
+            if same(v, &t) {
+                state.vars[v].declared = Some(t);
             }
         }
     }
@@ -678,6 +697,10 @@ fn result_type(state: &Inference, body: &Body, role: Option<CType>) -> CType {
                 Term::Return(v) => v.first(),
                 _ => None,
             });
+            let returned = state.cx.program.classes.flow.returns.get(&body.addr).filter(|_| state.cx.shows_objects() && size == body.func.word);
+            if let Some(lead) = returned {
+                return state.cx.program.classes.lead_type(lead);
+            }
             let pointer = values.filter_map(|e| state.type_of(e)).find(|t| t.is_pointer() && size == body.func.word);
             let mixed = |t: &CType| matches!(t, CType::Function);
             pointer.filter(|t| !mixed(t)).unwrap_or(CType::Int(size, true))

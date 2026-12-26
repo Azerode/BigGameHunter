@@ -10,6 +10,8 @@
 | `bgh_rol32` and others | Operations of the processor without a C operator. They are defined at the top of the part |
 | `Circle_constructor(p)`, `Circle_destructor(p)`, `Circle_delete(p)` | Functions of a class of C++, which receive their object first. The last one also gives its memory back. The comment above a function has its full name |
 | `Circle_method_2`, `Circle_methods` | The virtual method at position 2 of the class, whose name is lost, and the table of all of them |
+| `shape->methods->method_2(shape)` | A virtual call: the function depends on the class of the object. `struct Shape_table` lists the methods, and the `Classes` tab tells which classes replace them |
+| `this->field_12` | A field of the object of the method, 12 bytes after its start. Fields of the base classes come first, in the same structure |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 
 Types are deductions. A `long` can be a pointer, and an `int` can be a yes or no.

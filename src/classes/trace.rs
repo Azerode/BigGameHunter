@@ -1,15 +1,15 @@
 //! Follows the object that a function receives: the tables of methods that the
 //! function puts in it, and the functions that it gives it to.
 
-use crate::arm64::{self, Address, Op, Source, LAST};
+use crate::arm64::{self, Address, Op, LAST};
 use crate::image::Abi;
 use crate::machine::{Insn, Mem, Operand, RegClass};
 use crate::model::{Function, Program};
 use crate::x64::{RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What a register can hold, among what matters here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Value {
     /// A parameter, by position, or a place at some distance from it. On x86, 0
     /// is `ecx`, 1 is the first one on the stack.
@@ -19,6 +19,20 @@ pub enum Value {
     /// A place on the stack, from its top at the start of the function.
     Stack(i64),
     Address(u64),
+    /// At some distance from what one of the `Trace::sources` gives.
+    Made(usize, i64),
+}
+
+/// Where a value comes from, when it is not known itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// Read from this place.
+    Memory(Value),
+    /// An unknown distance after this place, as in an array.
+    Beyond(Value),
+    /// The base that this object shares with others, at a distance that its
+    /// table tells.
+    Shared(Value),
 }
 
 /// The function that a call leads to.
@@ -35,11 +49,21 @@ pub enum Event {
     Stored { object: Value, address: u64 },
     /// A call, with its address and what can be its first argument.
     Call { at: u64, target: Target, first: Vec<Value> },
+    /// The arguments of the call before, in the order of `Value::Param`, and
+    /// the place that has the address of the function. Only from `follow`.
+    Given { args: Vec<Option<Value>>, through: Option<Value> },
+    /// The address of a variable of the stack that has this value, given to the
+    /// call before as this argument. Only from `follow`.
+    Lent { position: u8, value: Value },
+    /// Memory that is read or written, with its size. Only from `follow`.
+    Access { place: Value, size: u8, float: bool },
+    /// What is written there. Only from `follow`.
+    Written { place: Value, value: Value },
     /// The function ends, with this result.
     Return(Option<Value>),
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct State {
     general: [Option<Value>; 32],
     /// The first eight bytes of the vector registers.
@@ -51,23 +75,80 @@ struct Tracer<'a> {
     program: &'a Program,
     word: u8,
     events: Vec<Event>,
+    /// Follows every value, not only the first parameter.
+    all: bool,
+    sources: Vec<Source>,
+    /// The position of each source in the list.
+    numbers: HashMap<Source, usize>,
+    /// Like in `Trace`.
+    read: u32,
+}
+
+/// Everything that a function does with addresses.
+#[derive(Default)]
+pub struct Trace {
+    pub events: Vec<Event>,
+    pub sources: Vec<Source>,
+    /// The parameters on the stack that the function reads, by position.
+    pub read: u32,
+}
+
+/// Parameters on the stack to look at, on x86.
+const MOST_PARAMS: u8 = 8;
+
+/// Elements of an array on the stack to look at.
+const MOST_LENT: i64 = 16;
+
+/// Times that a block is read with other values.
+const MOST_VISITS: usize = 4;
+
+/// Registers of the first parameters. On x86, only `ecx` can be one.
+pub fn registers(abi: Abi) -> &'static [u8] {
+    match abi {
+        Abi::SysV => &[RDI, RSI, RDX, RCX, 8, 9],
+        Abi::Win64 => &[RCX, RDX, 8, 9],
+        Abi::X86 => &[RCX],
+        Abi::Arm64 | Abi::WinArm64 => &[0, 1, 2, 3, 4, 5, 6, 7],
+    }
 }
 
 /// What a function does, in the order of its blocks.
 pub fn trace(program: &Program, f: &Function) -> Vec<Event> {
+    run(program, f, false).events
+}
+
+/// The same for all the values that the function handles.
+pub fn follow(program: &Program, f: &Function) -> Trace {
+    run(program, f, true)
+}
+
+fn run(program: &Program, f: &Function, all: bool) -> Trace {
     /// Longer ones do not only create or destroy an object.
     const LONGEST: usize = 20_000;
     if f.code.len() > LONGEST {
-        return Vec::new();
+        return Trace { read: u32::MAX, ..Trace::default() };
     }
-    let mut t = Tracer { program, word: program.image.abi.word(), events: Vec::new() };
+    let mut t = Tracer { program, word: program.image.abi.word(), events: Vec::new(), all, sources: Vec::new(), numbers: HashMap::new(), read: 0 };
     let mut seen: HashSet<u64> = HashSet::new();
+    let mut visits: HashMap<u64, Vec<State>> = HashMap::new();
     let mut queue = vec![(f.addr, t.start())];
-    // Each block is read once, with what the first way to reach it knows.
+    // Each block is read once, with what the first way to reach it knows. To
+    // follow everything, other ways with other values matter too.
     while let Some((start, mut state)) = queue.pop() {
+        if all {
+            let before = visits.entry(start).or_default();
+            if before.len() >= MOST_VISITS || before.contains(&state) {
+                continue;
+            }
+            before.push(state.clone());
+        }
         let mut later = Vec::new();
         for (&at, insn) in f.code.range(start..) {
-            if !seen.insert(at) {
+            if all && at != start && f.leaders.contains(&at) {
+                later.push((at, state));
+                break;
+            }
+            if !all && !seen.insert(at) {
                 break;
             }
             if insn.name == "ret" {
@@ -80,6 +161,8 @@ pub fn trace(program: &Program, f: &Function) -> Vec<Event> {
                 later.extend(table.targets.iter().map(|t| (*t, state.clone())));
             }
             if insn.name == "jmp" && inside.is_none() && !f.switches.contains_key(&at) {
+                // The next function reads its parameters.
+                t.read = u32::MAX;
                 t.call(&mut state, insn);
             }
             if insn.stops() || !f.code.contains_key(&insn.end()) {
@@ -88,7 +171,7 @@ pub fn trace(program: &Program, f: &Function) -> Vec<Event> {
         }
         queue.extend(later.into_iter().filter(|l| !seen.contains(&l.0)));
     }
-    t.events
+    Trace { events: t.events, sources: t.sources, read: t.read }
 }
 
 /// The function that another one leads to after it moved the object by some
@@ -119,7 +202,12 @@ impl Tracer<'_> {
         let top = if self.program.image.abi.is_arm64() { LAST } else { RSP };
         state.general[usize::from(top)] = Some(Value::Stack(0));
         if self.program.image.abi == Abi::X86 {
-            state.stack.insert(4, Value::Param(1, 0));
+            let count = if self.all { MOST_PARAMS } else { 1 };
+            state.stack.extend((1..=count).map(|n| (4 * i64::from(n), Value::Param(n, 0))));
+        } else if self.all {
+            for (n, r) in registers(self.program.image.abi).iter().enumerate() {
+                state.general[usize::from(*r)] = Some(Value::Param(n as u8, 0));
+            }
         }
         state
     }
@@ -135,7 +223,54 @@ impl Tracer<'_> {
     }
 
     /// What is in memory.
-    fn load(&self, state: &State, place: Value) -> Option<Value> {
+    fn load(&mut self, state: &State, place: Value) -> Option<Value> {
+        let known = self.known(state, place);
+        if let Some(Value::Param(n, _)) = known {
+            self.read |= 1 << n;
+        }
+        if known.is_some() || !self.all || matches!(place, Value::Stack(_)) {
+            return known;
+        }
+        self.make(Source::Memory(place))
+    }
+
+    fn make(&mut self, source: Source) -> Option<Value> {
+        let next = self.sources.len();
+        let n = *self.numbers.entry(source).or_insert(next);
+        if n == next {
+            self.sources.push(source);
+        }
+        Some(Value::Made(n, 0))
+    }
+
+    /// An address and a number added to it.
+    fn sum(&mut self, a: Option<Value>, b: Option<Value>) -> Option<Value> {
+        match (a, b) {
+            (Some(base), None) | (None, Some(base)) => self.make(Source::Beyond(base)),
+            (Some(a), Some(b)) => {
+                let object = [(a, b), (b, a)].into_iter().find(|(object, by)| self.in_table_of(*object, *by))?.0;
+                self.make(Source::Shared(object))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a value was read before the methods in the table of an object.
+    fn in_table_of(&self, object: Value, value: Value) -> bool {
+        let read = |v: Value| match v {
+            Value::Made(n, by) => match self.sources[n] {
+                Source::Memory(place) => Some((place, by)),
+                _ => None,
+            },
+            _ => None,
+        };
+        match read(value) {
+            Some((place @ Value::Made(_, at), 0)) if at < 0 => read(shifted(place, -at)) == Some((object, 0)),
+            _ => false,
+        }
+    }
+
+    fn known(&self, state: &State, place: Value) -> Option<Value> {
         match place {
             Value::Stack(at) => state.stack.get(&at).copied(),
             // Tables of addresses that the program fills when it starts.
@@ -158,9 +293,15 @@ impl Tracer<'_> {
                 }
                 return;
             }
-            Some(object @ (Value::Param(..) | Value::Returned(..))) => object,
-            _ => return,
+            Some(object) => object,
+            None => return,
         };
+        if let Some(value) = value.filter(|_| self.all && size >= self.word) {
+            self.events.push(Event::Written { place: object, value });
+        }
+        if matches!(object, Value::Address(_) | Value::Made(..)) && !self.all {
+            return;
+        }
         if let Some(Value::Address(address)) = value.filter(|_| size >= self.word) {
             if !self.program.image.is_code(address) {
                 self.events.push(Event::Stored { object, address });
@@ -194,6 +335,18 @@ impl Tracer<'_> {
             Abi::Arm64 | Abi::WinArm64 => state.general[0].into_iter().collect(),
         };
         self.events.push(Event::Call { at: insn.addr, target, first });
+        if self.all {
+            let (args, through) = (self.arguments(state, insn), self.through(state, insn));
+            let mut lent = Vec::new();
+            for (n, v) in args.iter().enumerate() {
+                let Some(Value::Stack(at)) = v else { continue };
+                // All that an array has.
+                let next = |i: i64| state.stack.get(&(at + i * i64::from(self.word)));
+                lent.extend((0..MOST_LENT).map_while(next).map(|v| Event::Lent { position: n as u8, value: *v }));
+            }
+            self.events.push(Event::Given { args, through });
+            self.events.extend(lent);
+        }
         let lost: &[u8] = match abi {
             Abi::X86 => &[RAX, RCX, RDX],
             Abi::SysV => &[RAX, RCX, RDX, RSI, RDI, 8, 9, 10, 11],
@@ -205,8 +358,66 @@ impl Tracer<'_> {
         state.general[0] = Some(Value::Returned(insn.addr, 0));
     }
 
+    /// What a call gives, in the order of `Value::Param`.
+    fn arguments(&mut self, state: &State, insn: &Insn) -> Vec<Option<Value>> {
+        let abi = self.program.image.abi;
+        if abi != Abi::X86 {
+            return registers(abi).iter().map(|r| state.general[usize::from(*r)]).collect();
+        }
+        let over = if insn.name == "jmp" { 4 } else { 0 };
+        let top = state.general[usize::from(RSP)].map(|v| shifted(v, over));
+        let on_stack = (0..i64::from(MOST_PARAMS)).map(|n| top.and_then(|t| self.known(state, shifted(t, 4 * n))));
+        std::iter::once(state.general[usize::from(RCX)]).chain(on_stack).collect()
+    }
+
+    /// The place that has the address of the function that a call goes to.
+    fn through(&mut self, state: &State, insn: &Insn) -> Option<Value> {
+        let from = match insn.operands.first()? {
+            Operand::Mem(m) if !m.rip => return self.place(state, m),
+            o => self.read(state, o)?,
+        };
+        match from {
+            Value::Made(n, 0) => match self.sources[n] {
+                Source::Memory(place) => Some(place),
+                Source::Beyond(_) | Source::Shared(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The memory that an instruction reads or writes itself.
+    fn note(&mut self, state: &State, insn: &Insn) {
+        if matches!(insn.name, "lea" | "nop" | "call" | "jmp" | "prefetch" | "push" | "pop") {
+            return;
+        }
+        let float = insn.operands.iter().any(|o| matches!(o, Operand::Reg(r) if r.class == RegClass::Vector)) && !insn.name.starts_with("cvtsi2") && !insn.name.starts_with("mov");
+        let float = float || matches!(insn.name, "movss" | "movsd" | "fld" | "fst" | "fstp" | "fadd" | "fmul" | "fsub" | "fdiv" | "fcom" | "fcomp");
+        for m in insn.operands.iter().filter_map(|o| if let Operand::Mem(m) = o { Some(m) } else { None }) {
+            self.access(self.place_of(state, m), m.size, float);
+        }
+    }
+
+    fn access(&mut self, place: Option<Value>, size: u8, float: bool) {
+        if let Some(place) = place.filter(|p| self.all && !matches!(p, Value::Stack(_) | Value::Address(_))) {
+            self.events.push(Event::Access { place, size, float });
+        }
+    }
+
     /// The address that a memory operand stands for.
-    fn place(&self, state: &State, m: &Mem) -> Option<Value> {
+    fn place(&mut self, state: &State, m: &Mem) -> Option<Value> {
+        let known = self.place_of(state, m);
+        if known.is_some() || !self.all || m.index.is_none() || m.segment.is_some() {
+            return known;
+        }
+        let base = state.general[usize::from(m.base? & 31)]?;
+        let index = state.general[usize::from(m.index? & 31)];
+        match index.filter(|_| m.scale == 1) {
+            Some(index) => self.sum(Some(base), Some(index)).map(|v| shifted(v, m.disp)),
+            None => self.make(Source::Beyond(shifted(base, m.disp))),
+        }
+    }
+
+    fn place_of(&self, state: &State, m: &Mem) -> Option<Value> {
         if m.rip {
             return Some(Value::Address(m.disp as u64));
         }
@@ -222,11 +433,14 @@ impl Tracer<'_> {
         }
     }
 
-    fn read(&self, state: &State, o: &Operand) -> Option<Value> {
+    fn read(&mut self, state: &State, o: &Operand) -> Option<Value> {
         match o {
             Operand::Reg(r) if r.class == RegClass::Gp && r.size == self.word => state.general[usize::from(r.num & 31)],
             Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)],
-            Operand::Mem(m) if m.size >= self.word => self.load(state, self.place(state, m)?),
+            Operand::Mem(m) if m.size >= self.word => {
+                let place = self.place(state, m)?;
+                self.load(state, place)
+            }
             Operand::Imm(v) => {
                 let address = if self.word == 4 { *v as u64 & 0xffff_ffff } else { *v as u64 };
                 self.program.image.section_at(address).map(|_| Value::Address(address))
@@ -239,7 +453,10 @@ impl Tracer<'_> {
         match o {
             Operand::Reg(r) if matches!(r.class, RegClass::Gp | RegClass::GpHigh) => state.general[usize::from(r.num & 31)] = value,
             Operand::Reg(r) if r.class == RegClass::Vector => state.vector[usize::from(r.num & 31)] = value,
-            Operand::Mem(m) => self.store(state, self.place(state, m), value, size),
+            Operand::Mem(m) => {
+                let place = self.place(state, m);
+                self.store(state, place, value, size)
+            }
             _ => {}
         }
     }
@@ -247,6 +464,9 @@ impl Tracer<'_> {
     fn step_x86(&mut self, state: &mut State, insn: &Insn) {
         let top = usize::from(RSP);
         let word = i64::from(self.word);
+        if self.all {
+            self.note(state, insn);
+        }
         match (insn.name, &insn.operands[..]) {
             ("mov" | "movabs", [to, from]) => {
                 let size = match (to, from) {
@@ -274,6 +494,12 @@ impl Tracer<'_> {
                 let by = if insn.name == "add" { *by } else { -*by };
                 let value = self.read(state, to).map(|v| shifted(v, by));
                 self.write(state, to, value, self.word);
+            }
+            // An element of an array, by its number.
+            ("add", [to @ Operand::Reg(r), Operand::Reg(by)]) if self.all && r.size == self.word => {
+                let (a, b) = (self.read(state, to), self.read(state, &Operand::Reg(*by)));
+                let base = self.sum(a, b);
+                self.write(state, to, base, self.word);
             }
             ("push", [from]) => {
                 let value = self.read(state, from);
@@ -308,11 +534,11 @@ impl Tracer<'_> {
         let get = |state: &State, r: u8| state.general[usize::from(r & 31)];
         match op {
             Op::Address { d, to, .. } => state.general[usize::from(d)] = Some(Value::Address(to)),
-            Op::AddSub { sub, flags: false, size: 8, d, n, b: Source::Imm(v) } => {
+            Op::AddSub { sub, flags: false, size: 8, d, n, b: arm64::Source::Imm(v) } => {
                 let by = if sub { (v as i64).wrapping_neg() } else { v as i64 };
                 state.general[usize::from(d)] = get(state, n).map(|v| shifted(v, by));
             }
-            Op::Logic { op: arm64::Logic::Or, not: false, size: 8, d, n: LAST, b: Source::Shifted { m, by: 0, .. }, .. } if d != LAST => {
+            Op::Logic { op: arm64::Logic::Or, not: false, size: 8, d, n: LAST, b: arm64::Source::Shifted { m, by: 0, .. }, .. } if d != LAST => {
                 state.general[usize::from(d)] = if m == LAST { None } else { get(state, m) };
             }
             Op::Access(a) => {
@@ -324,11 +550,15 @@ impl Tracer<'_> {
                     }
                     Address::After { n, by } => (get(state, n), Some((n, get(state, n).map(|v| shifted(v, by))))),
                     Address::Fixed(at) => (Some(Value::Address(at)), None),
-                    Address::Indexed { .. } => (None, None),
+                    Address::Indexed { n, .. } => {
+                        let base = get(state, n).filter(|_| self.all);
+                        (base.and_then(|b| self.make(Source::Beyond(b))), None)
+                    }
                 };
                 let registers = [Some(a.t), a.second].into_iter().flatten().zip([0, i64::from(a.size)]);
                 for (r, by) in registers {
                     let place = place.map(|p| shifted(p, by));
+                    self.access(place, a.size, a.vector);
                     if a.load && !a.vector && r != LAST {
                         state.general[usize::from(r)] = place.filter(|_| a.size == 8).and_then(|p| self.load(state, p));
                     } else if !a.load {
@@ -341,6 +571,9 @@ impl Tracer<'_> {
                 }
             }
             _ if insn.name == "call" => self.call(state, insn),
+            Op::AddSub { sub: false, flags: false, size: 8, d, n, b: arm64::Source::Shifted { m, .. } } if self.all && d != LAST => {
+                state.general[usize::from(d)] = self.sum(get(state, n), get(state, m));
+            }
             _ => arm64::written(&op).into_iter().for_each(|r| state.general[usize::from(r)] = None),
         }
     }
@@ -352,5 +585,6 @@ fn shifted(value: Value, by: i64) -> Value {
         Value::Returned(n, at) => Value::Returned(n, at.wrapping_add(by)),
         Value::Stack(at) => Value::Stack(at.wrapping_add(by)),
         Value::Address(a) => Value::Address(a.wrapping_add(by as u64)),
+        Value::Made(n, at) => Value::Made(n, at.wrapping_add(by)),
     }
 }

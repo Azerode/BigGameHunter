@@ -42,7 +42,7 @@ pub struct Built {
 }
 
 pub fn build(source: &Function, cx: &Context) -> Built {
-    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some() };
+    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some(), methods: source.code.keys().copied().filter(|a| cx.family(*a).is_some()).collect() };
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
@@ -369,7 +369,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
         let source = &program.functions[&addr];
-        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false };
+        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new() };
         (0..LOCATIONS).for_each(|n| {
             func.new_var(func.word, Origin::Register(n as u8));
         });
@@ -515,11 +515,13 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             }
             let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
                 let (callee, mut signature, name) = resolve_callee(cx, insn, target, pointer);
-                let cleanup = stackargs::cleanup(cx, source, insn, target, name.as_deref());
+                let cleanup = stackargs::cleanup(cx, source, insn, target.or_else(|| cx.shown_by(cx.family(insn.addr)?)), name.as_deref());
                 let on_x87 = depths.results.contains(&insn.addr);
                 let prepared = if signature.is_none() && abi != Abi::X86 {
-                    let used = |r: usize| insn.operands.iter().any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
-                    int_registers(abi).iter().take_while(|r| written.contains(r) && !used(**r)).count()
+                    // The register that has the address of a check does not count either.
+                    let check = source.guarded.get(&insn.addr).map_or(&[][..], |g| &g.written.operands);
+                    let used = |r: usize| insn.operands.iter().chain(check).any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
+                    int_registers(abi).iter().take_while(|r| written.contains(r) && !used(**r)).count().max(cx.program.classes.flow.objects.contains(&insn.addr).into())
                 } else {
                     0
                 };
@@ -747,7 +749,7 @@ fn resolve_callee(
         return (site.callee(), signature, None);
     }
     let pointer = pointer.unwrap_or(Expr::Unknown(cx.program.image.abi.word(), 0));
-    (Callee::Pointer(Box::new(pointer)), None, None)
+    (Callee::Pointer(Box::new(pointer)), cx.virtual_signature(insn.addr), None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1177,7 +1179,8 @@ fn call_arguments(
 ) {
     let Some(signature) = &p.signature else {
         call.args = int_registers(abi)[..p.prepared].iter().map(|&r| Expr::Var(r)).collect();
-        call.guessed_from = 0;
+        // The object of a virtual call is certain.
+        call.guessed_from = cx.program.classes.flow.objects.contains(&call.site).into();
         return;
     };
     let mut kinds: Vec<(u8, bool)> = signature.params.iter().map(|q| (q.size, q.float)).collect();
