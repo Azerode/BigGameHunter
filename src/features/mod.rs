@@ -2,6 +2,7 @@
 //! evidence for each one. `rules.txt` says what tells a feature.
 
 pub mod behaviours;
+pub mod forms;
 pub mod subject;
 pub mod traces;
 pub mod triggers;

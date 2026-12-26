@@ -1,0 +1,83 @@
+Windows of the program
+    dialog: ABOUT, 102
+    menu: 101
+
+Dialog ABOUT
+    Caption = "About"
+    Position = 0, 0, 100 x 50
+    Font = "Helv", 8
+    Label
+        Text = "A program for tests"
+        Position = 4, 4, 90 x 10
+    Button 1
+        Text = "OK"
+        Position = 30, 30, 40 x 14
+        on Click: part of about
+
+Dialog 102
+    Caption = "Settings"
+    Position = 0, 0, 180 x 80
+    Font = "MS Shell Dlg", 8
+    GroupBox 199
+        Text = "Choices"
+        Position = 4, 4, 170 x 40
+    TextBox 200
+        Position = 8, 16, 100 x 12
+    Button 1
+        Text = "OK"
+        Default = True
+        Position = 8, 60, 40 x 14
+        on Click: keep_settings
+    Button 201
+        Text = "&Reset"
+        Position = 60, 60, 40 x 14
+        on Click: reset_settings
+
+Menu 101
+    MenuItem
+        Text = "&File"
+        MenuItem 40001
+            Text = "&Open..."
+            Shortcut = Ctrl+O
+            on Click: open_document
+        MenuItem 40002
+            Text = "&Save"
+            on Click: save_document
+        MenuItem 40003
+            Text = "&Print"
+            on Click: print_page
+        Separator
+        MenuItem 40004
+            Text = "E&xit"
+            on Click: part of window
+    MenuItem
+        Text = "&View"
+        MenuItem
+            Text = "&Zoom"
+            MenuItem 45001
+                Text = "&In"
+                on Click: zoom
+            MenuItem 45002
+                Text = "&Out"
+                on Click: zoom
+        MenuItem 45077
+            Text = "Next &colour"
+            Shortcut = F5
+            on Click: next_colour
+        MenuItem 45500
+            Text = "Nothing"
+    MenuItem
+        Text = "&Help"
+        MenuItem 40005
+            Text = "&Settings"
+            on Click: part of window
+        MenuItem 40006
+            Text = "&About"
+            on Click: part of window
+        MenuItem 40007
+            Text = "&Help"
+            Shortcut = F1
+            on Click: part of window
+        MenuItem 46000
+            Text = "&Tables"
+            on Click: from_table

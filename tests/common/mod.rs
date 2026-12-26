@@ -1,6 +1,7 @@
 //! Shared by the integration tests.
 #![allow(dead_code)]
 
+pub mod baml;
 pub mod forms;
 
 use std::path::{Path, PathBuf};
@@ -173,9 +174,29 @@ impl DotNet {
         self.build(source, out, &["-target:library".into()], "none")
     }
 
-    /// Compiles a program that uses a library of the tests.
-    pub fn compile_against(&self, source: &Path, out: &Path, library: &Path) -> Result<(), String> {
-        self.build(source, out, &["-optimize+".into(), format!("-r:{}", library.display())], "none")
+    /// Compiles a program with a library of the tests and a file inside, which
+    /// has a name there.
+    pub fn compile_holding(&self, source: &Path, out: &Path, library: &Path, (file, name): (&Path, &str)) -> Result<(), String> {
+        self.build(source, out, &["-optimize+".into(), format!("-r:{}", library.display()), format!("-resource:{},{name}", file.display())], "none")
+    }
+
+    /// Compiles the program that makes its windows with code. The texts of one
+    /// of them are in a file.
+    pub fn compile_window(&self, out: &Path) -> Result<(), String> {
+        let (library, list) = (out.with_extension("forms.dll"), out.with_extension("about.resources"));
+        self.library(&dotnet_source("libraries/Forms"), &library)?;
+        let texts = [("$this.Text", "About Notes"), ("words.Text", "Written for the \"tests\"")];
+        std::fs::write(&list, baml::resources(&[], &texts)).map_err(|e| e.to_string())?;
+        self.compile_holding(&dotnet_source("Window"), out, &library, (&list, "Notes.About.resources"))
+    }
+
+    /// Compiles the program that has a window in a file.
+    pub fn compile_markup(&self, dir: &Path) -> Result<PathBuf, String> {
+        let [library, list, out] = ["wpf.dll", "g.resources", "markup.exe"].map(|f| dir.join(format!("{}-{f}", self.name)));
+        self.library(&dotnet_source("libraries/Markup"), &library)?;
+        std::fs::write(&list, baml::resources(&[("mainwindow.baml", baml::window())], &[])).map_err(|e| e.to_string())?;
+        self.compile_holding(&dotnet_source("Markup"), &out, &library, (&list, "markup.g.resources"))?;
+        Ok(out)
     }
 
     fn build(&self, source: &Path, out: &Path, options: &[String], symbols: &str) -> Result<(), String> {

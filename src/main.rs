@@ -33,7 +33,7 @@ Usage:
                                     and others, with the evidence
   bgh triggers FILE                 menus, buttons, shortcuts and exported functions, and the
                                     code that they run
-  bgh forms FILE                    windows of a program made with Visual Basic 6: controls,
+  bgh forms FILE                    windows, dialogs and menus of the program: controls,
                                     properties, and the function that answers each event
   bgh behaviours FILE               what matters when a program may be harmful: starting with
                                     the system, entering other programs, watching the user,

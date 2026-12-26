@@ -14,21 +14,87 @@ pub struct Resources {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
     pub name: String,
-    /// The submenus that lead to each item are part of its text.
-    pub items: Vec<Item>,
+    pub entries: Vec<Entry>,
+}
+
+/// A line of a menu, with those of the menu that it opens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// Zero for what opens a menu, and for a line between two others.
+    pub command: u32,
+    /// As it is written, with the marks of its letter and of its shortcut.
+    pub text: String,
+    pub inside: Vec<Entry>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dialog {
     pub name: String,
     pub title: String,
-    pub buttons: Vec<Item>,
+    pub place: [i16; 4],
+    /// Size and name.
+    pub font: Option<(u16, String)>,
+    pub controls: Vec<Control>,
+}
+
+/// Something in a dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Control {
+    pub command: u32,
+    pub text: String,
+    /// The name of its class, or the number of a class of Windows.
+    pub class: Result<String, u16>,
+    pub style: u32,
+    pub place: [i16; 4],
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub command: u32,
     pub text: String,
+}
+
+/// Classes of Windows that dialogs know by a number.
+pub const BUTTON: u16 = 0x80;
+const CLASSES: [&str; 6] = ["Button", "Edit", "Static", "ListBox", "ScrollBar", "ComboBox"];
+
+impl Menu {
+    /// What can be chosen. The submenus that lead to each item are part of its
+    /// text.
+    pub fn items(&self) -> Vec<Item> {
+        let mut out = Vec::new();
+        let mut waiting: Vec<(&Entry, String)> = self.entries.iter().rev().map(|e| (e, String::new())).collect();
+        while let Some((e, above)) = waiting.pop() {
+            let text = [above, label(&e.text)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" > ");
+            if e.command != 0 {
+                out.push(Item { command: e.command, text });
+            } else {
+                waiting.extend(e.inside.iter().rev().map(|i| (i, text.clone())));
+            }
+        }
+        out
+    }
+}
+
+impl Dialog {
+    pub fn buttons(&self) -> impl Iterator<Item = Item> + '_ {
+        self.controls.iter().filter(|c| c.can_be_pressed()).map(|c| Item { command: c.command, text: label(&c.text) })
+    }
+}
+
+impl Control {
+    /// The number of its class, when Windows itself has it.
+    pub fn known_class(&self) -> Option<u16> {
+        match &self.class {
+            Ok(name) => CLASSES.iter().position(|c| c.eq_ignore_ascii_case(name)).map(|i| BUTTON + i as u16),
+            Err(n) => Some(*n),
+        }
+    }
+
+    /// A frame around other controls is a button too, but nobody can press it.
+    pub fn can_be_pressed(&self) -> bool {
+        self.known_class() == Some(BUTTON) && self.style & 0xf != 7
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,8 +121,8 @@ pub(super) fn load(r: Reader, table: u64, place: &dyn Fn(u64) -> Read<u64>) -> R
     for (kind, name, data) in find(r, table, place) {
         let r = Reader(data);
         match kind {
-            MENU => out.menus.extend(menu(r).ok().map(|items| Menu { name, items })),
-            DIALOG => out.dialogs.extend(dialog(r).ok().map(|(title, buttons)| Dialog { name, title, buttons })),
+            MENU => out.menus.extend(menu(r).ok().map(|entries| Menu { name, entries })),
+            DIALOG => out.dialogs.extend(dialog(r).ok().map(|d| Dialog { name, ..d })),
             _ => out.keys.extend(keys(r).unwrap_or_default()),
         }
     }
@@ -131,6 +197,11 @@ impl Cursor<'_> {
         self.r.u32(self.at - 4)
     }
 
+    /// Left, top, width and height.
+    fn place(&mut self) -> Read<[i16; 4]> {
+        Ok([self.short()? as i16, self.short()? as i16, self.short()? as i16, self.short()? as i16])
+    }
+
     fn align(&mut self) {
         self.at = self.at.next_multiple_of(4);
     }
@@ -151,70 +222,49 @@ impl Cursor<'_> {
     }
 }
 
-fn menu(r: Reader) -> Read<Vec<Item>> {
+fn menu(r: Reader) -> Read<Vec<Entry>> {
     let mut c = Cursor { r, at: 0 };
     let extended = c.short()? == 1;
     let start = c.short()?;
     c.at += u64::from(start);
+    entries_of_menu(&mut c, extended, 0, &mut 0)
+}
+
+fn entries_of_menu(c: &mut Cursor, extended: bool, depth: usize, count: &mut usize) -> Read<Vec<Entry>> {
+    if depth >= DEEPEST {
+        return Err(LoadError("menus inside menus".into()));
+    }
     let mut out = Vec::new();
-    if extended {
-        extended_items(&mut c, &[], &mut out)?;
-    } else {
-        items(&mut c, &[], &mut out)?;
-    }
-    Ok(out)
-}
-
-fn items(c: &mut Cursor, path: &[String], out: &mut Vec<Item>) -> Read<()> {
     loop {
-        let flags = c.short()?;
-        let opens = flags & 0x10 != 0;
-        let command = if opens { 0 } else { c.short()? };
-        let text = c.text()?;
-        item(c, path, out, (opens, command.into(), text), &items)?;
-        if flags & 0x80 != 0 || out.len() >= MOST {
-            return Ok(());
-        }
-    }
-}
-
-fn extended_items(c: &mut Cursor, path: &[String], out: &mut Vec<Item>) -> Read<()> {
-    loop {
-        c.align();
-        c.at += 8;
-        let command = c.long()?;
-        let flags = c.short()?;
-        let text = c.text()?;
-        let opens = flags & 1 != 0;
-        if opens {
+        let (command, flags, text, opens);
+        if extended {
             c.align();
-            c.at += 4;
+            c.at += 8;
+            command = c.long()?;
+            flags = c.short()?;
+            text = c.text()?;
+            opens = flags & 1 != 0;
+            if opens {
+                c.align();
+                c.at += 4;
+            }
+        } else {
+            flags = c.short()?;
+            opens = flags & 0x10 != 0;
+            command = if opens { 0 } else { c.short()?.into() };
+            text = c.text()?;
         }
-        item(c, path, out, (opens, command, text), &extended_items)?;
-        if flags & 0x80 != 0 || out.len() >= MOST {
-            return Ok(());
+        let inside = if opens { entries_of_menu(c, extended, depth + 1, count)? } else { Vec::new() };
+        out.push(Entry { command: if opens { 0 } else { command }, text, inside });
+        *count += 1;
+        if flags & 0x80 != 0 || *count >= MOST {
+            return Ok(out);
         }
     }
-}
-
-type Inside = dyn Fn(&mut Cursor, &[String], &mut Vec<Item>) -> Read<()>;
-
-/// Keeps an item, or reads the submenu that it opens.
-fn item(c: &mut Cursor, path: &[String], out: &mut Vec<Item>, (opens, command, text): (bool, u32, String), inside: &Inside) -> Read<()> {
-    let mut path = path.to_vec();
-    path.extend(Some(label(&text)).filter(|t| !t.is_empty()));
-    if opens {
-        return if path.len() < DEEPEST { inside(c, &path, out) } else { Err(LoadError("menus inside menus".into())) };
-    }
-    // A line between two items has no command.
-    if command != 0 {
-        out.push(Item { command, text: path.join(" > ") });
-    }
-    Ok(())
 }
 
 /// A text without the mark of its underlined letter and without its shortcut.
-fn label(text: &str) -> String {
+pub fn label(text: &str) -> String {
     let text = text.split('\t').next().unwrap_or_default();
     let mut out = String::new();
     let mut letters = text.chars();
@@ -224,8 +274,8 @@ fn label(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Title and buttons of a dialog.
-fn dialog(r: Reader) -> Read<(String, Vec<Item>)> {
+/// A dialog, without its name.
+fn dialog(r: Reader) -> Read<Dialog> {
     let mut c = Cursor { r, at: 0 };
     let extended = r.u32(0)? == 0xffff_0001;
     let style = if extended {
@@ -237,44 +287,44 @@ fn dialog(r: Reader) -> Read<(String, Vec<Item>)> {
         style
     };
     let count = c.short()?;
-    c.at += 8;
+    let place = c.place()?;
     let (_menu, _class) = (c.text_or_number()?, c.text_or_number()?);
     let title = c.text()?;
+    let mut font = None;
     if style & 0x40 != 0 {
-        c.at += if extended { 6 } else { 2 };
-        c.text()?;
+        let size = c.short()?;
+        // Weight, slant and letters.
+        c.at += if extended { 4 } else { 0 };
+        font = Some((size, c.text()?));
     }
-    let mut buttons = Vec::new();
+    let mut controls = Vec::new();
     for _ in 0..count {
         // The rest of a damaged dialog is not worth losing what was read.
         let Ok(found) = control(&mut c, extended) else { break };
-        buttons.extend(found);
+        controls.push(found);
     }
-    Ok((label(&title), buttons))
+    Ok(Dialog { name: String::new(), title, place, font, controls })
 }
 
-/// Reads a control, and keeps it if it is a button.
-fn control(c: &mut Cursor, extended: bool) -> Read<Option<Item>> {
+fn control(c: &mut Cursor, extended: bool) -> Read<Control> {
     c.align();
-    let (style, command);
+    let (style, place, command);
     if extended {
         c.at += 8;
         style = c.long()?;
-        c.at += 8;
+        place = c.place()?;
         command = c.long()?;
     } else {
         style = c.long()?;
-        c.at += 12;
+        c.at += 4;
+        place = c.place()?;
         command = c.short()?.into();
     }
     let class = c.text_or_number()?;
-    let text = c.text_or_number()?.map_or_else(|n| format!("picture {n}"), |t| label(&t));
+    let text = c.text_or_number()?.unwrap_or_else(|n| format!("picture {n}"));
     let more = c.short()?;
     c.at += u64::from(more);
-    let button = class.map_or_else(|n| n == 0x80, |name| name.eq_ignore_ascii_case("button"));
-    // A frame around other controls is a button too, but nobody can press it.
-    let frame = style & 0xf == 7;
-    Ok((button && !frame).then_some(Item { command, text }))
+    Ok(Control { command, text, class, style, place })
 }
 
 fn keys(r: Reader) -> Read<Vec<Key>> {
@@ -345,7 +395,9 @@ mod tests {
         bytes.extend(wide(""));
         bytes.extend([0x80, 0, 1, 0]);
         bytes.extend(wide("E&xit"));
-        let found = menu(Reader(&bytes)).unwrap();
+        let entries = menu(Reader(&bytes)).unwrap();
+        assert_eq!((entries.len(), entries[0].inside.len(), entries[0].text.as_str()), (1, 3, "&File"));
+        let found = Menu { name: String::new(), entries }.items();
         let shown: Vec<(u32, &str)> = found.iter().map(|i| (i.command, i.text.as_str())).collect();
         assert_eq!(shown, [(40001, "File > Save & close"), (1, "File > Exit")]);
         for cut in 0..bytes.len() {

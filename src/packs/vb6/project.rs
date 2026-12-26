@@ -4,12 +4,12 @@
 use super::events::Events;
 use super::form::Kinds;
 use super::members;
-use super::reader::{quoted, Reader};
+use super::reader::Reader;
 use crate::ctype::CType;
 use crate::image::{Arch, Image};
 use crate::machine::Operand;
 use crate::objects::{Action, Described, Member, Objects};
-use crate::outline::{Control, Handler, Known, Outline, Part};
+use crate::outline::{quoted, Control, Handler, Known, Outline, Part};
 use crate::x64::decode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -363,7 +363,7 @@ impl Project<'_> {
                     format!("{} {name}{text}", kind.as_deref().unwrap_or("object"))
                 }
             };
-            let all = handlers.iter().map(|(event, function)| Handler { event: event.clone(), function: *function });
+            let all = handlers.iter().map(|(event, function)| Handler { event: event.clone(), function: *function, part: false });
             let all: Vec<Handler> = all.collect();
             for c in &mut same {
                 c.handlers.clone_from(&all);

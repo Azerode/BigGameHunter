@@ -58,6 +58,27 @@ namespace Notes
         void Write() { File.WriteAllText(Place.Name, text.Text); }
     }
 
+    /// Its texts are in a file, for translators.
+    class About : Form
+    {
+        Panel panel = new Panel();
+        Label words = new Label();
+        ListBox names = new ListBox();
+
+        public About()
+        {
+            var resources = new System.ComponentModel.ComponentResourceManager(typeof(About));
+            panel.Controls.Add(words);
+            panel.Controls.Add(names);
+            panel.Dock = DockStyle.Bottom;
+            panel.TabIndex = 3;
+            resources.ApplyResources(words, "words");
+            names.Items.AddRange(new object[] { "one", "two" });
+            resources.ApplyResources(this, "$this");
+            Controls.Add(panel);
+        }
+    }
+
     static class Place { public static readonly string Name = Path.Combine(Path.GetTempPath(), "notes.txt"); }
 
     [Route("api/[controller]")]
@@ -75,6 +96,7 @@ namespace Notes
         static void Main()
         {
             new MainForm();
+            new About();
             new WebApplication().MapPost("/version", new Func<string>(() => "v" + Version()));
         }
     }

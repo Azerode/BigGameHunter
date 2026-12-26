@@ -1,7 +1,9 @@
 //! What starts a feature: an item of a menu, a button, a keyboard shortcut, an
 //! exported function. Each one leads to the code that it runs.
 
+use super::forms::others;
 use crate::decompile::{Alone, Callback, Decompiler, Output, Partial};
+use crate::image::resources::label;
 use crate::image::{Format, Image};
 use crate::model::Program;
 use crate::outline::{Control, Outline};
@@ -127,16 +129,17 @@ pub fn trigger(kind: &str, id: &str, group: &str, title: &str, answers: Vec<Answ
 /// Menus, buttons and shortcuts of Windows programs.
 fn commands(program: &Program, decompiler: &Decompiler, output: &Output) -> Vec<Trigger> {
     let resources = &program.image.resources;
-    let items = || resources.menus.iter().flat_map(|m| &m.items);
-    let buttons = || resources.dialogs.iter().flat_map(|d| &d.buttons);
-    let all: BTreeSet<u32> = items().map(|i| i.command).chain(buttons().map(|i| i.command)).chain(resources.keys.iter().map(|k| k.command)).collect();
+    let items = || resources.menus.iter().flat_map(|m| m.items());
+    let buttons = || resources.dialogs.iter().flat_map(|d| d.buttons());
+    let fields = || resources.dialogs.iter().flat_map(|d| others(d).map(|o| o.1));
+    let all: BTreeSet<u32> = items().map(|i| i.command).chain(buttons().map(|i| i.command)).chain(fields().map(|i| i.command)).chain(resources.keys.iter().map(|k| k.command)).collect();
     if all.is_empty() {
         return Vec::new();
     }
     let answers = Answers::new(program, decompiler, output, &all);
     let mut out = Vec::new();
     for m in &resources.menus {
-        for i in &m.items {
+        for i in m.items() {
             let keys: Vec<&str> = resources.keys.iter().filter(|k| k.command == i.command).map(|k| k.text.as_str()).collect();
             let keys = if keys.is_empty() { String::new() } else { format!(" ({})", keys.join(", ")) };
             let title = format!("{}{keys}", i.text);
@@ -144,11 +147,19 @@ fn commands(program: &Program, decompiler: &Decompiler, output: &Output) -> Vec<
         }
     }
     for d in &resources.dialogs {
-        let title = if d.title.is_empty() { String::new() } else { format!(" \"{}\"", d.title) };
-        for b in &d.buttons {
+        let title = Some(label(&d.title)).filter(|t| !t.is_empty()).map_or(String::new(), |t| format!(" \"{t}\""));
+        for b in d.buttons() {
             let other = buttons().filter(|o| o.command == b.command).count() > 1;
             let found = answers.of_dialog(&d.name, b.command, b.command >= STANDARD || !other);
             out.push(trigger("button", &format!("{}-{}", d.name, b.command), &format!("dialog {}{title}", d.name), &b.text, found));
+        }
+        // The others rarely run something, so only those that do are there.
+        for (kind, i) in others(d) {
+            let shared = fields().filter(|o| o.command == i.command).count() > 1;
+            let found = answers.of_dialog(&d.name, i.command, !shared);
+            if !found.is_empty() {
+                out.push(trigger("control", &format!("{}-{}", d.name, i.command), &format!("dialog {}{title}", d.name), &format!("{kind} {}", i.command), found));
+            }
         }
     }
     for k in resources.keys.iter().filter(|k| items().all(|i| i.command != k.command)) {

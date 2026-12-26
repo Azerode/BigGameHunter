@@ -1,7 +1,7 @@
 //! The commands for .NET programs. Their functions are methods, known by the
 //! address of their first instruction.
 
-use crate::commands::{json, text, unusable, Answer, Request, REPORT};
+use crate::commands::{json, text, unusable, Answer, Request, FORMS, REPORT};
 use crate::json::Json;
 use crate::links::{list_calls, shorten, show_found, Found};
 use crate::view::{ItemKind, ShownItem, ShownCall, ShownData, ShownFunction, ShownInsn, View};
@@ -9,6 +9,7 @@ use bgh::decompile::{Output, SourceFile};
 use bgh::dotnet::needs::{needs, Selection};
 use bgh::dotnet::whole::{listed, Listed, Whole};
 use bgh::dotnet::code::Operand;
+use bgh::dotnet::forms::windows;
 use bgh::dotnet::given::{local_function, Item};
 use bgh::dotnet::signature::{Type, TypeId};
 use bgh::dotnet::{Assembly, Member};
@@ -36,7 +37,16 @@ fn answer(a: &Assembly, project: &Project, command: &str, options: &Request) -> 
     Ok(match command {
         "functions" => functions(a, &shown, options),
         "disasm" => disassemble(a, &shown, options),
-        "decompile" => source(a, packs::managed(a).0.write(a, chosen.map(Selection::of).as_ref()), options),
+        "decompile" => {
+            let whole = Whole::new(a, chosen.map(Selection::of).as_ref());
+            let windows = if options.function.is_none() { forms_text(a, &whole) } else { None };
+            source(a, whole.output, windows, options)
+        }
+        "forms" => {
+            let whole = Whole::new(a, None);
+            let names: BTreeMap<u64, &str> = all.iter().map(|m| (m.addr, m.name.as_str())).collect();
+            crate::commands::forms(windows(a, &whole).as_ref(), &|at| names.get(&at).map(|n| n.to_string()), options)
+        }
         "calls" => {
             // Any method can call the chosen one, so the whole program is needed.
             let output = Whole::new(a, None).output;
@@ -71,7 +81,7 @@ fn answer(a: &Assembly, project: &Project, command: &str, options: &Request) -> 
             let output = packs::managed(a).0.write(a, Some(&selection));
             let asked: BTreeSet<u64> = methods.iter().filter_map(|m| a.address(*m)).collect();
             let needed = output.functions.iter().filter(|f| !asked.contains(&f.addr)).count();
-            let mut answer = source(a, output, options);
+            let mut answer = source(a, output, None, options);
             if !options.json {
                 let _ = writeln!(answer.text, "{needed} of them are there because the others need them.");
                 if !selection.stubs.is_empty() {
@@ -85,8 +95,14 @@ fn answer(a: &Assembly, project: &Project, command: &str, options: &Request) -> 
             let (view, refused) = view(a, project, options);
             Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
         }
-        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features`, `triggers`, `behaviours` and `export` do")),
+        _ => return Err(format!("`{command}` does not work on .NET programs yet. `identify`, `functions`, `disasm`, `decompile`, `calls`, `search`, `features`, `triggers`, `forms`, `behaviours` and `export` do")),
     })
+}
+
+/// The windows of a program, as text.
+pub fn forms_text(a: &Assembly, whole: &Whole) -> Option<String> {
+    let names: BTreeMap<u64, &str> = whole.methods.iter().map(|m| (m.addr, m.name.as_str())).collect();
+    Some(bgh::outline::text(&windows(a, whole)?.pages(), &|at| names.get(&at).map_or(format!("0x{at:x}"), |n| n.to_string())))
 }
 
 fn for_ai(a: &Assembly, project: &Project, wanted: Option<&Selection>, options: &Request) -> Result<Answer, String> {
@@ -171,6 +187,8 @@ fn search(a: &Assembly, chosen: Option<&BTreeSet<usize>>, options: &Request) -> 
             };
             found.push(Found { kind, address: Some(a.item_address(item)), text: a.item_title(item), line: output.items.get(&a.item_address(item)).map(|l| l + 1), ..Found::default() });
         }
+        let pages = windows(a, &whole).map(|w| w.pages()).unwrap_or_default();
+        crate::links::forms(&pages, &wanted, &|at| names.get(&at).map(|n| n.to_string()), &mut found);
         for s in strings(a, &whole).into_iter().filter(|s| matches(&s.text)) {
             let functions = s.users.iter().filter_map(|u| names.get(u)).map(|n| n.to_string()).collect();
             found.push(Found { kind: "string", address: Some(s.addr), text: s.text, functions, ..Found::default() });
@@ -205,6 +223,7 @@ fn view(a: &Assembly, project: &Project, options: &Request) -> (View, Vec<String
     let behaviours = crate::links::findings(&subject);
     let triggers = crate::links::shown_triggers(bgh::dotnet::triggers::triggers(a, &whole));
     drop(subject);
+    let forms = windows(a, &whole).map(|w| w.pages()).unwrap_or_default();
     let items = items(a, &whole);
     let entry = a.entry.and_then(|e| a.address(e));
     let mut pieces: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -244,7 +263,7 @@ fn view(a: &Assembly, project: &Project, options: &Request) -> (View, Vec<String
         features,
         triggers,
         behaviours,
-        forms: Vec::new(),
+        forms,
         ..View::default()
     };
     (view, whole.output.refused)
@@ -435,7 +454,7 @@ fn disassemble(a: &Assembly, shown: &[&Listed], options: &Request) -> Answer {
     text(out)
 }
 
-fn source(a: &Assembly, mut output: Output, options: &Request) -> Answer {
+fn source(a: &Assembly, mut output: Output, windows: Option<String>, options: &Request) -> Answer {
     let refused = std::mem::take(&mut output.refused);
     let total = output.functions.len();
     let complete = output.functions.iter().filter(|f| f.notes.is_empty()).count();
@@ -467,6 +486,7 @@ fn source(a: &Assembly, mut output: Output, options: &Request) -> Answer {
     };
     let shown = |f: SourceFile| if options.asm { with_code(a, &f) } else { f.text };
     let mut files: Vec<(String, String)> = output.files.into_iter().map(|f| (f.name.clone(), shown(f))).collect();
+    files.extend(windows.map(|w| (FORMS.to_string(), w)));
     files.push((REPORT.to_string(), report));
     Answer { text, files, warning: unusable(&refused), ..Answer::default() }
 }

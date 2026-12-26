@@ -176,9 +176,7 @@ fn damaged_dotnet_programs_never_crash() {
                 continue;
             }
             if name == "Window" {
-                let library = dir.join(format!("{}-forms.dll", compiler.name));
-                compiler.library(&common::dotnet_source("libraries/Forms"), &library).unwrap();
-                compiler.compile_against(&common::dotnet_source(name), &out, &library).unwrap();
+                compiler.compile_window(&out).unwrap();
             } else {
                 compiler.compile(&common::dotnet_source(name), &out, release).unwrap();
             }
@@ -192,10 +190,48 @@ fn damaged_dotnet_programs_never_crash() {
     if originals.is_empty() {
         return;
     }
+    // A program with a window in a file, damaged there.
+    for compiler in common::DotNet::all() {
+        let bytes = std::fs::read(compiler.compile_markup(&dir).unwrap()).unwrap();
+        let window = common::baml::window();
+        let start = bytes.windows(window.len()).position(|w| w == window).unwrap();
+        let area = (start, start + window.len());
+        originals.push((bytes, [area, area, area, (start - 100, start)]));
+    }
     try_damaged(&dir, originals.len(), 3000, &|i, r| {
         let (bytes, areas) = &originals[i];
         Image::load(&damage(bytes, areas, r)).ok().map(|i| (i, Project::default()))
     });
+}
+
+/// Every byte of the description of a window, and of a list of resources, with
+/// some other values, and every place where the file can stop.
+#[test]
+fn damaged_descriptions_never_crash() {
+    use bgh::dotnet::{baml, resources};
+    let window = common::baml::window();
+    let whole = baml::read(&window).unwrap();
+    let list = common::baml::resources(&[("a.baml", window.clone())], &[("text", "words")]);
+    assert_eq!(resources::list(&list).unwrap()["text"], resources::Entry::Text("words".into()));
+    let mut changed = 0;
+    // The last byte only says that the file ends.
+    for at in 0..window.len() - 1 {
+        assert_eq!(baml::read(&window[..at]), None, "{at}");
+        for value in [0, 1, 0x7f, 0x80, 0xff] {
+            let mut bad = window.clone();
+            bad[at] = value;
+            changed += u32::from(baml::read(&bad).as_ref() != Some(&whole));
+        }
+    }
+    assert!(changed > 1000, "{changed}");
+    for at in 0..list.len() {
+        drop(resources::list(&list[..at]));
+        for value in [0, 1, 0x7f, 0x80, 0xff] {
+            let mut bad = list.clone();
+            bad[at] = value;
+            drop(resources::list(&bad));
+        }
+    }
 }
 
 /// The names of variables come from a file that can be damaged too.
@@ -289,6 +325,7 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
                 let whole = Whole::new(&a, None);
                 let subject = whole.subject(&a, &project);
                 drop((features(&subject), behaviours(&subject), triggers(&a, &whole)));
+                drop(bgh::dotnet::forms::windows(&a, &whole).map(|o| o.pages()));
                 let some = needs(&a, &(0..a.methods.len()).skip(i % a.methods.len().max(1)).take(1).collect(), None);
                 drop(bgh::packs::managed(&a).0.write(&a, Some(&some)));
                 // Another name and a comment for all that has one.
@@ -308,7 +345,8 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
             let program = Program::with_project(image, Vec::new(), project);
             let decompiler = Decompiler::new(&program, None);
             let output = decompiler.write();
-            drop(bgh::features::triggers::triggers(&program, &decompiler, &output));
+            let triggers = bgh::features::triggers::triggers(&program, &decompiler, &output);
+            drop(bgh::features::forms::windows(&program, &triggers).map(|o| o.pages()));
             drop(program.outline.iter().map(|o| outline::text(&o.pages(), &|a| a.to_string())).collect::<Vec<String>>());
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
         }));

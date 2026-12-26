@@ -239,9 +239,8 @@ fn features_and_behaviours_are_found() {
 fn triggers_are_found() {
     let dir = common::scratch("dotnet-triggers");
     for c in DotNet::all() {
-        let (library, file) = (dir.join(format!("{}-forms.dll", c.name)), dir.join(format!("{}.exe", c.name)));
-        c.library(&common::dotnet_source("libraries/Forms"), &library).unwrap();
-        c.compile_against(&common::dotnet_source("Window"), &file, &library).unwrap();
+        let file = dir.join(format!("{}.exe", c.name));
+        c.compile_window(&file).unwrap();
         let (_, text, _) = bgh(&["triggers", file.to_str().unwrap()]);
         let lines: Vec<&str> = text.lines().collect();
         for (id, title, method) in [
@@ -260,6 +259,7 @@ fn triggers_are_found() {
             assert!(at.is_some_and(|i| lines[i + 1].ends_with(&format!(" in {method}"))), "{}: {id}\n{text}", c.name);
         }
         assert!(text.contains("window Notes.MainForm \"My notes\"") && !text.contains("Help"), "{text}");
+        same_lines(&windows(&file), include_str!("dotnet/Window.txt"));
         // The item of a menu alone, with only what it needs.
         let (ok, source, error) = bgh(&["export", file.to_str().unwrap(), "--trigger", "menu-MainForm.open"]);
         assert!(ok && ["void OnOpen(", "void Read(", "string Name = ", "TextBox text;"].iter().all(|t| source.contains(t)), "{source}{error}");
@@ -269,6 +269,32 @@ fn triggers_are_found() {
         // Two answers for one button.
         let go = lines.iter().position(|l| l.contains("Button \"Go\", Click")).unwrap();
         assert!(lines[go + 1].contains("0x") && lines[go + 2].contains("0x"), "{text}");
+    }
+}
+
+/// What `bgh forms` shows of the windows of a program.
+fn windows(file: &Path) -> String {
+    let (_, text, _) = bgh(&["forms", file.to_str().unwrap()]);
+    // The first page has the names of the windows.
+    text.split_once("\n\n").unwrap_or_else(|| panic!("{text}")).1.to_string()
+}
+
+fn same_lines(found: &str, expected: &str) {
+    assert!(found.lines().eq(expected.lines()), "{found}");
+}
+
+/// The description of a window that is in a file: its elements, and what
+/// answers their events.
+#[test]
+fn windows_in_files_are_shown() {
+    let dir = common::scratch("dotnet-markup");
+    for c in DotNet::all() {
+        let file = c.compile_markup(&dir).unwrap();
+        same_lines(&windows(&file), include_str!("dotnet/Markup.txt"));
+        let (_, text, _) = bgh(&["triggers", file.to_str().unwrap()]);
+        for line in ["  menu-MainWindow.Open     File > Open", "  event-MainWindow.more.Click Button more, Click"] {
+            assert!(text.lines().any(|l| l == line), "{}: {line}\n{text}", c.name);
+        }
     }
 }
 

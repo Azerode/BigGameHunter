@@ -3,16 +3,20 @@
 //! nothing here has to be guessed.
 
 pub mod attributes;
+pub mod baml;
 pub mod code;
 pub mod disasm;
 pub mod dynamic;
 pub mod flow;
+pub mod forms;
 pub mod given;
 pub mod lift;
 pub mod made;
+pub mod markup;
 pub mod names;
 pub mod needs;
 pub mod packed;
+pub mod resources;
 pub mod setup;
 pub mod shape;
 pub mod signature;

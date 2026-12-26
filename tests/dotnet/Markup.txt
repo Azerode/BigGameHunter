@@ -1,0 +1,32 @@
+Window MainWindow
+    Title = "My \"notes\""
+    on Loaded: Notes.MainWindow.OnLoaded
+    Resources
+        SolidColorBrush
+            Key = "Accent"
+            Color = #FFFF0000
+        Style
+            Key = "Row"
+            TargetType = {x:Type Button}
+            on Click: Notes.MainWindow.OnRow
+            Setter
+                Property = Background
+                Value = {StaticResource Accent}
+    Grid
+        Menu
+            MenuItem
+                Header = "_File"
+                MenuItem
+                    Header = "_Open"
+                    on Click: Notes.MainWindow.OnOpen
+        Button more
+            Grid.Row = 1
+            Visibility = Collapsed
+            Content = {Binding Path, Mode=OneWay}
+            on Click: Notes.MainWindow.OnMore
+        TextBox text
+            Foreground = {DynamicResource Colour}
+            Background = {x:Static SystemColors.WindowBrush}
+            on Loaded: Notes.MainWindow.OnLoaded
+        TextBlock
+            Text = "Some words"
