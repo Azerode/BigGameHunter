@@ -97,9 +97,10 @@ this->field_12 = a3;
 
 ### Results of part 2
 
-- **Virtual calls.** The program of the tests is now compiled in 15 ways: GCC and Clang for Linux x64, MinGW, and the format of Visual C++ for x64, x86 and ARM64, with and without optimisation, then for the last three with Control Flow Guard. The calls of the source come back by name, with their parameters and their result, and the C compiles. The exception is a call on a base shared by several others (virtual inheritance) in the format of Visual C++.
+- **Virtual calls.** The program of the tests is now compiled in 15 ways: GCC and Clang for Linux x64, MinGW, and the format of Visual C++ for x64, x86 and ARM64, with and without optimisation, then for the last three with Control Flow Guard. The calls of the source come back by name, with their parameters and their result. The C compiles, except for MinGW on Windows, where it was not checked. The exception is a call on a base shared by several others (virtual inheritance) in the format of Visual C++.
 - **Control Flow Guard.** Most programs for Windows now check their calls through pointers. This hid nearly all the virtual calls of the libraries of Qt, which the first tests did not show. These checks are now followed. The machine code keeps them, with a note.
 - **Real libraries.** In `Qt6Widgets.dll` (6.5 MB), about 3,400 lines call a method by name, against none before. About 4,600 other calls go through a pointer. Those that were looked at, in `Qt6Xml.dll`, use objects of classes that are in other libraries.
 - **Time.** Following the objects does not change the time to decompile `Qt6Widgets.dll` in a measurable way, about 50 seconds in a test build. The list of its classes now takes 5 seconds instead of 22, because one check was made again for each table.
 - **Found on the way.** On ARM64 and Linux, two parameters could be swapped when the compiler saved them in another order. This is corrected.
+- **Functions like `printf`** that are inside a Windows x64 program are now recognised. Before, they gave false parameters to every function that calls them last. In `Qt6Core.dll`, 30 such functions are found instead of 4, and with Control Flow Guard this takes the incomplete functions from 1,160 to 701.
 - **Not tried** on a real Windows computer, except by the automatic tests.

@@ -11,6 +11,18 @@ void operator delete(void *place) noexcept { free(place); }
 void operator delete(void *place, __SIZE_TYPE__) noexcept { free(place); }
 #endif
 
+#ifdef OWN_PRINTF
+// Some programs have the function that writes inside them.
+extern "C" int vprintf(const char *format, __builtin_va_list list);
+extern "C" int printf(const char *format, ...) {
+    __builtin_va_list list;
+    __builtin_va_start(list, format);
+    int count = vprintf(format, list);
+    __builtin_va_end(list);
+    return count;
+}
+#endif
+
 #define APART __attribute__((noinline))
 
 namespace draw {

@@ -296,6 +296,9 @@ pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
     if abi.is_arm64() {
         return variadic_arm64(source, abi);
     }
+    if abi == Abi::Win64 {
+        return variadic_windows(source);
+    }
     if abi != Abi::SysV {
         return None;
     }
@@ -324,6 +327,56 @@ pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
         .take_while(|n| end.is_some_and(|e| saved.get(&registers[last - n]) == Some(&(e - 8 * *n as i64))))
         .count();
     (extra < registers.len()).then_some(registers.len() - extra)
+}
+
+/// Functions for Windows x64 save the registers just before the parameters on
+/// the stack, then only use the address of the first one without a name.
+fn variadic_windows(source: &Function) -> Option<usize> {
+    let registers = int_registers(Abi::Win64);
+    // The place that each register has, from the stack pointer at the start.
+    let home = |at: i64| usize::try_from(at / 8 - 1).ok().filter(|n| at % 8 == 0 && *n < registers.len());
+    let mut known: BTreeMap<u8, i64> = BTreeMap::from([(RSP, 0)]);
+    let mut lowest = 0;
+    let mut saved = [false; 4];
+    let mut read = [false; 4];
+    let mut first = None;
+    for i in source.instructions() {
+        let place = |o: &Operand| match o {
+            Operand::Mem(m) if m.index.is_none() && !m.rip => home(known.get(&m.base?)? + m.disp),
+            _ => None,
+        };
+        match (i.name, &i.operands[..]) {
+            ("mov", [to, Operand::Reg(r)]) if place(to).is_some_and(|n| registers[n] == usize::from(r.num) && r.class == RegClass::Gp && r.size == 8 && !saved[n]) => {
+                saved[place(to)?] = true;
+                continue;
+            }
+            ("lea", [_, from]) => first = first.or(place(from)),
+            (_, all) => all.iter().filter_map(place).for_each(|n| read[n] = true),
+        }
+        let value = match (i.name, &i.operands[..]) {
+            ("push", _) => known.get(&RSP).map(|v| v - 8),
+            ("mov", [_, Operand::Reg(r)]) if r.size == 8 => known.get(&r.num).copied(),
+            ("lea", [_, Operand::Mem(m)]) if m.index.is_none() && !m.rip => m.base.and_then(|b| Some(known.get(&b)? + m.disp)),
+            ("sub", [Operand::Reg(r), Operand::Imm(n)]) => known.get(&r.num).map(|v| v - n),
+            ("add", [Operand::Reg(r), Operand::Imm(n)]) => known.get(&r.num).map(|v| v + n),
+            // The code after the end of a branch has the whole frame.
+            ("ret" | "jmp", _) => Some(lowest),
+            ("cmp" | "test" | "call", _) => continue,
+            _ => None,
+        };
+        let changed = match (i.name, i.operands.first()) {
+            ("push" | "ret" | "jmp", _) => RSP,
+            (_, Some(Operand::Reg(r))) if r.class == RegClass::Gp => r.num,
+            _ => continue,
+        };
+        match value {
+            Some(v) => known.insert(changed, v),
+            None => known.remove(&changed),
+        };
+        lowest = known.get(&RSP).map_or(lowest, |v| lowest.min(*v));
+    }
+    let named = first.filter(|n| *n > 0)?;
+    (saved[named..].iter().all(|s| *s) && read[named..].iter().all(|r| !*r)).then_some(named)
 }
 
 /// ARM64 functions save the registers without testing anything, the general

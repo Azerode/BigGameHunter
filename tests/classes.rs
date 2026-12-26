@@ -190,6 +190,22 @@ fn objects_are_followed_in_the_code() {
     }
 }
 
+/// A function that takes any arguments gives no parameters to those that call it.
+#[test]
+fn own_functions_with_any_arguments_are_recognised() {
+    let dir = scratch("classes-variadic");
+    for compiler in compilers() {
+        for optimise in ["-O0", "-O2"] {
+            let file = dir.join(format!("{compiler}{optimise}.exe"));
+            compile(compiler, &["-DOWN_PRINTF", "-fno-builtin", "-s", optimise], &source(), &file).unwrap();
+            check_objects(&file);
+            let written = std::fs::read_to_string(file.with_extension("src").join("program.c")).unwrap();
+            // On Linux, its name is still in the program.
+            assert!(written.contains(", ...)\n") || written.contains(" printf("), "{compiler}{optimise}:\n{written}");
+        }
+    }
+}
+
 /// Windows programs hide these calls behind the checks of Control Flow Guard.
 #[test]
 fn checked_calls_are_followed() {
