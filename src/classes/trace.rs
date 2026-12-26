@@ -270,6 +270,13 @@ impl Tracer<'_> {
         }
     }
 
+    /// The imported function whose address was read before.
+    fn imported(&self, value: Value) -> Option<String> {
+        let Value::Made(n, 0) = value else { return None };
+        let Source::Memory(Value::Address(place)) = self.sources[n] else { return None };
+        self.program.image.imports.get(&place).map(|i| i.name.clone())
+    }
+
     fn known(&self, state: &State, place: Value) -> Option<Value> {
         match place {
             Value::Stack(at) => state.stack.get(&at).copied(),
@@ -318,6 +325,7 @@ impl Tracer<'_> {
                 None => Target::Code(t),
             },
             (_, Some(Operand::Mem(m))) if m.rip => p.image.imports.get(&(m.disp as u64)).map_or(Target::Unknown, |i| Target::Import(i.name.clone())),
+            (_, Some(o)) => self.read(state, o).and_then(|v| self.imported(v)).map_or(Target::Unknown, Target::Import),
             _ => Target::Unknown,
         };
         let first = match abi {
@@ -334,6 +342,8 @@ impl Tracer<'_> {
             Abi::Win64 => state.general[usize::from(RCX)].into_iter().collect(),
             Abi::Arm64 | Abi::WinArm64 => state.general[0].into_iter().collect(),
         };
+        // With some conventions of x86, the called function removes its arguments.
+        let removed = if abi == Abi::X86 && insn.name == "call" { crate::decompile::removed(p, &target).unwrap_or(0) } else { 0 };
         self.events.push(Event::Call { at: insn.addr, target, first });
         if self.all {
             let (args, through) = (self.arguments(state, insn), self.through(state, insn));
@@ -358,13 +368,17 @@ impl Tracer<'_> {
         let kept = if self.program.image.abi == Abi::Win64 { 6..16 } else { 0..0 };
         state.vector.iter_mut().enumerate().filter(|(i, _)| !kept.contains(i)).for_each(|(_, v)| *v = [None; 2]);
         state.general[0] = Some(Value::Returned(insn.addr, 0));
+        let top = &mut state.general[usize::from(if abi.is_arm64() { LAST } else { RSP })];
+        *top = top.map(|v| shifted(v, removed));
     }
 
     /// What a call gives, in the order of `Value::Param`.
     fn arguments(&mut self, state: &State, insn: &Insn) -> Vec<Option<Value>> {
         let abi = self.program.image.abi;
         if abi != Abi::X86 {
-            return registers(abi).iter().map(|r| state.general[usize::from(*r)]).collect();
+            // Linux keeps a register apart for the address of a large result.
+            let result = (abi == Abi::Arm64).then_some(8);
+            return registers(abi).iter().copied().chain(result).map(|r| state.general[usize::from(r)]).collect();
         }
         let over = if insn.name == "jmp" { 4 } else { 0 };
         let top = state.general[usize::from(RSP)].map(|v| shifted(v, over));
@@ -541,8 +555,14 @@ impl Tracer<'_> {
                 state.general[usize::from(RBP)] = frame.and_then(|f| self.load(state, f));
                 state.general[top] = frame.map(|f| shifted(f, word));
             }
-            // Only aligns the stack.
-            ("and", [Operand::Reg(r), _]) if r.num == RSP => {}
+            // Only aligns the stack, which is one address below a multiple of 16
+            // when the function starts.
+            ("and", [Operand::Reg(r), mask]) if r.num == RSP => {
+                let align = if let Operand::Imm(m) = mask { -i64::from(*m as i32) } else { 0 };
+                if let (Some(Value::Stack(at)), 1..=16) = (state.general[top], align) {
+                    state.general[top] = Some(Value::Stack((at + word).div_euclid(align) * align - word));
+                }
+            }
             ("cmp" | "test" | "bt" | "nop" | "jmp" | "j" | "ret", _) => {}
             ("xchg" | "xadd", [a, b]) => {
                 self.write(state, a, None, self.word);

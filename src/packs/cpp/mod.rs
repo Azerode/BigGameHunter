@@ -3,12 +3,13 @@
 
 mod gnu;
 mod itanium;
+mod library;
 mod microsoft;
 mod names;
 mod visual;
 
 use super::c::CPack;
-use super::{DeclaredTypes, Detection, LanguagePack, Manifest, CONTRACT};
+use super::{DeclaredTypes, Detection, LanguagePack, Manifest, Structure, CONTRACT};
 use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
 use crate::ctype::{CType, Prototype};
 use crate::image::{Format, Image};
@@ -90,18 +91,8 @@ impl LanguagePack for CppPack {
 
     fn declared_types(&self, symbol: &str) -> Option<DeclaredTypes> {
         let d = decode(symbol)?;
+        let class = d.class();
         let params = d.params?;
-        // The class is all that comes before the name of the function.
-        let (mut depth, mut class) = (0, None);
-        for (i, c) in d.full.char_indices() {
-            match c {
-                '<' => depth += 1,
-                '>' => depth -= 1,
-                '(' if depth == 0 && !d.full[i..].starts_with("(anonymous") => break,
-                ':' if depth == 0 && d.full[i..].starts_with("::") => class = Some(d.full[..i].to_string()),
-                _ => {}
-            }
-        }
         Some(DeclaredTypes { class, params })
     }
 
@@ -120,7 +111,7 @@ impl LanguagePack for CppPack {
     }
 
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
-        memory(name, image).or_else(|| CPack.prototype(name, image))
+        memory(name, image).or_else(|| library::prototype(name, image)).or_else(|| CPack.prototype(name, image))
     }
 
     fn role(&self, name: &str, image: &Image) -> Option<Prototype> {
@@ -161,6 +152,30 @@ impl LanguagePack for CppPack {
 
     fn is_invisible(&self, name: &str) -> bool {
         CPack.is_invisible(name)
+    }
+
+    fn structures(&self, symbol: &str, image: &Image) -> Vec<Structure> {
+        library::structures(symbol, image)
+    }
+
+    fn library_variable(&self, symbol: &str, image: &Image) -> Option<CType> {
+        library::variable(symbol, image)
+    }
+
+    fn library_types(&self, symbol: &str, image: &Image) -> (Option<CType>, Vec<Option<CType>>) {
+        library::types_of(symbol, image)
+    }
+
+    fn in_registers(&self, name: &str, image: &Image) -> usize {
+        library::in_registers(name, image)
+    }
+
+    fn removed(&self, name: &str, image: &Image) -> Option<u32> {
+        library::removed(name, image)
+    }
+
+    fn result_place(&self, name: &str, image: &Image) -> Option<usize> {
+        library::result_place(name, image)
     }
 
     fn never_returns(&self, name: &str) -> bool {

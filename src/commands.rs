@@ -517,7 +517,7 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
             ),
             (
                 "imports",
-                Json::list(image.imports.values(), |i| {
+                Json::list(image.imported(), |i| {
                     Json::Object(vec![("name", Json::text(&i.name)), ("library", Json::text(&i.library))])
                 }),
             ),
@@ -546,7 +546,7 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
     for (i, (name, count)) in included.iter().enumerate() {
         let _ = writeln!(out, "{:<13} {name}, {count} functions recognised", if i == 0 { "Included" } else { "" });
     }
-    let _ = writeln!(out, "Imports       {}", image.imports.len());
+    let _ = writeln!(out, "Imports       {}", image.imported().len());
     out.push_str("Sections\n");
     for s in &image.sections {
         let rights = match (s.write, s.exec) {

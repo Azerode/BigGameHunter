@@ -83,18 +83,12 @@ impl Context<'_> {
 
     /// The object that a parameter of a function leads to.
     pub fn received(&self, addr: u64, place: Place) -> Option<CType> {
-        let abi = self.program.image.abi;
-        let position = match place {
-            Place::Stack(n) if abi == Abi::X86 => n + 1,
-            Place::Register(1) if abi == Abi::X86 => 0,
-            Place::Register(r) if abi != Abi::X86 => int_registers(abi).iter().position(|x| *x == r)?,
-            _ => return None,
-        };
+        let position = super::position(self.program.image.abi, place)?;
         if self.program.described(addr).is_some() {
             return None;
         }
-        let lead = self.program.classes.flow.params.get(&(addr, position as u8))?;
-        self.shows_objects().then(|| self.program.classes.lead_type(lead))
+        let lead = self.program.classes.flow.params.get(&(addr, position)).filter(|_| self.shows_objects());
+        lead.map(|l| self.program.classes.lead_type(l)).or_else(|| self.program.library.params.get(&(addr, position)).cloned())
     }
 
     /// Whether objects have structures made from the code.

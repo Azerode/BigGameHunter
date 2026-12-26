@@ -132,6 +132,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     }
     // A damaged table is skipped: the rest of the file is still useful.
     let _ = load_imports(&pe, &mut image, directory(1).0);
+    load_copied_addresses(&mut image);
     let _ = load_exports(&pe, &mut image, directory(0));
     if arch == Arch::X64 {
         let _ = load_unwind(&pe, &mut image, directory(3));
@@ -248,6 +249,31 @@ fn load_imports(pe: &Pe, image: &mut Image, table: u64) -> Result<(), LoadError>
         image.libraries.push(library);
     }
     Ok(())
+}
+
+/// Programs of MinGW correct some places themselves when they start: those that
+/// must have the address of an imported variable, which only the import table
+/// has. Such a place is then the same as an entry of that table.
+fn load_copied_addresses(image: &mut Image) {
+    /// What comes before the list: two zeros and the version.
+    const START: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0];
+    let word = u32::from(image.abi.word());
+    let mut found = Vec::new();
+    for s in image.sections.iter().filter(|s| !s.write && !s.exec) {
+        let starts = s.data.windows(START.len()).enumerate().step_by(4).filter(|w| w.1 == START);
+        for (at, _) in starts {
+            // The entry of the table, the place, and the number of bits.
+            let entries = s.data[at + START.len()..].chunks_exact(12).map(|e| [0, 4, 8].map(|i| u32::from_le_bytes([e[i], e[i + 1], e[i + 2], e[i + 3]])));
+            for [slot, place, bits] in entries {
+                let [slot, place] = [slot, place].map(|a| image.base.wrapping_add(a.into()));
+                let Some(import) = image.imports.get(&slot) else { break };
+                if bits == word * 8 && image.read_uint(place, word.into()) == Some(slot) {
+                    found.push((place, import.clone()));
+                }
+            }
+        }
+    }
+    image.imports.extend(found);
 }
 
 fn load_exports(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> Result<(), LoadError> {

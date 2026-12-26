@@ -221,6 +221,10 @@ pub enum Expr {
 /// half of 64-bit results in 32-bit code.
 pub const HIGH_HALF: u64 = 1 << 63;
 
+/// Added to the tag of a call that gives no result: what it left in the register
+/// for results.
+pub const NO_RESULT: u64 = 1 << 62;
+
 /// Tag of the random value that guards the stack frame.
 pub const STACK_GUARD: u64 = 1;
 

@@ -371,6 +371,13 @@ impl Inference<'_> {
                 }
             }
             Expr::Bin(Bin::Add, _, a, b) if t.is_pointer() => {
+                // A structure inside another one says nothing about it.
+                if let (CType::Pointer(inner), Some(n)) = (t, b.as_const()) {
+                    let size = self.cx.program.symbols.size(inner);
+                    if matches!(**inner, CType::Record(_)) && (size == 0 || n % size != 0) {
+                        return;
+                    }
+                }
                 // Only the base can be the pointer.
                 if self.type_of(a).is_some_and(|t| t.is_pointer()) || !matches!(**a, Expr::Cast(..)) && b.as_const().is_some() {
                     self.set_declared(a, t);

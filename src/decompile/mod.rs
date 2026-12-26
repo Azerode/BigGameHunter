@@ -41,6 +41,7 @@ pub use emit::{Output, SourceFile, Summary, TypePlace};
 pub use hidden::{Contact, Hidden};
 pub use links::{Called, Callback, Link};
 pub use reactions::Reaction;
+pub(crate) use stackargs::removed;
 
 use crate::arm64::{Op, LAST};
 use crate::ctype::{CType, Prototype};
@@ -66,12 +67,41 @@ pub struct Context<'a> {
     instances: BTreeMap<u64, usize>,
 }
 
+/// Signature of a library function.
+fn library(program: &Program, name: &str) -> Option<Signature> {
+    let (pack, image) = (program.pack, &program.image);
+    let mut s = Signature::from_prototype(pack.prototype(name, image)?, image.abi);
+    s.start_in_registers(pack.in_registers(name, image));
+    if let (Some(at), Some(register)) = (pack.result_place(name, image), result_address(image.abi)) {
+        s.receive_result(at, register, image.abi);
+    }
+    Some(s)
+}
+
+/// Types of the parameters of a library function, by position: on x86, 0 is
+/// `ecx` and 1 the first one on the stack.
+pub fn positions(program: &Program, name: &str) -> Vec<(u8, CType)> {
+    let Some(s) = library(program, name) else { return Vec::new() };
+    let types = s.prototype.iter().flat_map(|p| &p.params);
+    s.params.iter().zip(types).filter_map(|(p, t)| Some((position(program.image.abi, p.place)?, t.clone()))).collect()
+}
+
+fn position(abi: Abi, place: Place) -> Option<u8> {
+    let n = match place {
+        Place::Stack(n) if abi == Abi::X86 => n + 1,
+        Place::Register(1) if abi == Abi::X86 => 0,
+        Place::Register(r) if abi != Abi::X86 => {
+            let registers = int_registers(abi);
+            registers.iter().position(|x| *x == r).or_else(|| (result_address(abi) == Some(r)).then_some(registers.len()))?
+        }
+        _ => return None,
+    };
+    u8::try_from(n).ok()
+}
+
 impl Context<'_> {
     fn library(&self, name: &str) -> Option<Signature> {
-        let p = self.program.pack.prototype(name, &self.program.image)?;
-        let mut s = Signature::from_prototype(p, self.program.image.abi);
-        s.start_in_registers(self.program.pack.in_registers(name));
-        Some(s)
+        library(self.program, name)
     }
 
     /// Largest alignment of a number inside a structure.
@@ -250,6 +280,9 @@ struct Facts {
 /// Where the value in a result register comes from when a function returns.
 #[derive(Default)]
 struct Leaves {
+    /// The function can end with what another one, that returns nothing, left in
+    /// the register.
+    left: bool,
     /// Set when the value was computed only to be returned.
     size: Option<u8>,
     calls: Vec<u64>,
@@ -872,8 +905,12 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
     let mut constant = false;
     let mut certain = true;
     let mut seen: BTreeSet<VarId> = BTreeSet::new();
+    let is_left = |e: &Expr| matches!(e, Expr::Unknown(_, tag) if tag & NO_RESULT != 0 && tag & HIGH_HALF == 0);
     while let Some(e) = queue.pop() {
-        let Expr::Var(v) = e else { continue };
+        let Expr::Var(v) = e else {
+            out.left |= is_left(e);
+            continue;
+        };
         if !seen.insert(*v) {
             continue;
         }
@@ -885,6 +922,7 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
             certain = false;
             continue;
         };
+        out.left |= is_left(value);
         let mut inner = value;
         while let Expr::Cast(_, _, _, x) = inner {
             inner = x;
@@ -1021,13 +1059,26 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
         }
     }
     for (addr, r) in &mut out {
-        if *r == Returns::Unknown {
+        let left = facts[addr].int_result.left && matches!(r, Returns::Int(_)) && !widest.contains_key(addr);
+        if *r == Returns::Unknown || left {
             *r = Returns::Nothing;
         }
         // Some functions have a fixed role, and their result is always used.
         if let Some(p) = program.pack.role(&program.functions[addr].name, &program.image) {
             *r = Returns::Int(p.result.size(program.image.abi.word()));
         }
+    }
+    // What a function without a result leaves is no result either.
+    for _ in 0..4 {
+        let empty = |(addr, f): &(&u64, &Facts)| {
+            let lost = f.int_result.calls.iter().any(|c| out.get(c) == Some(&Returns::Nothing));
+            lost && matches!(out[*addr], Returns::Int(_)) && !widest.contains_key(*addr) && program.pack.role(&program.functions[*addr].name, &program.image).is_none()
+        };
+        let found: Vec<u64> = facts.iter().filter(empty).map(|(a, _)| *a).collect();
+        if found.is_empty() {
+            break;
+        }
+        out.extend(found.into_iter().map(|a| (a, Returns::Nothing)));
     }
     out
 }

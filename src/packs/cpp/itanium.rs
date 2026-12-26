@@ -24,6 +24,8 @@ struct Parser<'a> {
     depth: usize,
     /// All that was written, to stop before the memory is full.
     written: usize,
+    /// The type of the result of the last function.
+    result: Option<String>,
 }
 
 /// Decodes a name.
@@ -43,14 +45,14 @@ pub fn decode(name: &str) -> Option<Decoded> {
     if !suffix.is_empty() {
         full.push_str(&format!(" ({suffix})"));
     }
-    Some(Decoded { full, path: node.path, params, role: node.role })
+    Some(Decoded { full, path: node.path, params, role: node.role, result: p.result, ..Decoded::default() })
 }
 
 /// Decodes the name of a type, as the description of a class has it.
 pub fn decode_type(name: &str) -> Option<Decoded> {
     let mut p = Parser::new(name.trim_start_matches('*').as_bytes());
     let node = p.ty()?;
-    (p.at == p.text.len()).then(|| Decoded { full: node.text(), path: node.path, params: None, role: Role::Other })
+    (p.at == p.text.len()).then(|| Decoded { full: node.text(), path: node.path, ..Decoded::default() })
 }
 
 fn builtin(letter: u8) -> Option<&'static str> {
@@ -90,7 +92,7 @@ const OPERATORS: &[(&[u8; 2], &str)] = &[
 
 impl<'a> Parser<'a> {
     fn new(text: &'a [u8]) -> Parser<'a> {
-        Parser { text, at: 0, known: Vec::new(), given: Vec::new(), naming: false, in_lambda: false, chosen: None, count: None, depth: 0, written: 0 }
+        Parser { text, at: 0, known: Vec::new(), given: Vec::new(), naming: false, in_lambda: false, chosen: None, count: None, depth: 0, written: 0, result: None }
     }
 
     fn peek(&self) -> u8 {
@@ -171,11 +173,15 @@ impl<'a> Parser<'a> {
             return Some((name, None));
         }
         let mut result = Node::default();
+        let mut told = None;
         if name.is_template && !matches!(name.role, Role::Constructor | Role::Destructor | Role::Conversion) {
             result = self.ty()?;
+            told = Some(result.text());
             result.left.push(' ');
         }
         let params = self.params()?;
+        // Names inside this one were read before.
+        self.result = told;
         name.left = format!("{}{}({}){qualifiers}{}", result.left, name.left, params.join(", "), result.right);
         Some((name, Some(params)))
     }

@@ -91,6 +91,9 @@ pub fn build(source: &Function, cx: &Context) -> Built {
 /// and where the function aligned its stack.
 fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlot> {
     let symbols = &cx.program.symbols;
+    if !symbols.functions.contains_key(&addr) {
+        return library_slots(cx.program, addr);
+    }
     let mut out: Vec<NamedSlot> = Vec::new();
     for l in symbols.functions.get(&addr).map_or(&[][..], |f| &f.locals) {
         let base = match l.base {
@@ -116,6 +119,33 @@ fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlo
         out.push(new);
     }
     out
+}
+
+/// The objects of libraries that the code shows in the frame.
+fn library_slots(program: &Program, addr: u64) -> Vec<NamedSlot> {
+    let library = &program.library;
+    let mut found: Vec<NamedSlot> = Vec::new();
+    // On ARM64, no address is on the stack before the function starts.
+    let above = if program.image.abi.is_arm64() { i64::from(program.image.abi.word()) } else { 0 };
+    for (&at, name) in library.locals.get(&addr).into_iter().flatten() {
+        let start = at + above;
+        let size = program.symbols.records.get(name).map_or(0, |r| r.size) as i64;
+        let new = NamedSlot { start, end: start + size, name: library.names[name].to_string(), t: CType::Record(name.clone()) };
+        match found.last_mut().filter(|old| old.end > start) {
+            // A part of the object before.
+            Some(old) if new.end <= old.end && new.start > old.start => {}
+            Some(old) if old.end - old.start >= size => {}
+            Some(old) => *old = new,
+            None => found.push(new),
+        }
+    }
+    let all: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
+    for (i, slot) in found.iter_mut().enumerate().filter(|(i, _)| all.iter().filter(|n| **n == all[*i]).count() > 1) {
+        // The first one in the source is often the last one on the stack.
+        let number = all[i..].iter().filter(|n| **n == all[i]).count();
+        slot.name = format!("{}{number}", slot.name);
+    }
+    found
 }
 
 /// Compilers that do not optimise compute `frame + 4 * i`, and subtract the
@@ -647,6 +677,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         }
                         // The tag tells which call may have produced a float.
                         _ if r == VECTOR => Expr::Unknown(8, insn.addr),
+                        Returns::Nothing if r == RAX as usize => Expr::Unknown(abi.word(), insn.addr | NO_RESULT),
                         _ => Expr::Unknown(lifter.func.vars[r].size, 0),
                     };
                     lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));

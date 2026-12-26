@@ -19,7 +19,7 @@ pub enum Role {
     Thunk,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Decoded {
     /// `Circle::area() const`
     pub full: String,
@@ -29,6 +29,14 @@ pub struct Decoded {
     /// Types of the parameters of a function.
     pub params: Option<Vec<String>>,
     pub role: Role,
+    /// The type of the result, when the name has it.
+    pub result: Option<String>,
+    /// Whether the function receives an object, when the name tells.
+    pub has_object: Option<bool>,
+    /// The called function takes its parameters off the stack.
+    pub cleans: bool,
+    /// Enumerations that the name mentions.
+    pub enums: Vec<String>,
 }
 
 /// A type or a name.
@@ -104,10 +112,10 @@ pub fn decode(name: &str) -> Option<Decoded> {
 }
 
 /// Namespaces that libraries only add to tell their versions apart.
-const HIDDEN: &[&str] = &["__cxx11", "__1", "__debug", "_V2", "__ndk1"];
+pub const HIDDEN: &[&str] = &["__cxx11", "__1", "__debug", "_V2", "__ndk1"];
 
 /// Classes that programs know under a shorter name.
-const SHORTER: &[(&str, &str)] = &[
+pub const SHORTER: &[(&str, &str)] = &[
     ("basic_string", "string"), ("basic_string_view", "string_view"), ("basic_ostream", "ostream"), ("basic_istream", "istream"), ("basic_iostream", "iostream"),
     ("basic_ios", "ios"), ("basic_filebuf", "filebuf"), ("basic_streambuf", "streambuf"), ("basic_ofstream", "ofstream"), ("basic_ifstream", "ifstream"),
     ("basic_fstream", "fstream"), ("basic_ostringstream", "ostringstream"), ("basic_istringstream", "istringstream"), ("basic_stringstream", "stringstream"),
@@ -115,6 +123,24 @@ const SHORTER: &[(&str, &str)] = &[
 ];
 
 impl Decoded {
+    /// The class or the namespace that has a function, with what is between
+    /// `<` and `>`.
+    pub fn class(&self) -> Option<String> {
+        let start = self.result.as_ref().map(|r| format!("{r} "));
+        let name = start.and_then(|s| self.full.strip_prefix(&s)).unwrap_or(&self.full);
+        let (mut depth, mut class) = (0, None);
+        for (i, c) in name.char_indices() {
+            match c {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                '(' if depth == 0 && !name[i..].starts_with("(anonymous") => break,
+                ':' if depth == 0 && name[i..].starts_with("::") => class = Some(name[..i].to_string()),
+                _ => {}
+            }
+        }
+        class
+    }
+
     /// A short name that is valid in C: `Circle_area`.
     pub fn identifier(&self) -> String {
         let words = self.path.iter().filter(|w| !HIDDEN.contains(&w.as_str()));
@@ -172,7 +198,7 @@ pub fn plain(name: &str) -> Option<Decoded> {
         Role::Deleter => "delete".into(),
         _ => word.unwrap_or(last.clone()),
     };
-    Some(Decoded { full: name.to_string(), path, params: None, role })
+    Some(Decoded { full: name.to_string(), path, role, ..Decoded::default() })
 }
 
 /// An operator in words, for names in C.

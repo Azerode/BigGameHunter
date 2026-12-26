@@ -5,6 +5,7 @@ use crate::arm64;
 use crate::decompile::switch;
 use crate::guard::{self, Guarded};
 use crate::image::{Abi, Arch, Image, SymbolKind};
+use crate::classes::library::{self, Library};
 use crate::classes::{self, flow, Classes, Shapes};
 use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
@@ -156,6 +157,8 @@ pub struct Program {
     pub outline: Option<Outline>,
     /// What is known about its classes.
     pub classes: Classes,
+    /// Where it keeps the objects of its libraries.
+    pub library: Library,
     /// Whole names of functions, as their author wrote them.
     pub titles: HashMap<u64, String>,
     pub symbols: Symbols,
@@ -165,6 +168,9 @@ pub struct Program {
     /// Estimated size of variables whose symbol gives none.
     extents: HashMap<u64, u64>,
     symbol_names: HashMap<u64, String>,
+    /// Functions that have names of several classes: the linker keeps only one
+    /// of the functions with the same code.
+    folded: HashSet<u64>,
     unwind_ends: BTreeMap<u64, u64>,
     /// Pieces of functions that the compiler moved away: start and end.
     parts: BTreeMap<u64, u64>,
@@ -210,8 +216,13 @@ impl Program {
         let parts = image.pieces.iter().copied().collect();
         let mut symbols = Symbols::load(&image);
         let public = symbols.publics.iter().filter(|p| p.2).map(|p| (p.0, &p.1));
+        let mut folded = HashSet::new();
         for (addr, name) in public.chain(image.exports.iter().map(|e| (e.addr, &e.name))) {
-            symbol_names.entry(addr).or_insert_with(|| name.clone());
+            let first = symbol_names.entry(addr).or_insert_with(|| name.clone());
+            let types = |n: &str| (pack.declared_types(n), pack.library_types(n, &image));
+            if first != name && !folded.contains(&addr) && types(first) != types(name) {
+                folded.insert(addr);
+            }
         }
         for (&addr, f) in symbols.functions.iter().filter(|f| f.1.size > 0) {
             unwind_ends.entry(addr).or_insert(addr.saturating_add(f.size));
@@ -231,11 +242,13 @@ impl Program {
             objects: BTreeMap::new(),
             extents: HashMap::new(),
             symbol_names,
+            folded,
             unwind_ends,
             parts,
             libraries: BTreeMap::new(),
             recognised: HashMap::new(),
             replaced: HashSet::new(),
+            library: Library::default(),
             has_symbols: false,
             project,
             chosen: BTreeMap::new(),
@@ -512,7 +525,10 @@ impl Program {
     fn find_objects(&mut self) {
         self.classes.add_missing_tables();
         self.classes.shapes = Shapes::new(&self.classes);
-        let mut flow = flow::find(self);
+        self.add_library_structures();
+        let traces = flow::traces(self);
+        let mut flow = flow::find(self, &traces);
+        self.library = library::find(self, &traces);
         // Symbols know the names of the fields. Those of the runtime alone do
         // not count.
         flow.shown = self.classes.methods.keys().all(|a| self.described(*a).is_none());
@@ -532,6 +548,35 @@ impl Program {
             }
         }
         self.classes.flow = flow;
+    }
+
+    /// The structures and the variables of the libraries, from the symbols of the
+    /// program. Symbols that describe its functions already have them.
+    fn add_library_structures(&mut self) {
+        let (pack, image) = (self.pack, &self.image);
+        // The start-up code can be the only part that symbols describe.
+        let named = self.symbol_names.keys().filter(|a| self.functions.contains_key(a)).count();
+        let described = self.symbols.functions.len() * 2 > named;
+        let own = self.symbol_names.values().filter(|_| !described);
+        let mut found = Vec::new();
+        for symbol in image.imports.values().map(|i| &i.name).chain(own) {
+            found.extend(pack.structures(symbol, image));
+        }
+        for s in found {
+            if self.classes.of_structure(&s.name).is_none() {
+                self.symbols.records.entry(s.name.clone()).or_insert(s.record);
+            }
+            if !s.short.is_empty() && !described {
+                self.library.names.insert(s.name, s.short);
+            }
+        }
+        let imported = image.imports.iter().map(|(a, i)| (*a | IMPORTED, &i.name));
+        let variables: Vec<(u64, CType)> = imported.chain(self.symbol_names.iter().map(|(a, n)| (*a, n))).filter_map(|(a, n)| Some((a, pack.library_variable(n, image)?))).collect();
+        for (addr, t) in variables {
+            let Some((name, _)) = self.objects.get(&addr) else { continue };
+            self.symbols.variables.entry(addr).or_insert(Variable { name: name.clone(), t });
+            self.library.variables.insert(addr);
+        }
     }
 
     /// Names the tables of classes, for those without a symbol.
@@ -559,6 +604,11 @@ impl Program {
     /// The name of a function in the symbols, before it is made readable.
     pub fn raw_name(&self, addr: u64) -> Option<&str> {
         self.symbol_names.get(&addr).map(String::as_str)
+    }
+
+    /// The same, when what it says about the types is sure.
+    pub fn typed_name(&self, addr: u64) -> Option<&str> {
+        self.raw_name(addr).filter(|_| !self.folded.contains(&addr))
     }
 
     /// Whether a function seems to start at an address.

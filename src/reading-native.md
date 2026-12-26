@@ -12,6 +12,8 @@
 | `Circle_method_2`, `Circle_methods` | The virtual method at position 2 of the class, whose name is lost, and the table of all of them |
 | `shape->methods->method_2(shape)` | A virtual call: the function depends on the class of the object. `struct Shape_table` lists the methods, and the `Classes` tab tells which classes replace them |
 | `this->field_12` | A field of the object of the method, 12 bytes after its start. Fields of the base classes come first, in the same structure |
+| `struct std_string text1` | A text of the C++ library, on the stack of the function. `text1.text` is its characters and `text1.length` their number. `stream` is a file or a text being written |
+| `std_operator_shift_left(&std_cout, "total ")` | `std::cout << "total "`. `program.h` has the full name of each function of the library |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 
 Types are deductions. A `long` can be a pointer, and an `int` can be a yes or no.

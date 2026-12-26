@@ -88,6 +88,20 @@ pub fn prepare(cx: &Context, bodies: &[Body]) -> Prepared {
     Prepared { typed, shared, globals, prototypes: Default::default() }
 }
 
+/// A result without what other code left in the high part of its register.
+fn known_bits(e: &Expr) -> std::borrow::Cow<'_, Expr> {
+    use std::borrow::Cow;
+    let left = |e: &Expr| match e {
+        Expr::Bin(Bin::And, _, a, m) => matches!(**a, Expr::Unknown(..)) && m.as_const().is_some_and(|m| m & 0xff == 0),
+        _ => false,
+    };
+    match e {
+        e if left(e) => Cow::Owned(Expr::int(0, 1)),
+        Expr::Bin(Bin::Or, _, a, b) if left(a) => Cow::Borrowed(b),
+        _ => Cow::Borrowed(e),
+    }
+}
+
 /// The text stored at an address, when it looks like a string.
 pub fn string_at(image: &Image, addr: u64) -> Option<String> {
     if let Some(text) = image.texts.get(&addr) {
@@ -860,6 +874,15 @@ impl Printer<'_> {
             (CType::Float(_), CType::Float(_)) => t,
             (CType::Pointer(_), CType::Pointer(_)) if t.t == void || *target == void => t,
             (_, CType::Void) => t,
+            // C has no conversion between them: the bits are the same.
+            (CType::Float(size), CType::Pointer(_)) => {
+                let name = self.files.helper(if *size == 4 { "bgh_float_bits" } else { "bgh_double_bits" });
+                Text::new(format!("{name}({})", t.s), POSTFIX, int(*size, false)).cast(target.clone())
+            }
+            (CType::Pointer(_), CType::Float(size)) => {
+                let name = self.files.helper(if *size == 4 { "bgh_bits_float" } else { "bgh_bits_double" });
+                Text::new(format!("{name}({})", t.cast(self.address_int()).s), POSTFIX, target.clone())
+            }
             _ if t.t.is_pointer() && matches!(target, CType::Int(s, _) if *s != self.word()) => {
                 t.cast(self.address_int()).cast(target.clone())
             }
@@ -967,7 +990,7 @@ impl Printer<'_> {
             return Text::new(f.name.clone(), ATOM, CType::Function);
         }
         if let Some(import) = program.image.imports.get(&(a & !IMPORTED)).filter(|_| a & IMPORTED != 0) {
-            if program.pack.library_object(&import.name).is_none() {
+            if program.pack.library_object(&import.name).is_none() && !program.symbols.variables.contains_key(&a) {
                 self.mention_library(&import.name);
                 return Text::new(crate::model::shown(program.pack, &import.name), ATOM, CType::Function);
             }
@@ -997,6 +1020,12 @@ impl Printer<'_> {
 
     fn mention_library(&self, name: &str) {
         self.files.mention_library(name);
+    }
+
+    /// The same for a function whose declaration has another name.
+    fn mention_known(&self, symbol: &str, name: &str) {
+        let same = crate::model::shown(self.files.cx.program.pack, symbol) == name;
+        self.mention_library(if same { symbol } else { name });
     }
 
     fn unary(&self, op: Un, size: u8, a: &Expr) -> Text {
@@ -1377,7 +1406,7 @@ impl Printer<'_> {
                 } else {
                     match library(name) {
                         Some(p) => {
-                            self.mention_library(&p.name);
+                            self.mention_known(name, &p.name);
                             let shown = program.pack.shown(&p.name).map(str::to_string);
                             (shown.unwrap_or(p.name), p.result, p.params.len())
                         }
@@ -1393,7 +1422,7 @@ impl Printer<'_> {
                     let runtime = if program.pack.is_runtime(&f.name) { library(&f.name) } else { None };
                     match runtime {
                         Some(p) => {
-                            self.mention_library(&p.name);
+                            self.mention_known(&f.name, &p.name);
                             (p.name, p.result, p.params.len())
                         }
                         None => {
@@ -1700,7 +1729,7 @@ impl Printer<'_> {
                     let _ = writeln!(out, "{}{pad}return;", mark(from));
                 }
                 Node::Return(Some(e), from) => {
-                    let _ = writeln!(out, "{}{pad}return {};", mark(from), self.assigned(e, &self.typed.result).s);
+                    let _ = writeln!(out, "{}{pad}return {};", mark(from), self.assigned(&known_bits(e), &self.typed.result).s);
                 }
                 Node::Goto(b) => {
                     let _ = writeln!(out, "{pad}goto {};", self.label(*b));
@@ -1936,11 +1965,20 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     let unknown = files.unknown.borrow();
     if !unknown.is_empty() {
         header.push_str("\n// Library functions whose declaration is not known.\n");
+        let pack = cx.program.pack;
+        // Several functions of one name can take different parameters.
+        let mut declared: BTreeMap<String, (CType, Vec<String>)> = BTreeMap::new();
         for name in unknown.iter() {
-            let full = cx.program.pack.readable(name).map_or(String::new(), |r| format!(" // {}", r.1));
-            // Several functions of one name can take different parameters.
-            let known = cx.program.pack.prototype(name, &cx.program.image).map_or(int(8, true), |p| p.result);
-            let _ = writeln!(header, "{};{full}", known.declare(&format!("{}()", crate::model::shown(cx.program.pack, name))));
+            let result = pack.prototype(name, &cx.program.image).map_or(int(8, true), |p| p.result);
+            let entry = declared.entry(crate::model::shown(pack, name)).or_insert((result, Vec::new()));
+            entry.1.extend(pack.readable(name).map(|r| r.1));
+        }
+        for (name, (result, mut full)) in declared {
+            let last = full.pop().map_or(String::new(), |f| format!(" // {f}"));
+            for f in full {
+                let _ = writeln!(header, "// {f}");
+            }
+            let _ = writeln!(header, "{};{last}", result.declare(&format!("{name}()")));
         }
     }
     let missing = files.missing.borrow();
@@ -2387,7 +2425,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         .filter(|(a, usage)| {
             let is_text = usage.sizes.is_empty() && !usage.binary && !program.objects.contains_key(a) && string_at(image, **a).is_some();
             let external = program.objects.get(a).filter(|_| **a & IMPORTED != 0);
-            let variable = external.is_some_and(|o| program.pack.library_object(&o.0).is_some());
+            let variable = external.is_some_and(|o| program.pack.library_object(&o.0).is_some() || program.symbols.variables.contains_key(*a));
             variable || relative_table(**a).is_some() || image.section_at(**a).is_some_and(|s| !s.exec) && !is_text
         })
         .map(|(a, u)| (*a, u.clone()))
@@ -2536,6 +2574,10 @@ fn write_global(files: &Files, addr: u64) -> Option<(String, String)> {
     }
     let declaration =
         if g.scalar { g.element.declare(&g.name) } else { g.element.declare(&format!("{}[{}]", g.name, g.count)) };
+    if program.library.variables.contains(&addr) {
+        let definition = format!("{comment}extern {declaration}; // of a library");
+        return Some((declaration, definition));
+    }
     if program.symbols.variables.contains_key(&addr) {
         let t = if g.scalar { g.element.clone() } else { CType::Array(Box::new(g.element.clone()), g.count) };
         let scalar = |_, v, t: &CType| files.constant(v, t);

@@ -249,7 +249,7 @@ pub fn compile_visual([cpu, machine]: [&str; 2], flags: &[&str], source: &Path, 
     };
     // What the library of Visual C++ brings. Names for x86 have one more underscore.
     let (word, handler) = if cpu == "i686" { ("long", "__imp____CxxFrameHandler3") } else { ("quad", "__imp___CxxFrameHandler3") };
-    let library = ".globl __main\n__main: ret\n.globl ___main\n___main: ret\n.globl _purecall\n_purecall: ret\n.globl __purecall\n__purecall: ret\n\
+    let library = ".globl __main\n__main: ret\n.globl ___main\n___main: ret\n.globl _purecall\n_purecall: ret\n.globl __purecall\n__purecall: ret\n.globl _fltused\n_fltused: ret\n.globl __fltused\n__fltused: ret\n\
                    .section .rdata,\"dr\"\n.globl \"??_7type_info@@6B@\"\n\"??_7type_info@@6B@\": .quad 0\n";
     // What Control Flow Guard calls until Windows replaces it.
     let guard = match cpu {
@@ -268,6 +268,11 @@ pub fn compile_visual([cpu, machine]: [&str; 2], flags: &[&str], source: &Path, 
     run(Command::new("clang++").arg(target).args(flags).args(["-w", "-fno-exceptions", "-c", "-o"]).args([&file("o"), source]))?;
     run(Command::new("clang").args([target, "-c", "-o"]).args([file("start.o"), file("s")]))?;
     run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("def")).arg("-l").arg(file("lib")))?;
-    let inputs = [file("o"), file("start.o"), file("lib")];
+    // The program takes the rest from the library of Visual C++.
+    let object = std::fs::read(file("o")).map_err(|e| e.to_string())?;
+    let names = object.split(|b| *b == 0).filter_map(|n| std::str::from_utf8(n).ok()?.strip_prefix("__imp_?").map(|n| format!("?{n}\n")));
+    write(&file("imports.def"), &format!("LIBRARY msvcp140.dll\nEXPORTS\n{}", names.collect::<String>()))?;
+    run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("imports.def")).arg("-l").arg(file("imports.lib")))?;
+    let inputs = [file("o"), file("start.o"), file("lib"), file("imports.lib")];
     run(Command::new("lld-link").args(["/nologo", &format!("/entry:{entry}"), "/subsystem:console", "/nodefaultlib", "/safeseh:no", guarded]).args(inputs).arg(format!("/out:{}", out.display())))
 }

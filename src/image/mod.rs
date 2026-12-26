@@ -126,7 +126,7 @@ pub struct Symbol {
     pub kind: SymbolKind,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Import {
     pub name: String,
     pub library: String,
@@ -170,6 +170,12 @@ pub struct Image {
 }
 
 impl Image {
+    /// Everything imported, once each: several places can have one address.
+    pub fn imported(&self) -> Vec<&Import> {
+        let mut seen = std::collections::HashSet::new();
+        self.imports.values().filter(|i| seen.insert(*i)).collect()
+    }
+
     pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         if bytes.starts_with(b"\x7fELF") {
             elf::load(bytes)

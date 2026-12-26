@@ -7,9 +7,9 @@
 use super::Context;
 use super::build::{Known, called_import};
 use super::ir::*;
-use super::signature::Place;
 use crate::image::{Abi, Format};
-use crate::model::Function;
+use crate::classes::trace::Target;
+use crate::model::{Function, Program};
 use crate::x64::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -39,6 +39,19 @@ fn removed_by(cx: &Context, f: &Function, depth: u32) -> Option<i64> {
         Some(t) if depth > 0 => removed_by(cx, cx.program.functions.get(&t)?, depth - 1),
         Some(_) => None,
         None => windows_function(&called_import(cx, last)?),
+    }
+}
+
+/// Bytes that a call removes from the stack on x86, when the called function
+/// tells.
+pub fn removed(program: &Program, target: &Target) -> Option<i64> {
+    match target {
+        Target::Import(name) => program.pack.removed(name, &program.image).map(i64::from).or_else(|| windows_function(name)),
+        Target::Code(t) => {
+            let returns = program.functions.get(t)?.instructions().filter(|i| i.name == "ret");
+            returns.map(|i| if let Some(Operand::Imm(n)) = i.operands.first() { *n } else { 0 }).max()
+        }
+        Target::Unknown => None,
     }
 }
 
@@ -127,6 +140,10 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     let next = source.code.get(&call.end());
     let after = next.and_then(stack_change).filter(|n| (1..1 << 12).contains(n));
     let caller = Cleanup { removed: 0, limit: after.map(|n| n as usize / 4) };
+    if let Some((name, removed)) = import.and_then(|n| Some((n, cx.program.pack.removed(n, image)?))) {
+        let limit = cx.library(name).filter(|s| !s.variadic).map(|s| s.slots());
+        return Cleanup { removed: removed.into(), limit };
+    }
     if image.format != Format::Pe {
         let removed = if import.is_none() && target.is_none() { taken_back(source, call, true) } else { 0 };
         return if removed > 0 { Cleanup { removed, limit: Some(removed as usize / 4) } } else { caller };
@@ -141,7 +158,7 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
             return Cleanup { removed, limit: Some(removed as usize / 4) };
         }
         if let Some(s) = cx.library(name).filter(|s| !s.variadic) {
-            let slots: usize = s.params.iter().filter(|p| matches!(p.place, Place::Stack(_))).map(|p| usize::from(p.size.div_ceil(4))).sum();
+            let slots = s.slots();
             return Cleanup { removed: 4 * slots as i64, limit: Some(slots) };
         }
         // Only the caller knows how many arguments there are.

@@ -152,6 +152,24 @@ impl Signature {
     }
 }
 
+impl Signature {
+    /// Places that the parameters take on the stack of x86.
+    pub fn slots(&self) -> usize {
+        self.params.iter().filter(|p| matches!(p.place, Place::Stack(_))).map(|p| usize::from(p.size.div_ceil(4))).sum()
+    }
+
+    /// Gives a register of its own to the address of the result, which is one of
+    /// the parameters.
+    pub fn receive_result(&mut self, at: usize, register: usize, abi: Abi) {
+        let kinds = |list: &[Param]| list.iter().map(|p| (p.size, p.float)).collect::<Vec<_>>();
+        let mut others = self.params.clone();
+        others.remove(at);
+        let mut places = places(abi, &kinds(&others));
+        places.insert(at, Place::Register(register));
+        self.params.iter_mut().zip(places).for_each(|(p, place)| p.place = place);
+    }
+}
+
 /// Moves declared parameters of x86 to the registers that the code reads:
 /// declarations do not say which convention a compiler chose.
 pub fn use_registers(params: &mut [Param], seen: &[Param]) {
