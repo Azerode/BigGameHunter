@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 26 December 2026, with the code of VB6.
+Last update: 26 December 2026, with the objects of C++.
 
 ## Reading programs
 
@@ -22,9 +22,29 @@ Last update: 26 December 2026, with the code of VB6.
 ## Languages
 
 - [ ] Windows that a C or C++ program makes with code, control by control, and those of toolkits such as Qt and GTK. The `Forms` tab shows the dialogs and menus of Windows, the windows of C# programs (Windows Forms and WPF) and the forms of VB6
-- [ ] C++: classes, inheritance, virtual calls, exceptions. C++ programs are shown as plain C for now
 - [ ] Rust and Go, to prove that languages can be added
 - [ ] Language packs added as files, without building the application again
+
+## C++ programs
+
+The names, the classes, their inheritance and their virtual methods are read. Objects are followed in the code, so their fields and their virtual calls are shown. What is left, in the order of the [plan](plans/phase-6.md):
+
+- [ ] Declarations of the functions of the C++ library, and its usual types: texts, lists, streams
+- [ ] Exceptions: `try`, `catch` and `throw`. The code that catches is not shown, and the code that cleans up appears as a function of its own
+- [ ] `new` and `delete` as creation and destruction: they appear as calls to `operator_new` and to the constructor
+- [ ] Virtual calls on an object that comes from another library or from a list of the C++ library: its class is not known, so the call still appears as an address read from a table
+- [ ] Virtual calls on a base that several bases share (virtual inheritance), in programs made by Visual C++
+- [ ] Methods that receive the part of their object for a second base: their fields appear as places after an address
+- [ ] Fields that are objects themselves, or arrays: they appear as separate numbers and addresses
+- [ ] With symbols in a PDB or DWARF file, the tables of the classes keep the way that the symbols describe them, which makes virtual calls longer to read
+- [ ] Control Flow Guard on ARM64, when the program was not optimised and the address of the check was kept on the stack
+- [ ] Programs made with MinGW: functions of Windows whose parameters are not known are declared again in `program.h`, which can contradict the headers of the compiler
+- [ ] Classes without any virtual method: only their names are in the symbols, and they are not in the list of classes
+- [ ] Classes made for the work of a constructor (virtual inheritance) have only one constructor found, not the one that receives the tables from outside
+- [ ] Without the description of the classes (`-fno-rtti`, `/GR-`), a class that inherits from several others keeps only the first one, and a base that the compiler optimised away is not found
+- [ ] Two functions that do the same can be only one in the file. It then has the name of one of its classes, or none
+- [ ] A destructor that has nothing of its own to do has the name of the class that it is based on, since the compiler leaves no trace of the difference
+- [ ] Never tried on a program made by Visual C++ with its own optimisations across files, except the libraries of Qt and Microsoft
 
 ## C# programs
 

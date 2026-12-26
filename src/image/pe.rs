@@ -97,6 +97,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
             _ => Abi::Win64,
         },
         library: characteristics & 0x2000 != 0,
+        guarded: r.u16(optional + 70)? & 0x4000 != 0,
         entry: (entry != 0).then(|| base.wrapping_add(entry)),
         base,
         sections,

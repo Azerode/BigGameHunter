@@ -227,3 +227,47 @@ impl DotNet {
         format!("{}{}{:?}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr), done.status.code())
     }
 }
+
+/// Whether C++ programs can be compiled in the way of Visual C++.
+pub fn makes_visual() -> bool {
+    let ready = ["clang++", "lld-link"].into_iter().all(installed) && Command::new("llvm-dlltool").output().is_ok();
+    if !ready {
+        eprintln!("skipped: no compiler in the way of Visual C++");
+    }
+    ready
+}
+
+/// Compiles a C++ program in the way of Visual C++. `cpu` is the name that Clang
+/// gives to the processor, `machine` the one of `llvm-dlltool`.
+pub fn compile_visual([cpu, machine]: [&str; 2], flags: &[&str], source: &Path, out: &Path) -> Result<(), String> {
+    let target = &format!("--target={cpu}-pc-windows-msvc");
+    let file = |extension| out.with_extension(extension);
+    let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| e.to_string());
+    let run = |command: &mut Command| {
+        let done = command.output().map_err(|e| e.to_string())?;
+        if done.status.success() { Ok(()) } else { Err([done.stdout, done.stderr].map(|t| String::from_utf8_lossy(&t).into_owned()).concat()) }
+    };
+    // What the library of Visual C++ brings. Names for x86 have one more underscore.
+    let (word, handler) = if cpu == "i686" { ("long", "__imp____CxxFrameHandler3") } else { ("quad", "__imp___CxxFrameHandler3") };
+    let library = ".globl __main\n__main: ret\n.globl ___main\n___main: ret\n.globl _purecall\n_purecall: ret\n.globl __purecall\n__purecall: ret\n\
+                   .section .rdata,\"dr\"\n.globl \"??_7type_info@@6B@\"\n\"??_7type_info@@6B@\": .quad 0\n";
+    // What Control Flow Guard calls until Windows replaces it.
+    let guard = match cpu {
+        "i686" => ".balign 8\n.globl ___guard_check_icall_fptr\n___guard_check_icall_fptr: .long nothing\n.text\nnothing: ret\n",
+        "aarch64" => ".balign 8\n.globl __guard_check_icall_fptr\n__guard_check_icall_fptr: .quad nothing\n.text\nnothing: ret\n",
+        _ => ".balign 8\n.globl __guard_dispatch_icall_fptr\n__guard_dispatch_icall_fptr: .quad go\n.text\ngo: jmp *%rax\n",
+    };
+    let guarded = if flags.contains(&"-cfguard") { "/guard:cf" } else { "/guard:no" };
+    // A start-up code that calls the main function, as real ones do.
+    let (entry, start) = match cpu {
+        "i686" => ("start", ".text\n.globl _start\n_start: pushl 8(%esp)\npushl 8(%esp)\npushl 8(%esp)\ncall _main\naddl $12, %esp\nret\n"),
+        _ => ("main", ""),
+    };
+    write(&file("s"), &format!("{library}.{word} {handler}\n{guard}{start}"))?;
+    write(&file("def"), "LIBRARY msvcrt.dll\nEXPORTS\n__CxxFrameHandler3\nfree\nmalloc\nprintf\nputchar\nputs\n")?;
+    run(Command::new("clang++").arg(target).args(flags).args(["-w", "-fno-exceptions", "-c", "-o"]).args([&file("o"), source]))?;
+    run(Command::new("clang").args([target, "-c", "-o"]).args([file("start.o"), file("s")]))?;
+    run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("def")).arg("-l").arg(file("lib")))?;
+    let inputs = [file("o"), file("start.o"), file("lib")];
+    run(Command::new("lld-link").args(["/nologo", &format!("/entry:{entry}"), "/subsystem:console", "/nodefaultlib", "/safeseh:no", guarded]).args(inputs).arg(format!("/out:{}", out.display())))
+}

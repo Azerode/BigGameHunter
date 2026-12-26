@@ -1,6 +1,8 @@
 //! Writes the structures that the symbols describe, and values of their types.
 
+use super::types::Shared;
 use super::Context;
+use crate::classes::shapes::padded;
 use crate::ctype::CType;
 use crate::image::Format;
 use crate::symbols::{Field, Record, Symbols};
@@ -12,23 +14,15 @@ pub const VALUE_LIMIT: u64 = 1 << 16;
 
 /// Definitions of the structures named in `text`, and headers that declare the
 /// others.
-pub fn define(cx: &Context, text: &str) -> (String, BTreeSet<&'static str>) {
+pub fn define(cx: &Context, shared: &Shared, text: &str) -> (String, BTreeSet<&'static str>) {
     let symbols = &cx.program.symbols;
-    let mut out = Definitions { cx, headers: BTreeSet::new(), declared: BTreeSet::new(), pointed: Vec::new(), text: String::new() };
-    let mut before = "";
-    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
-        if matches!(before, "struct" | "union") {
-            out.define(&format!("{before} {word}"), 0);
-        } else {
-            out.named(word, 0);
-        }
-        before = word;
-    }
+    let mut out = Definitions { cx, shared, headers: BTreeSet::new(), declared: BTreeSet::new(), mentioned: BTreeSet::new(), pointed: Vec::new(), text: String::new() };
+    out.used(text);
     while let Some(name) = out.pointed.pop() {
         out.define(&name, 0);
     }
     let mut forward = String::new();
-    for name in &out.declared {
+    for name in out.declared.union(&out.mentioned) {
         let record = symbols.records.get(name);
         if name.contains(' ') {
             let _ = writeln!(forward, "{name};");
@@ -54,8 +48,11 @@ fn tag(symbols: &Symbols, kind: &str, name: &str) -> String {
 
 struct Definitions<'a> {
     cx: &'a Context<'a>,
+    shared: &'a Shared,
     headers: BTreeSet<&'static str>,
     declared: BTreeSet<String>,
+    /// Structures whose content does not matter.
+    mentioned: BTreeSet<String>,
     /// Structures that were only pointed to, to define afterwards.
     pointed: Vec<String>,
     text: String,
@@ -70,6 +67,34 @@ fn unnamed<'a>(symbols: &'a Symbols, f: &Field) -> Option<&'a Record> {
 }
 
 impl Definitions<'_> {
+    /// Defines what a text of C mentions.
+    fn used(&mut self, text: &str) {
+        let mut before = "";
+        for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
+            if matches!(before, "struct" | "union") {
+                self.define(&format!("{before} {word}"), 0);
+            } else {
+                self.named(word, 0);
+            }
+            before = word;
+        }
+    }
+
+    /// A table of methods. They only have addresses of other structures, that
+    /// do not need to be defined.
+    fn table(&mut self, text: &str) {
+        let mut before = "";
+        for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
+            if matches!(before, "struct" | "union") {
+                self.mentioned.insert(format!("{before} {word}"));
+            } else {
+                self.named(word, 0);
+            }
+            before = word;
+        }
+        self.text.push_str(text);
+    }
+
     fn define(&mut self, name: &str, depth: usize) {
         let program = self.cx.program;
         if let Some(library) = program.pack.library_type(name, &program.image) {
@@ -79,8 +104,14 @@ impl Definitions<'_> {
         if depth > 100 || !self.declared.insert(name.to_string()) {
             return;
         }
+        if let Some(text) = self.cx.table(name, self.shared) {
+            return self.table(&text);
+        }
         let Some(record) = program.symbols.records.get(name) else { return };
         self.parts(record, depth);
+        // Programs do not say which memory of a class is not used.
+        let padded = self.cx.is_object(name).then(|| padded(record, &program.symbols, self.cx.most_aligned()));
+        let record = padded.as_ref().unwrap_or(record);
         let kind = if record.union { "union" } else { "struct" };
         let head = if name.contains(' ') { name.to_string() } else { tag(&program.symbols, kind, name) };
         let body = self.body(record, 1);

@@ -19,6 +19,7 @@ pub mod ir;
 mod lifetimes;
 mod lift;
 mod links;
+mod methods;
 mod objects;
 mod optimize;
 mod pairs;
@@ -35,6 +36,7 @@ mod types;
 mod vector;
 mod x87;
 
+pub(crate) use emit::string_at;
 pub use emit::{Output, SourceFile, Summary, TypePlace};
 pub use hidden::{Contact, Hidden};
 pub use links::{Called, Callback, Link};
@@ -565,7 +567,7 @@ pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
 }
 
 /// Results in the same order as `order`; `None` where the work failed.
-fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Option<T>> {
+pub(crate) fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Option<T>> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::with_capacity(order.len()));
@@ -603,11 +605,12 @@ fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
         }
         let callees = |a: u64| -> Vec<u64> {
             let f = &program.functions[&a];
-            f.instructions()
-                .filter(|i| matches!(i.name, "call" | "jmp"))
-                .filter_map(|i| i.target())
-                .filter(|t| own_set.contains(t))
-                .collect()
+            let calls = f.instructions().filter(|i| matches!(i.name, "call" | "jmp"));
+            let targets = calls.flat_map(|i| match i.target() {
+                Some(t) => vec![t],
+                None => program.classes.flow.calls.get(&i.addr).map_or(Vec::new(), |c| program.classes.reached(*c).to_vec()),
+            });
+            targets.filter(|t| own_set.contains(t)).collect()
         };
         let mut stack = vec![(root, callees(root))];
         while let Some((a, left)) = stack.last_mut() {
@@ -635,15 +638,15 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let mut func = built.func;
     let entries = ssa::construct(&mut func);
     ssa::split_flags(&mut func);
-    let int_result = result_leaves(&func, 0, cx.program.image.got);
-    let mut float_result = result_leaves(&func, 1, None);
+    let int_result = result_leaves(cx, &func, 0, cx.program.image.got);
+    let mut float_result = result_leaves(cx, &func, 1, None);
     if abi.is_arm64() && returns_copy(&func) {
         float_result.size = None;
     }
     if cx.x87_results.get(&source.addr) == Some(&true) {
         float_result.size = Some(8);
     }
-    let wide_result = abi == Abi::X86 && result_leaves(&func, 2, cx.program.image.got).size.is_some();
+    let wide_result = abi == Abi::X86 && result_leaves(cx, &func, 2, cx.program.image.got).size.is_some();
 
     // Mark received values, so that later steps can recognise them.
     let mut received: BTreeMap<usize, VarId> = BTreeMap::new();
@@ -768,7 +771,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
             func.vars[*v].param = Some(i);
         }
     }
-    let used_results = if known.is_none() { used_results(&func) } else { Vec::new() };
+    let used_results = if known.is_none() { used_results(cx, &func) } else { Vec::new() };
     let facts = Facts {
         params: params.clone(),
         variadic: named.is_some() && !params.is_empty(),
@@ -827,7 +830,7 @@ fn returns_copy(func: &Func) -> bool {
     all.peek().is_some() && all.all(|c| c)
 }
 
-fn result_leaves(func: &Func, which: usize, got: Option<u64>) -> Leaves {
+fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> Leaves {
     let mut definition: BTreeMap<VarId, &Stmt> = BTreeMap::new();
     let mut phi: BTreeMap<VarId, &Phi> = BTreeMap::new();
     let mut other_use: BTreeSet<VarId> = BTreeSet::new();
@@ -841,11 +844,7 @@ fn result_leaves(func: &Func, which: usize, got: Option<u64>) -> Leaves {
             if let Stmt::Assign(v, e, _) = s {
                 definition.insert(*v, s);
                 if let Expr::Call(c) = e {
-                    if let Callee::Address(a) = c.callee {
-                        call_of.insert(*v, a);
-                    } else {
-                        call_of.insert(*v, 0);
-                    }
+                    call_of.insert(*v, cx.targets(c).first().copied().unwrap_or(0));
                 }
             }
             for e in s.exprs() {
@@ -1033,42 +1032,33 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
     out
 }
 
-fn used_results(func: &Func) -> Vec<(u64, Returns)> {
-    let mut callee_at: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut result: BTreeMap<VarId, u64> = BTreeMap::new();
+fn used_results(cx: &Context, func: &Func) -> Vec<(u64, Returns)> {
+    let mut callee_at: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut result: BTreeMap<VarId, Vec<u64>> = BTreeMap::new();
     func.for_each_expr(&mut |e| {
         e.visit(&mut |e| {
             if let Expr::Call(c) = e {
-                if let Callee::Address(a) = c.callee {
-                    callee_at.insert(c.site, a);
-                }
+                callee_at.insert(c.site, cx.targets(c));
             }
         })
     });
     let mut out = Vec::new();
     // Values that only reach a `return` say nothing: the register is always there.
-    let mut look = |e: &Expr, result: &BTreeMap<VarId, u64>, top: bool| {
+    let mut look = |e: &Expr, result: &BTreeMap<VarId, Vec<u64>>, top: bool| {
         e.visit(&mut |x| match x {
             Expr::Var(v) => {
-                if let Some(a) = result.get(v) {
-                    out.push((*a, Returns::Int(func.vars[*v].size)));
-                }
+                out.extend(result.get(v).into_iter().flatten().map(|a| (*a, Returns::Int(func.vars[*v].size))));
             }
             Expr::Call(c) if !(top && std::ptr::eq(x, e)) => {
-                if let Callee::Address(a) = c.callee {
-                    let kind = if c.float { Returns::Float(c.size) } else { Returns::Int(c.size) };
-                    out.push((a, kind));
-                }
+                let kind = if c.float { Returns::Float(c.size) } else { Returns::Int(c.size) };
+                out.extend(cx.targets(c).into_iter().map(|a| (a, kind)));
             }
             Expr::Unknown(size, site) if site & HIGH_HALF != 0 => {
-                if let Some(a) = callee_at.get(&(site & !HIGH_HALF)).filter(|_| *size >= 4) {
-                    out.push((*a, Returns::Int(8)));
-                }
+                let callees = callee_at.get(&(site & !HIGH_HALF)).filter(|_| *size >= 4);
+                out.extend(callees.into_iter().flatten().map(|a| (*a, Returns::Int(8))));
             }
             Expr::Unknown(size, site) if *site != 0 => {
-                if let Some(a) = callee_at.get(site) {
-                    out.push((*a, Returns::Float((*size).max(4))));
-                }
+                out.extend(callee_at.get(site).into_iter().flatten().map(|a| (*a, Returns::Float((*size).max(4)))));
             }
             _ => {}
         })
@@ -1076,9 +1066,7 @@ fn used_results(func: &Func) -> Vec<(u64, Returns)> {
     for b in &func.blocks {
         for s in &b.stmts {
             if let Stmt::Assign(v, Expr::Call(c), _) = s {
-                if let Callee::Address(a) = c.callee {
-                    result.insert(*v, a);
-                }
+                result.insert(*v, cx.targets(c));
             }
         }
     }
@@ -1230,9 +1218,11 @@ fn parameter_places(
     let int_count = ints.iter().rposition(used).map_or(0, |i| i + 1);
     let float_count = floats.iter().rposition(used).map_or(0, |i| i + 1);
     let mut registers: Vec<usize> = ints[..int_count].iter().chain(&floats[..float_count]).copied().collect();
-    // The save order tells how integers and floats alternate.
+    // The save order tells how integers and floats alternate, when the compiler
+    // did not change it.
     let position = |r: &usize| save_order.iter().position(|s| s.0 == *r);
-    if registers.iter().all(|r| position(r).is_some()) {
+    let in_order = |some: &[usize]| some.iter().all(|r| position(r).is_some()) && some.is_sorted_by_key(position);
+    if in_order(&ints[..int_count]) && in_order(&floats[..float_count]) {
         registers.sort_by_key(position);
     }
     // Large results are written at an address that the caller gives.

@@ -1,10 +1,12 @@
 //! BigGameHunter turns compiled programs into C that people can read.
 
 pub mod arm64;
+pub mod classes;
 pub mod ctype;
 pub mod decompile;
 pub mod dotnet;
 pub mod features;
+pub mod guard;
 pub mod image;
 pub mod machine;
 pub mod model;

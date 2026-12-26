@@ -36,6 +36,10 @@ fn example() -> View {
             ("Counter".into(), vec![Line { text: "Project Counter".into(), function: None }]),
             ("Main".into(), vec![Line { text: "Button Count".into(), function: None }, Line { text: "    on Click:".into(), function: Some(0x20) }]),
         ],
+        classes: vec![
+            ("Hierarchy".into(), vec![Line { text: "    Shape".into(), function: None }]),
+            ("Shape".into(), vec![Line { text: "class Shape".into(), function: None }, Line { text: "    Creates it:".into(), function: Some(0x20) }]),
+        ],
         program: (1, 2),
         summary: "Format  a test".into(),
         functions,
@@ -813,6 +817,25 @@ fn forms_lead_to_their_code() {
     s.click("Save", "Save");
     let written = std::fs::read_to_string(folder.0.join("program.exe-src/forms.txt")).unwrap();
     assert_eq!(written, "Project Counter\n\nButton Count\n    on Click: helper\n");
+}
+
+#[test]
+fn classes_lead_to_their_code() {
+    let folder = Folder::new("classes");
+    let program = folder.0.join("program.exe");
+    std::fs::write(&program, "").unwrap();
+    let mut s = editable(&program);
+    s.click("Classes (1)", "Classes");
+    assert!(s.sees("    Shape") && !s.sees("class Shape"));
+    s.click("Shape", "Shape");
+    assert!(s.sees("class Shape"));
+    let link = s.texts.iter().filter(|t| t.0 == "helper").map(|t| t.1.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    s.press(link, PointerButton::Primary);
+    assert!(s.sees("counter = a;"));
+    s.choose("File", "Export the C…");
+    s.click("Save", "Save");
+    let written = std::fs::read_to_string(folder.0.join("program.exe-src/classes.txt")).unwrap();
+    assert_eq!(written, "    Shape\n\nclass Shape\n    Creates it: helper\n");
 }
 
 #[test]

@@ -5,6 +5,7 @@ use super::links::{self, mark, Callback, Called, Link};
 use super::structure::{structure, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Alone, Body, Context, Hidden};
+use crate::classes::Slot;
 use crate::ctype::CType;
 use crate::image::{Format, Image};
 use crate::objects::{is_variant, variant, Action};
@@ -214,6 +215,16 @@ impl Files<'_> {
             return if v < 0.0 { format!("-{name}") } else { name.to_string() };
         }
         if size == 4 { format!("{:?}f", v as f32) } else { format!("{v:?}") }
+    }
+
+    /// Makes sure that a function of a library is declared.
+    fn mention_library(&self, name: &str) {
+        match self.cx.program.pack.header(name) {
+            Some(h) => self.header(h),
+            None => {
+                self.unknown.borrow_mut().insert(name.to_string());
+            }
+        }
     }
 
     fn header(&self, name: &'static str) {
@@ -599,6 +610,9 @@ impl Printer<'_> {
             if let Some(text) = self.part(&base, &parts.terms, offset, Part::Value(size, float)) {
                 return text;
             }
+            if let Some(name) = self.method_name(&base.element, offset).filter(|_| parts.terms.is_empty() && size == self.word()) {
+                return Text::new(format!("{}->{name}", base.text.at(POSTFIX)), POSTFIX, wanted);
+            }
             if let Some(text) = self.part(&base, &parts.terms, offset, Part::Address) {
                 return Text::new(format!("*({}){}", wanted.clone().pointer().name(), text.at(UNARY)), UNARY, wanted);
             }
@@ -641,6 +655,9 @@ impl Printer<'_> {
     /// address when no size is given.
     fn part(&self, base: &Base, terms: &[(&Expr, u64)], offset: i64, wanted: Part) -> Option<Text> {
         if !matches!(base.element, CType::Record(_) | CType::Array(..)) {
+            return None;
+        }
+        if terms.is_empty() && self.files.cx.is_outside(&base.element, offset) {
             return None;
         }
         let unit = self.files.size(&base.element).max(1);
@@ -715,6 +732,9 @@ impl Printer<'_> {
         }
         if let Some(field) = self.field(&base, &parts.terms, offset) {
             return Some(Text::new(format!("&{}", field.s), UNARY, field.t.pointer()));
+        }
+        if parts.terms.is_empty() && offset != 0 && self.files.cx.is_outside(&base.element, offset) {
+            return Some(self.byte_address(&base, &parts.terms, offset));
         }
         let unit = self.files.size(&base.element).max(1);
         let t = base.element.clone().pointer();
@@ -949,7 +969,7 @@ impl Printer<'_> {
         if let Some(import) = program.image.imports.get(&(a & !IMPORTED)).filter(|_| a & IMPORTED != 0) {
             if program.pack.library_object(&import.name).is_none() {
                 self.mention_library(&import.name);
-                return Text::new(crate::model::identifier(&import.name), ATOM, CType::Function);
+                return Text::new(crate::model::shown(program.pack, &import.name), ATOM, CType::Function);
             }
         }
         if let Some(text) = program.image.texts.get(&a) {
@@ -976,12 +996,7 @@ impl Printer<'_> {
     }
 
     fn mention_library(&self, name: &str) {
-        match self.files.cx.program.pack.header(name) {
-            Some(h) => self.files.header(h),
-            None => {
-                self.files.unknown.borrow_mut().insert(name.to_string());
-            }
-        }
+        self.files.mention_library(name);
     }
 
     fn unary(&self, op: Un, size: u8, a: &Expr) -> Text {
@@ -1368,7 +1383,7 @@ impl Printer<'_> {
                         }
                         None => {
                             self.mention_library(name);
-                            (crate::model::identifier(name), self.address_int(), 0)
+                            (crate::model::shown(program.pack, name), self.address_int(), 0)
                         }
                     }
                 }
@@ -1390,6 +1405,10 @@ impl Printer<'_> {
                 }
                 None => (format!("(({} (*)())0x{a:x})", self.address_int().name()), self.address_int(), 0),
             },
+            Callee::Pointer(p) if self.files.cx.family(c.site).is_some() => {
+                let (text, result) = self.method(c.site, p);
+                (text, result, usize::MAX)
+            }
             Callee::Pointer(p) => {
                 let target = self.exact(p);
                 (format!("(({} (*)()){})", self.address_int().name(), target.at(UNARY)), self.address_int(), 0)
@@ -1403,6 +1422,12 @@ impl Printer<'_> {
                 let known = match (&c.callee, c.declared(i)) {
                     (_, Some(t)) => Some(t.clone()),
                     (Callee::Address(f), _) => self.files.shared.params.get(&(*f, i)).cloned(),
+                    // The object has the type of the structure before the call.
+                    (Callee::Pointer(_), _) if i == 0 && self.files.cx.family(c.site).is_some() => {
+                        let object = matches!(self.expr(a).t, CType::Pointer(t) if matches!(&*t, CType::Record(n) if self.files.cx.is_object(n)));
+                        (!object).then(|| CType::Void.pointer())
+                    }
+                    (Callee::Pointer(_), _) => self.files.cx.virtual_parameter(c.site, i, &self.files.shared),
                     _ => None,
                 };
                 let text = match known {
@@ -1444,6 +1469,45 @@ impl Printer<'_> {
             return Text { t: int(c.size, true), exact: false, ..text.cast(self.address_int()) };
         }
         text
+    }
+
+    /// The name of a method in the structure of a table.
+    fn method_name(&self, table: &CType, offset: i64) -> Option<String> {
+        let CType::Named(name) = table else { return None };
+        let classes = &self.files.cx.program.classes;
+        let (class, table) = *classes.shapes.tables.get(name)?;
+        let word = i64::from(self.word());
+        let position = usize::try_from(offset / word).ok().filter(|_| offset % word == 0)?;
+        classes.labels(class, table).into_iter().nth(position)
+    }
+
+    /// The method that a virtual call goes to: `shape->methods->area`.
+    fn method(&self, site: u64, pointer: &Expr) -> (String, CType) {
+        let cx = self.files.cx;
+        let result = cx.virtual_result(site, &self.files.shared);
+        let result = result.unwrap_or(self.address_int());
+        let family = cx.family(site);
+        let named = family.and_then(|(class, offset, position)| {
+            let Expr::Load { addr, .. } = pointer else { return None };
+            let distance = position as u64 * u64::from(self.word());
+            let table = match &**addr {
+                Expr::Bin(Bin::Add, _, table, by) if by.is_const(distance) => table,
+                table if distance == 0 => table,
+                _ => return None,
+            };
+            let classes = &cx.program.classes;
+            let index = classes.list[class].tables.iter().position(|t| t.offset == offset)?;
+            let name = classes.labels(class, index).swap_remove(position);
+            let table = self.exact(table);
+            // The object can be of a class based on this one.
+            let known = if let CType::Pointer(t) = &table.t { self.method_name(t, distance as i64) } else { None };
+            Some(match known {
+                Some(name) => format!("{}->{name}", table.at(POSTFIX)),
+                None => format!("{}->{name}", table.cast(classes.table_type(class, offset)).at(POSTFIX)),
+            })
+        });
+        let text = named.unwrap_or_else(|| format!("(({} (*)()){})", result.name(), self.exact(pointer).at(UNARY)));
+        (text, result)
     }
 
     fn statement(&self, s: &Stmt) -> String {
@@ -1833,7 +1897,7 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     if cx.symbols() {
         let text = functions.iter().map(|f| &f.1).chain(data.iter().map(|d| &d.0)).chain(prototypes.values());
         let text: Vec<&str> = text.map(String::as_str).collect();
-        let (definitions, needed) = super::records::define(cx, &text.join("\n"));
+        let (definitions, needed) = super::records::define(cx, &files.shared, &text.join("\n"));
         structures = definitions;
         needed.into_iter().for_each(|h| files.header(h));
     }
@@ -1873,7 +1937,10 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     if !unknown.is_empty() {
         header.push_str("\n// Library functions whose declaration is not known.\n");
         for name in unknown.iter() {
-            let _ = writeln!(header, "int64_t {}();", crate::model::identifier(name));
+            let full = cx.program.pack.readable(name).map_or(String::new(), |r| format!(" // {}", r.1));
+            // Several functions of one name can take different parameters.
+            let known = cx.program.pack.prototype(name, &cx.program.image).map_or(int(8, true), |p| p.result);
+            let _ = writeln!(header, "{};{full}", known.declare(&format!("{}()", crate::model::shown(cx.program.pack, name))));
         }
     }
     let missing = files.missing.borrow();
@@ -2066,6 +2133,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let gotos = code.lines().filter(|l| l.trim_start().starts_with("goto ")).count();
     let level = if notes.is_empty() { "L2" } else { "L1" };
     let mut text = format!("// 0x{:x}, found by {}\n", body.addr, source.found.describe());
+    if let Some(title) = files.cx.program.titles.get(&body.addr) {
+        text = format!("// {title}\n{text}");
+    }
     if let Some(known) = files.cx.program.outline.as_ref().and_then(|o| o.known(body.addr)).filter(|k| !k.role.is_empty()) {
         let _ = writeln!(text, "// {}.", one_line(&known.role));
     }
@@ -2130,7 +2200,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                     taken.extend(files.cx.program.functions.get(a).map(|f| f.name.clone()));
                 }
                 Callee::Import(name) => {
-                    taken.insert(crate::model::identifier(name));
+                    taken.insert(crate::model::shown(files.cx.program.pack, name));
                 }
                 Callee::Pointer(_) | Callee::Member { .. } | Callee::Same => {}
             },
@@ -2145,7 +2215,9 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     // Names of the parameters that the code does not use.
     let mut unused = vec![String::new(); body.param_vars.len()];
     for (i, v) in body.param_vars.iter().enumerate() {
-        let name = unique(parameter_name(files, source, i), &mut taken);
+        let own = files.cx.is_own(body.addr, body.params[i].place) && files.cx.program.described(body.addr).is_none();
+        let name = if own { "this".to_string() } else { parameter_name(files, source, i) };
+        let name = unique(name, &mut taken);
         match v {
             Some(v) => names[*v] = name,
             None => unused[i] = name,
@@ -2397,6 +2469,10 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         if element == int(1, true) {
             element = CType::Char;
         }
+        let class = program.classes.table(addr).is_some() && usage.sizes.iter().all(|s| s.0 == word);
+        if class {
+            element = int(word, true);
+        }
         // Only the address of the table is known to be used.
         if word == 4 && usage.sizes.is_empty() && size >= step && size % step == 0 && element == CType::Char {
             let points = |i: u64| image.read_uint(addr + i * step, step).is_some_and(|v| image.is_address(addr + i * step, v));
@@ -2441,7 +2517,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         if let Some(t) = library {
             (element, count) = (t, 1);
         }
-        out.insert(addr, Global { name, element, count, scalar: count == 1, library: is_library });
+        out.insert(addr, Global { name, element, count, scalar: count == 1 && !class, library: is_library });
     }
     out
 }
@@ -2468,16 +2544,20 @@ fn write_global(files: &Files, addr: u64) -> Option<(String, String)> {
         let definition = format!("{comment}{declaration}{value}; // 0x{addr:x}{note}");
         return Some((declaration, definition));
     }
+    if let Some(t) = program.classes.table(addr).filter(|t| t.slots.len() as u64 == g.count && g.element == CType::Void.pointer()) {
+        let value = list(&t.slots, &|s| slot(files, s));
+        return Some((declaration.clone(), format!("{comment}{declaration} = {{{value}}}; // 0x{addr:x}")));
+    }
     let size = u64::from(g.element.size(image.abi.word()));
     let values: Vec<u64> = match relative_table(addr) {
         Some(table) => (0..g.count).map_while(|i| relative_entry(image, table, i)).collect(),
         None => (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect(),
     };
     let last = values.iter().rposition(|v| *v != 0);
-    let one = |v: u64| files.constant(v, &g.element);
+    let one = |v: &u64| files.constant(*v, &g.element);
     let value = match last {
         None => String::new(),
-        Some(_) if g.scalar => format!(" = {}", one(values[0])),
+        Some(_) if g.scalar => format!(" = {}", one(&values[0])),
         Some(last) if g.element == CType::Char => {
             let text: Vec<u8> = values[..=last].iter().map(|v| *v as u8).collect();
             let fits = (last as u64) + 1 < g.count;
@@ -2495,8 +2575,21 @@ fn write_global(files: &Files, addr: u64) -> Option<(String, String)> {
     Some((declaration, definition))
 }
 
-fn list(values: &[u64], one: &dyn Fn(u64) -> String) -> String {
-    let items: Vec<String> = values.iter().map(|v| one(*v)).collect();
+/// One method of the table of a class.
+fn slot(files: &Files, s: &Slot) -> String {
+    match s {
+        Slot::Code(a) => pointer_value(files, *a, &CType::Void.pointer()),
+        Slot::Import(name) => {
+            files.mention_library(name);
+            format!("(void *){}", crate::model::shown(files.cx.program.pack, name))
+        }
+        Slot::Abstract => "NULL /* abstract */".into(),
+        Slot::Empty => "NULL".into(),
+    }
+}
+
+fn list<T>(values: &[T], one: &dyn Fn(&T) -> String) -> String {
+    let items: Vec<String> = values.iter().map(one).collect();
     if items.len() <= 16 {
         return items.join(", ");
     }
@@ -2512,12 +2605,7 @@ fn pointer_value(files: &Files, v: u64, element: &CType) -> String {
             None => {
                 files.missing.borrow_mut().insert(v);
             }
-            Some(name) => match program.pack.header(name) {
-                Some(h) => files.header(h),
-                None => {
-                    files.unknown.borrow_mut().insert(name.clone());
-                }
-            },
+            Some(name) => files.mention_library(name),
         }
         return format!("(void *){}", f.name);
     }

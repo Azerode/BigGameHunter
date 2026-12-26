@@ -3,13 +3,15 @@
 
 use crate::arm64;
 use crate::decompile::switch;
+use crate::guard::{self, Guarded};
 use crate::image::{Abi, Arch, Image, SymbolKind};
+use crate::classes::{self, flow, Classes, Shapes};
 use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
 use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
 use crate::signatures;
-use crate::symbols::{FunctionSymbols, Symbols};
+use crate::symbols::{FunctionSymbols, Symbols, Variable};
 use crate::x64::{decode, Insn, Operand, RBP, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -44,6 +46,7 @@ pub enum Found {
     Symbol,
     Export,
     Described,
+    Table,
     Startup,
     Unwind,
     Called,
@@ -57,6 +60,7 @@ impl Found {
             Found::Symbol => "symbol",
             Found::Export => "export",
             Found::Described => "project tables",
+            Found::Table => "table of a class",
             Found::Startup => "start-up code",
             Found::Unwind => "unwind table",
             Found::Called => "call",
@@ -102,11 +106,24 @@ pub struct Function {
     pub detours: BTreeMap<u64, u64>,
     /// Calls after which errors go to another place of the function, and where.
     pub handlers: BTreeMap<u64, u64>,
+    /// Calls that go through a check of Windows. The code has what they do
+    /// without it.
+    pub guarded: BTreeMap<u64, Guarded>,
     /// Bytes that could not be decoded were reached.
     pub damaged: bool,
 }
 
 impl Function {
+    /// An instruction as it is in the file, with a note when the code goes on as
+    /// if it was another one.
+    pub fn written(&self, addr: u64, insn: &Insn) -> String {
+        match self.guarded.get(&addr) {
+            Some(g) if !g.goes_there => format!("{}  ; only checks the next call", g.written),
+            Some(g) => format!("{}  ; checks, then {insn}", g.written),
+            None => insn.to_string(),
+        }
+    }
+
     pub fn instructions(&self) -> impl Iterator<Item = &Insn> {
         self.code.values()
     }
@@ -137,6 +154,10 @@ pub struct Program {
     pub detection: Detection,
     /// What the program says about its own source.
     pub outline: Option<Outline>,
+    /// What is known about its classes.
+    pub classes: Classes,
+    /// Whole names of functions, as their author wrote them.
+    pub titles: HashMap<u64, String>,
     pub symbols: Symbols,
     pub functions: BTreeMap<u64, Function>,
     /// Names of global variables, with their size when known.
@@ -184,18 +205,25 @@ impl Program {
                 import.name = name.to_string();
             }
         }
-        let symbol_names = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
+        let mut symbol_names: HashMap<u64, String> = image.symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
         let mut unwind_ends: BTreeMap<u64, u64> = image.unwind.iter().copied().collect();
         let parts = image.pieces.iter().copied().collect();
         let mut symbols = Symbols::load(&image);
+        let public = symbols.publics.iter().filter(|p| p.2).map(|p| (p.0, &p.1));
+        for (addr, name) in public.chain(image.exports.iter().map(|e| (e.addr, &e.name))) {
+            symbol_names.entry(addr).or_insert_with(|| name.clone());
+        }
         for (&addr, f) in symbols.functions.iter().filter(|f| f.1.size > 0) {
             unwind_ends.entry(addr).or_insert(addr.saturating_add(f.size));
         }
         symbols.rename(&|name| pack.library_type(name, &image));
         let outline = pack.outline(&image);
+        let classes = Classes::described(pack, &image);
         let mut program = Program {
             image,
             outline,
+            classes,
+            titles: HashMap::new(),
             symbols,
             pack,
             detection,
@@ -217,7 +245,7 @@ impl Program {
         program.has_symbols = !program.symbols.is_empty();
         program.read_project();
         for (&slot, import) in &program.image.imports {
-            program.objects.insert(slot | IMPORTED, (identifier(&import.name), 8));
+            program.objects.insert(slot | IMPORTED, (shown(pack, &import.name), 8));
         }
         program.discover(&signatures);
         program.find_texts();
@@ -384,7 +412,7 @@ impl Program {
                         names.entry(s.addr).or_insert_with(|| s.name.clone());
                     }
                     SymbolKind::Object => {
-                        self.objects.entry(s.addr).or_insert_with(|| (identifier(&s.name), s.size));
+                        self.objects.entry(s.addr).or_insert_with(|| (shown(self.pack, &s.name), s.size));
                     }
                     _ => {}
                 }
@@ -393,7 +421,9 @@ impl Program {
         for (&addr, f) in &self.symbols.functions {
             if self.image.is_code(addr) {
                 add(addr, Found::Symbol);
-                names.entry(addr).or_insert_with(|| f.name.clone());
+                // The encoded name says more than the plain one.
+                let encoded = self.symbol_names.get(&addr).filter(|n| self.pack.readable(n).is_some());
+                names.entry(addr).or_insert_with(|| encoded.unwrap_or(&f.name).clone());
             }
         }
         // Compilers only list some of the data here, so what follows can be anything.
@@ -409,7 +439,7 @@ impl Program {
             } else if !function && self.image.section_at(*addr).is_some_and(|s| !s.exec) {
                 self.objects.entry(*addr).or_insert_with(|| {
                     lone.insert(*addr);
-                    (identifier(name), 0)
+                    (shown(self.pack, name), 0)
                 });
             }
         }
@@ -428,6 +458,10 @@ impl Program {
         if let Some(entry) = self.image.entry {
             add(entry, Found::Entry);
         }
+        for addr in self.classes.functions().filter(|a| self.image.is_code(*a)) {
+            add(addr, Found::Table);
+        }
+        self.name_tables();
         for &(start, _) in &self.image.unwind {
             // Linker stubs have unwind entries that cover many stubs at once.
             if self.image.section_at(start).is_some_and(|s| s.exec && !s.name.starts_with(".plt")) {
@@ -447,6 +481,14 @@ impl Program {
                     let how = starts.entry(addr).or_insert(Found::Startup);
                     *how = (*how).min(Found::Startup);
                 }
+                if self.pack.has_classes() {
+                    self.classes.list = classes::complete(self);
+                }
+                self.name_tables();
+                for addr in self.classes.functions().filter(|a| self.image.is_code(*a)) {
+                    let how = starts.entry(addr).or_insert(Found::Table);
+                    *how = (*how).min(Found::Table);
+                }
                 self.find_parts(&starts);
                 // Starts that were only guessed may lie inside a function that is now whole.
                 starts.retain(|a, how| !self.parts.contains_key(a) && *how != Found::Called);
@@ -457,8 +499,71 @@ impl Program {
             }
             no_return = found;
         }
+        if self.pack.has_classes() {
+            let known = std::mem::take(&mut self.classes);
+            self.classes = classes::find_methods(self, known);
+        }
         self.assign_names(&names);
         self.mark_library();
+        self.find_objects();
+    }
+
+    /// Follows the objects of the classes, and describes them like symbols do.
+    fn find_objects(&mut self) {
+        self.classes.add_missing_tables();
+        self.classes.shapes = Shapes::new(&self.classes);
+        let mut flow = flow::find(self);
+        // Symbols know the names of the fields. Those of the runtime alone do
+        // not count.
+        flow.shown = self.classes.methods.keys().all(|a| self.described(*a).is_none());
+        if flow.shown {
+            let word = self.image.abi.word();
+            for (name, record) in self.classes.records(&flow, &self.symbols, word) {
+                self.symbols.records.entry(name).or_insert(record);
+            }
+            for (&addr, lead) in &flow.globals {
+                let own = self.image.section_at(addr).is_some_and(|s| !s.exec) && !self.image.imports.contains_key(&addr);
+                let start = self.object_containing(addr).unwrap_or(addr);
+                if !own || start != addr || self.symbols.variables.contains_key(&addr) {
+                    continue;
+                }
+                let name = self.objects.entry(addr).or_insert_with(|| (format!("g_{addr:x}"), word.into())).0.clone();
+                self.symbols.variables.insert(addr, Variable { name, t: self.classes.lead_type(lead) });
+            }
+        }
+        self.classes.flow = flow;
+    }
+
+    /// Names the tables of classes, for those without a symbol.
+    fn name_tables(&mut self) {
+        let word = u64::from(self.image.abi.word());
+        for c in &self.classes.list {
+            if let Some(address) = c.described {
+                self.objects.entry(address).or_insert_with(|| (format!("{}_type", c.short), 2 * word));
+            }
+            for t in &c.tables {
+                let around = self.objects.range(..=t.address).next_back().map(|(a, o)| (*a, o.1));
+                match around {
+                    Some((start, _)) if start == t.address => continue,
+                    // Symbols put all the tables of a class together, with what
+                    // comes before each one.
+                    Some((start, size)) if t.address - start < size => drop(self.objects.remove(&start)),
+                    _ => {}
+                }
+                let part = if t.offset == 0 { String::new() } else { format!("_{}", t.offset) };
+                self.objects.insert(t.address, (format!("{}_methods{part}", c.short), t.slots.len() as u64 * word));
+            }
+        }
+    }
+
+    /// The name of a function in the symbols, before it is made readable.
+    pub fn raw_name(&self, addr: u64) -> Option<&str> {
+        self.symbol_names.get(&addr).map(String::as_str)
+    }
+
+    /// Whether a function seems to start at an address.
+    pub fn can_start(&self, addr: u64) -> bool {
+        self.may_start(addr)
     }
 
     /// Names the functions and variables of known libraries.
@@ -733,7 +838,7 @@ impl Program {
         let t = f.instructions().next().filter(|i| i.name == "jmp")?.target().filter(|t| *t != addr)?;
         let target = self.symbols.functions.get(&t).filter(|_| self.functions.contains_key(&t))?;
         let own = self.symbol_names.get(&addr).or_else(|| Some(&self.image.exports.iter().find(|e| e.addr == addr)?.name));
-        own.is_none_or(|n| identifier(n) == target.name).then_some(t)
+        own.is_none_or(|n| shown(self.pack, n) == shown(self.pack, &target.name)).then_some(t)
     }
 
     /// Functions whose address ARM64 code computes.
@@ -775,6 +880,7 @@ impl Program {
             library: known.is_none() && self.recognised.contains_key(&addr),
             returns: false,
             detours: BTreeMap::new(),
+            guarded: BTreeMap::new(),
             handlers: BTreeMap::new(),
             damaged: false,
         };
@@ -801,11 +907,15 @@ impl Program {
                     f.damaged = true;
                     break;
                 }
-                let Some(insn) = self.image.is_code(at).then(|| self.decode(at)).flatten()
+                let Some(mut insn) = self.image.is_code(at).then(|| self.decode(at)).flatten()
                 else {
                     f.damaged = true;
                     break;
                 };
+                if let Some((without, guarded)) = guard::without_check(&self.image, &f.code, &insn) {
+                    insn = without;
+                    f.guarded.insert(at, guarded);
+                }
                 let next = insn.end();
                 let mut follow = !insn.stops();
                 match insn.name {
@@ -924,15 +1034,20 @@ impl Program {
         let (chosen, first): (Vec<u64>, Vec<u64>) = first.into_iter().partition(|a| self.chosen.contains_key(a));
         for addr in chosen.iter().chain(&first).chain(&others) {
             let Some(f) = self.functions.get_mut(addr) else { continue };
-            let mut name = match names.get(addr) {
-                Some(n) => identifier(n),
-                None => match &f.forwards {
-                    Some(import) => identifier(import),
-                    None => match self.outline.as_ref().and_then(|o| o.owner(*addr)) {
+            let method = self.classes.methods.get(addr);
+            let raw = names.get(addr).or(f.forwards.as_ref());
+            if let Some((_, full)) = raw.and_then(|n| self.pack.readable(n)) {
+                self.titles.insert(*addr, full);
+            } else if let Some(m) = method.filter(|_| raw.is_none()) {
+                self.titles.insert(*addr, self.classes.title(m));
+            }
+            let mut name = match (raw, method) {
+                (Some(n), _) => shown(self.pack, n),
+                (None, Some(m)) => identifier(&format!("{}_{}", self.classes.list[m.class].short, m.label)),
+                (None, None) => match self.outline.as_ref().and_then(|o| o.owner(*addr)) {
                         Some(part) => identifier(&format!("{part}_sub_{addr:x}")),
                         None => format!("sub_{addr:x}"),
                     },
-                },
             };
             if f.forwards.is_none() && !used.insert(name.clone()) {
                 name = format!("{name}_{addr:x}");
@@ -1031,6 +1146,11 @@ const KEYWORDS: &[&str] = &[
     "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
     "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while",
 ];
+
+/// The name that the reader sees for a symbol.
+pub fn shown(pack: &dyn LanguagePack, symbol: &str) -> String {
+    pack.readable(symbol).map_or_else(|| identifier(symbol), |r| r.0)
+}
 
 /// Whether a text can be the name of something in C.
 pub fn is_identifier(name: &str) -> bool {

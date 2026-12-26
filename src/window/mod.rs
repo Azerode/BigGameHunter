@@ -9,6 +9,7 @@ mod files;
 mod tests;
 
 use crate::view::{Finding, View};
+use bgh::outline::Line;
 use bgh::packs::MANAGED_SOURCE;
 use bgh::project::Project;
 use code::{Kind, Word};
@@ -123,6 +124,7 @@ enum Tab {
     Features,
     Triggers,
     Forms,
+    Classes,
     Behaviours,
     Search,
     Messages,
@@ -189,6 +191,8 @@ struct App {
     feature: Option<String>,
     /// The page of the forms that is shown.
     form: usize,
+    /// The class that is shown.
+    class: usize,
     page: Page,
     lines: BTreeSet<usize>,
     insns: BTreeSet<u64>,
@@ -232,6 +236,7 @@ impl App {
             listed_for: None,
             feature: None,
             form: 0,
+            class: 0,
             page: Page::Data,
             lines: BTreeSet::new(),
             insns: BTreeSet::new(),
@@ -325,6 +330,7 @@ impl App {
         self.filter.clear();
         self.feature = None;
         self.form = 0;
+        self.class = 0;
         self.wanted.clear();
         self.hits.clear();
         self.listed_for = None;
@@ -428,9 +434,12 @@ impl App {
         } else {
             vec![("program.c".to_string(), d.view.source.clone()), ("program.h".to_string(), d.view.header.clone())]
         };
+        let name = |a: u64| d.function(a).map_or(format!("0x{a:x}"), |f| d.view.functions[f].name.clone());
         if !d.view.forms.is_empty() {
-            let name = |a: u64| d.function(a).map_or(format!("0x{a:x}"), |f| d.view.functions[f].name.clone());
             files.push((crate::commands::FORMS.to_string(), bgh::outline::text(&d.view.forms, &name)));
+        }
+        if !d.view.classes.is_empty() {
+            files.push((crate::commands::CLASSES.to_string(), bgh::outline::text(&d.view.classes, &name)));
         }
         self.error = crate::save(&folder, &files, true).err();
         if self.error.is_none() {
@@ -994,6 +1003,9 @@ impl App {
             if !d.view.forms.is_empty() {
                 ui.selectable_value(&mut self.tab, Tab::Forms, "Forms");
             }
+            if !d.view.classes.is_empty() {
+                ui.selectable_value(&mut self.tab, Tab::Classes, format!("Classes ({})", d.view.classes.len() - 1));
+            }
             ui.selectable_value(&mut self.tab, Tab::Behaviours, format!("Behaviours ({})", d.view.behaviours.len()));
             ui.selectable_value(&mut self.tab, Tab::Search, "Search results");
             let title = if d.warnings.is_empty() { "Program".to_string() } else { format!("Program ({} warnings)", d.warnings.len()) };
@@ -1007,7 +1019,8 @@ impl App {
                 ui.label("No menu, button or exported function was found in this program.");
             }
             Tab::Triggers => findings(ui, d, &d.view.triggers, true, actions),
-            Tab::Forms => forms(ui, d, &mut self.form, actions),
+            Tab::Forms => pages(ui, d, &d.view.forms, &mut self.form, actions),
+            Tab::Classes => pages(ui, d, &d.view.classes, &mut self.class, actions),
             Tab::Behaviours if d.view.behaviours.is_empty() => {
                 ui.label("No behaviour of the list was found. That does not mean that the program is safe.");
             }
@@ -1311,15 +1324,17 @@ fn features(ui: &mut Ui, d: &Document, chosen: &mut Option<String>, actions: &mu
     });
 }
 
-/// The windows of the program on one side, and the chosen one on the other.
-fn forms(ui: &mut Ui, d: &Document, chosen: &mut usize, actions: &mut Vec<Action>) {
-    let Some((_, lines)) = d.view.forms.get(*chosen).or(d.view.forms.first()) else {
-        ui.label("This program does not describe its windows.");
+/// The windows of the program, or its classes, on one side, and the chosen one
+/// on the other.
+fn pages(ui: &mut Ui, d: &Document, all: &[(String, Vec<Line>)], chosen: &mut usize, actions: &mut Vec<Action>) {
+    let Some((_, lines)) = all.get(*chosen).or(all.first()) else {
+        ui.label("This program says nothing about this.");
         return;
     };
     egui::Panel::left("forms").show(ui, |ui| {
-        egui::ScrollArea::vertical().id_salt("titles").auto_shrink(false).show(ui, |ui| {
-            for (i, (title, _)) in d.view.forms.iter().enumerate() {
+        let height = ui.spacing().interact_size.y;
+        egui::ScrollArea::vertical().id_salt("titles").auto_shrink(false).show_rows(ui, height, all.len(), |ui, rows| {
+            for (i, (title, _)) in all.iter().enumerate().skip(rows.start).take(rows.len()) {
                 ui.selectable_value(chosen, i, shortened(title));
             }
         });

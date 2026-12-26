@@ -42,7 +42,7 @@ pub struct Built {
 }
 
 pub fn build(source: &Function, cx: &Context) -> Built {
-    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some() };
+    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some(), methods: source.code.keys().copied().filter(|a| cx.family(*a).is_some()).collect() };
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
@@ -296,6 +296,9 @@ pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
     if abi.is_arm64() {
         return variadic_arm64(source, abi);
     }
+    if abi == Abi::Win64 {
+        return variadic_windows(source);
+    }
     if abi != Abi::SysV {
         return None;
     }
@@ -324,6 +327,56 @@ pub fn variadic_parameters(source: &Function, abi: Abi) -> Option<usize> {
         .take_while(|n| end.is_some_and(|e| saved.get(&registers[last - n]) == Some(&(e - 8 * *n as i64))))
         .count();
     (extra < registers.len()).then_some(registers.len() - extra)
+}
+
+/// Functions for Windows x64 save the registers just before the parameters on
+/// the stack, then only use the address of the first one without a name.
+fn variadic_windows(source: &Function) -> Option<usize> {
+    let registers = int_registers(Abi::Win64);
+    // The place that each register has, from the stack pointer at the start.
+    let home = |at: i64| usize::try_from(at / 8 - 1).ok().filter(|n| at % 8 == 0 && *n < registers.len());
+    let mut known: BTreeMap<u8, i64> = BTreeMap::from([(RSP, 0)]);
+    let mut lowest = 0;
+    let mut saved = [false; 4];
+    let mut read = [false; 4];
+    let mut first = None;
+    for i in source.instructions() {
+        let place = |o: &Operand| match o {
+            Operand::Mem(m) if m.index.is_none() && !m.rip => home(known.get(&m.base?)? + m.disp),
+            _ => None,
+        };
+        match (i.name, &i.operands[..]) {
+            ("mov", [to, Operand::Reg(r)]) if place(to).is_some_and(|n| registers[n] == usize::from(r.num) && r.class == RegClass::Gp && r.size == 8 && !saved[n]) => {
+                saved[place(to)?] = true;
+                continue;
+            }
+            ("lea", [_, from]) => first = first.or(place(from)),
+            (_, all) => all.iter().filter_map(place).for_each(|n| read[n] = true),
+        }
+        let value = match (i.name, &i.operands[..]) {
+            ("push", _) => known.get(&RSP).map(|v| v - 8),
+            ("mov", [_, Operand::Reg(r)]) if r.size == 8 => known.get(&r.num).copied(),
+            ("lea", [_, Operand::Mem(m)]) if m.index.is_none() && !m.rip => m.base.and_then(|b| Some(known.get(&b)? + m.disp)),
+            ("sub", [Operand::Reg(r), Operand::Imm(n)]) => known.get(&r.num).map(|v| v - n),
+            ("add", [Operand::Reg(r), Operand::Imm(n)]) => known.get(&r.num).map(|v| v + n),
+            // The code after the end of a branch has the whole frame.
+            ("ret" | "jmp", _) => Some(lowest),
+            ("cmp" | "test" | "call", _) => continue,
+            _ => None,
+        };
+        let changed = match (i.name, i.operands.first()) {
+            ("push" | "ret" | "jmp", _) => RSP,
+            (_, Some(Operand::Reg(r))) if r.class == RegClass::Gp => r.num,
+            _ => continue,
+        };
+        match value {
+            Some(v) => known.insert(changed, v),
+            None => known.remove(&changed),
+        };
+        lowest = known.get(&RSP).map_or(lowest, |v| lowest.min(*v));
+    }
+    let named = first.filter(|n| *n > 0)?;
+    (saved[named..].iter().all(|s| *s) && read[named..].iter().all(|r| !*r)).then_some(named)
 }
 
 /// ARM64 functions save the registers without testing anything, the general
@@ -369,7 +422,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
         let source = &program.functions[&addr];
-        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false };
+        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new() };
         (0..LOCATIONS).for_each(|n| {
             func.new_var(func.word, Origin::Register(n as u8));
         });
@@ -515,11 +568,13 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             }
             let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
                 let (callee, mut signature, name) = resolve_callee(cx, insn, target, pointer);
-                let cleanup = stackargs::cleanup(cx, source, insn, target, name.as_deref());
+                let cleanup = stackargs::cleanup(cx, source, insn, target.or_else(|| cx.shown_by(cx.family(insn.addr)?)), name.as_deref());
                 let on_x87 = depths.results.contains(&insn.addr);
                 let prepared = if signature.is_none() && abi != Abi::X86 {
-                    let used = |r: usize| insn.operands.iter().any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
-                    int_registers(abi).iter().take_while(|r| written.contains(r) && !used(**r)).count()
+                    // The register that has the address of a check does not count either.
+                    let check = source.guarded.get(&insn.addr).map_or(&[][..], |g| &g.written.operands);
+                    let used = |r: usize| insn.operands.iter().chain(check).any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
+                    int_registers(abi).iter().take_while(|r| written.contains(r) && !used(**r)).count().max(cx.program.classes.flow.objects.contains(&insn.addr).into())
                 } else {
                     0
                 };
@@ -747,7 +802,7 @@ fn resolve_callee(
         return (site.callee(), signature, None);
     }
     let pointer = pointer.unwrap_or(Expr::Unknown(cx.program.image.abi.word(), 0));
-    (Callee::Pointer(Box::new(pointer)), None, None)
+    (Callee::Pointer(Box::new(pointer)), cx.virtual_signature(insn.addr), None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1177,7 +1232,8 @@ fn call_arguments(
 ) {
     let Some(signature) = &p.signature else {
         call.args = int_registers(abi)[..p.prepared].iter().map(|&r| Expr::Var(r)).collect();
-        call.guessed_from = 0;
+        // The object of a virtual call is certain.
+        call.guessed_from = cx.program.classes.flow.objects.contains(&call.site).into();
         return;
     };
     let mut kinds: Vec<(u8, bool)> = signature.params.iter().map(|q| (q.size, q.float)).collect();
