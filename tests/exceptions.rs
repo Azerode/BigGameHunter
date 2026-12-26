@@ -143,3 +143,29 @@ fn the_catches_of_visual_c_are_in_their_function() {
         }
     }
 }
+
+/// What to do for each call is a list that a damaged file can lead back to
+/// itself, wherever it is.
+#[test]
+fn lists_without_end_are_left() {
+    let compiler = if installed("g++") { "g++" } else { return };
+    let file = scratch("exceptions-endless").join("errors.exe");
+    compile(compiler, &["-std=c++17", "-O1"], &source("errors.cpp"), &file).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    let read = |bytes: &[u8]| {
+        let image = bgh::image::Image::load(bytes).unwrap();
+        bgh::packs::select(&image).0.exceptions(&image).regions.len()
+    };
+    let image = bgh::image::Image::load(&bytes).unwrap();
+    // The first table of a program is enough: MinGW has its library after it.
+    let first = image.protected.iter().map(|p| p.data).min().unwrap();
+    let start = &image.bytes_at(first)[..64];
+    let at = bytes.windows(64).position(|w| w == start).unwrap();
+    assert!(read(&bytes) > 0);
+    for i in at..at + 200 {
+        let mut damaged = bytes.clone();
+        // Cleans, then goes one byte back from its second number: to itself.
+        damaged[i..i + 2].copy_from_slice(&[0, 0x7f]);
+        read(&damaged);
+    }
+}

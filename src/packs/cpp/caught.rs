@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 /// Damaged tables can say that they are very long.
 const MOST: u64 = 100_000;
+/// Or lead back to themselves.
+const MOST_ACTIONS: usize = 100;
 
 pub fn read(image: &Image) -> Exceptions {
     let (mut out, mut cleaners) = (Vec::new(), Vec::new());
@@ -80,7 +82,8 @@ fn gnu(image: &Image, p: &Protected) -> Option<Vec<Region>> {
         }
         let mut region = Region { start, end, catches: Vec::new(), cleaning: Some(place) };
         let mut at = action.checked_sub(1).map(|a| actions.wrapping_add(a));
-        while let Some(a) = at.filter(|_| region.catches.len() < 100) {
+        for _ in 0..MOST_ACTIONS {
+            let Some(a) = at else { break };
             let mut c = Cursor { image, at: a };
             let number = c.sleb()?;
             let here = c.at;
@@ -184,10 +187,14 @@ fn join(image: &Image, tries: &[Try], states: &States) -> Vec<Region> {
     // The address where a call returns tells its state, except on ARM64.
     let before = u64::from(image.abi == Abi::Win64);
     let mut out = Vec::new();
+    // No function has so many of both.
+    if tries.len().saturating_mul(states.len()) as u64 > 100 * MOST {
+        return out;
+    }
     for (i, &(start, state)) in states.iter().enumerate() {
         let end = states.get(i + 1).map_or_else(|| image.protected.iter().filter(|p| p.start <= start && start <= p.end).map(|p| p.end + 1).next().unwrap_or(start), |n| n.0);
         // Those inside come first.
-        let catches: Vec<Catch> = tries.iter().filter(|t| t.low <= state && state <= t.high).flat_map(|t| t.catches.clone()).collect();
+        let catches: Vec<Catch> = tries.iter().filter(|t| t.low <= state && state <= t.high).flat_map(|t| t.catches.clone()).take(MOST_ACTIONS).collect();
         if !catches.is_empty() {
             out.push(Region { start: start - before, end: end.saturating_sub(before), catches, cleaning: None });
         }

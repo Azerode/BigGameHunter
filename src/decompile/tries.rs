@@ -91,7 +91,10 @@ fn leave_directly(func: &mut Func) {
         let Term::Try(_, exits) = func.blocks[b].term.clone() else { continue };
         for (i, mut at) in exits.into_iter().enumerate() {
             let mut changes: BTreeMap<VarId, (Expr, Origins)> = BTreeMap::new();
-            while !starts_catch(&func.blocks[at]) {
+            for _ in 0..func.blocks.len() {
+                if starts_catch(&func.blocks[at]) {
+                    break;
+                }
                 for s in &func.blocks[at].stmts {
                     let Stmt::Assign(v, e, from) = s else { continue };
                     let mut e = e.clone();
@@ -208,8 +211,10 @@ fn calls_more(cx: &Context, block: &Block) -> bool {
 /// returns it with the one that has its call now.
 fn place(cx: &Context, func: &mut Func, group: &Group) -> Option<(BlockId, BlockId)> {
     let dom = Dominators::new(func);
-    let first = *group.calls.iter().next()?;
-    let start = group.calls.iter().fold(first, |mut a, &b| {
+    // Nothing leads to some calls any more.
+    let alive = reached(func, &[0], &BTreeSet::new());
+    let calls: Vec<BlockId> = group.calls.intersection(&alive).copied().collect();
+    let start = calls.iter().fold(*calls.first()?, |mut a, &b| {
         while !dom.dominates(a, b) {
             a = dom.idom[a];
         }

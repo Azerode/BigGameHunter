@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Instructions to look at before giving up.
 const MOST_STEPS: usize = 2000;
+/// Instructions that compare the number again, at the start of a `catch`.
+const MOST_TESTS: usize = 100;
 /// Values larger than this are not followed.
 const LARGEST_VALUE: usize = 12;
 
@@ -92,7 +94,9 @@ pub fn received(abi: Abi) -> (VarId, VarId) {
 fn decided(program: &Program, start: u64, mut known: Known, func: &mut Func) -> u64 {
     known.vars.insert(received(program.image.abi).0, Expr::Unknown(func.word, 0));
     let (mut start, mut at) = (start, start);
-    while let Some(insn) = program.decode(at) {
+    // Damaged code can lead back to itself.
+    for _ in 0..MOST_TESTS {
+        let Some(insn) = program.decode(at) else { break };
         let mut lifter = Lifter::new(func).with_image(&program.image);
         let flow = lifter.insn(&insn);
         let stmts = std::mem::take(&mut lifter.stmts);
