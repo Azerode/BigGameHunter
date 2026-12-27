@@ -282,7 +282,7 @@ Somebody who knows a language can add it by reading one page and one example, an
 ### Results of part 5
 
 - **The example.** A program of 75 lines gave 1,320 functions, almost all of the library. With its names, only the 7 of the author are left. Without them, 157 are, and `main` is found with its texts.
-- **Shorter packs.** 180 lines of the four packs that existed are gone.
+- **Shorter packs.** About 160 lines of the four packs that existed are gone.
 - **A gap in the core.** Free Pascal showed that programs which the system always puts at the same address (`-no-pie`, the usual form on Linux until about 2017) lost their texts and variables on x64: `puts((char *)4202500)`. This was true of C too. The eight test programs, made in this form by GCC and Clang at three levels, now give the same results after a new compilation. None of the 48 did before.
 - **Exit test of the phase.** Go and Rust needed new ideas in the core, listed in their parts, and no mention of a language. Free Pascal needed none: what changed in the core for it is the correction above.
 - **Damaged files.** 1,000 damaged Pascal programs, without a crash.
