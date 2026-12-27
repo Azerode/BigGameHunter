@@ -6,7 +6,7 @@
 use super::arm64::select;
 use super::ir::*;
 use super::pairs::{high_half, Half};
-use crate::image::{Format, Image};
+use crate::image::{Arch, Format, Image};
 use crate::x64::*;
 
 pub struct Lifter<'a> {
@@ -19,6 +19,8 @@ pub struct Lifter<'a> {
     addresses: bool,
     /// Same for the end of the last object of a section.
     compares_now: bool,
+    /// The instruction only gives a value to a register.
+    sets_register: bool,
     pub(super) program: Option<&'a Image>,
     /// Number of values on the x87 stack.
     pub depth: u8,
@@ -66,6 +68,7 @@ impl<'a> Lifter<'a> {
             image: None,
             addresses: false,
             compares_now: false,
+            sets_register: false,
             program: None,
             depth: 0,
             truncates: false,
@@ -79,8 +82,9 @@ impl<'a> Lifter<'a> {
 
     /// Shows constants that are addresses of this program as such.
     pub fn with_image(self, image: &'a Image) -> Self {
-        // Below 64 KiB, small numbers would look like addresses.
-        Lifter { program: Some(image), image: Some(image).filter(|i| i.abi.word() == 4 && i.base >= 0x1_0000), ..self }
+        // Below 64 KiB, small numbers would look like addresses. Programs that can
+        // be anywhere in memory start there.
+        Lifter { program: Some(image), image: Some(image).filter(|i| i.arch != Arch::Arm64 && i.base >= 0x1_0000), ..self }
     }
 
     /// Another result of a call, as the bits that its register has.
@@ -101,9 +105,11 @@ impl<'a> Lifter<'a> {
 
     /// A constant, or the address it stands for.
     fn constant(&self, value: i64, size: u8) -> Expr {
-        let address = value as u64 & mask(4);
+        let address = value as u64 & mask(size);
+        // Setting 32 bits of a register clears the others, which is shorter.
+        let fits = size == self.func.word || size == 4 && self.sets_register;
         match self.image {
-            Some(i) if self.addresses && size == 4 && in_section(i, address, self.compares_now) => Expr::Addr(address),
+            Some(i) if self.addresses && fits && in_section(i, address, self.compares_now) => Expr::Addr(address),
             _ => Expr::int(value as u64, size),
         }
     }
@@ -142,7 +148,7 @@ impl<'a> Lifter<'a> {
         }
         if m.disp != 0 || parts.is_empty() {
             parts.push(match self.image {
-                Some(i) if in_section(i, m.disp as u64 & mask(4), m.index.is_some()) => Expr::Addr(m.disp as u64 & mask(4)),
+                Some(i) if in_section(i, m.disp as u64 & mask(self.func.word), m.index.is_some()) => Expr::Addr(m.disp as u64 & mask(self.func.word)),
                 _ => self.word(m.disp as u64),
             });
         }
@@ -214,6 +220,7 @@ impl<'a> Lifter<'a> {
         };
         let value = match (r.class, r.size) {
             (RegClass::Gp, s) if s == word => value,
+            (RegClass::Gp, 4) if matches!(value, Expr::Addr(_)) => value,
             // Writing 32 bits clears the upper half.
             (RegClass::Gp, 4) => Expr::cast(Cast::Zext, 4, 8, value),
             (RegClass::Gp, s) => merged(!mask(s), Expr::cast(Cast::Zext, s, word, value)),
@@ -289,8 +296,9 @@ impl<'a> Lifter<'a> {
         if i.word != 0 {
             return self.arm64(i);
         }
-        self.addresses = matches!(i.name, "mov" | "push" | "cmp" | "add" | "sub");
+        self.addresses = matches!(i.name, "mov" | "movabs" | "push" | "cmp" | "add" | "sub");
         self.compares_now = i.name == "cmp";
+        self.sets_register = matches!(i.name, "mov" | "movabs") && matches!(i.operands.first(), Some(Operand::Reg(_)));
         let size = i.size;
         let op = |n: usize| i.operands.get(n).copied().unwrap_or(Operand::Imm(0));
         match i.name {

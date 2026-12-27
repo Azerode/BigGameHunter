@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 27 December 2026, with the types of Rust.
+Last update: 27 December 2026, with the guide for language packs.
 
 ## Reading programs
 
@@ -22,7 +22,8 @@ Last update: 27 December 2026, with the types of Rust.
 ## Languages
 
 - [ ] Windows that a C or C++ program makes with code, control by control, and those of toolkits such as Qt and GTK. The `Forms` tab shows the dialogs and menus of Windows, the windows of C# programs (Windows Forms and WPF) and the forms of VB6
-- [ ] Language packs added as files, without building the application again
+- [ ] Language packs added as files, without building the application again. The [guide](packs.md) explains how to add one to the source
+- [ ] Other languages, such as Delphi, Swift, Nim or D: their programs are shown as plain C
 
 ## C++ programs
 
@@ -88,6 +89,17 @@ Functions have readable names when the program has symbols. Without them, the pl
 - [ ] About 1 function in 100 has a second result that nothing sets
 - [ ] What gives back the memory at the end of each function (`rust_dealloc`) is still there, although the author did not write it
 - [ ] Programs made for the Microsoft tools: their names are in a PDB file. Only programs without it were tried
+
+## Free Pascal programs
+
+A small pack, made as an example for the guide. Names, constant texts and the start of the program are read, and the library is left out when there are symbols. What is left:
+
+- [ ] Without symbols, the library is not told from the code of the author
+- [ ] Texts and lists that are parameters or variables are only addresses, and the parts of a record are offsets
+- [ ] Classes: their methods have a name, but the tables that describe them are not read, so virtual calls stay addresses
+- [ ] `try`, `except` and `finally` appear as calls to `fpc_setjmp`
+- [ ] Numbers with a fraction that are written on the screen use the old registers of the processor, whose instructions are shown as comments on x64
+- [ ] Tried on x64 Linux only, with version 3.2.2
 
 ## C# programs
 

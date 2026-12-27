@@ -248,3 +248,41 @@ match self {
 - **C, C++ and Go.** No function became incomplete in 15 real programs, and a few became complete: 12 of 570 in Qt's `assistant.exe`, 3 of 395 in `Qt6Core.dll`. The `go` command has the same results as before.
 - **Damaged files.** 600 damaged versions of five builds, without a crash. 20,000 damaged C++ programs showed one fault, older than this part: a table of frames that goes on past the file took 16 seconds, and now takes no time.
 - **Symbols that only have names and lines.** Programs made with the Microsoft tools have such a PDB for the library of Rust. It no longer says that its functions receive nothing.
+
+## Part 5 in detail: pack guide
+
+### Goal
+
+Somebody who knows a language can add it by reading one page and one example, and a test tells what they forgot.
+
+```c
+// Free Pascal, before
+    v1 = P_SHOP_____TOTAL_TITEMS__LONGINT(4391216);
+    fpc_write_text_shortstr(0, v2, 4345944);
+
+// after
+    v6 = shop_total(shop_items);
+    fpc_write_text_shortstr(0, v5, "total ");
+```
+
+### Steps
+
+1. **Answers by default.** Twelve methods of `LanguagePack` had no answer by default, and each pack repeated "as in C". Now only the manifest and the detection are required.
+2. **An example.** Free Pascal: a real language, not in the list of the specification, whose programs are made on any Linux. Its compiler leaves its version, encodes the names, writes the length of the texts, and puts its library in each program. It is close enough to C to stay small.
+3. **A pack that crashes.** The specification asks that the program continues as plain C. The user is told which pack failed.
+4. **A test for all packs.** Manifests, detection of its own language and of no other, names that C accepts, same result twice.
+5. **The guide.** [`docs/packs.md`](../packs.md), from the first look at a program to the tests.
+
+### Limits accepted in this part
+
+- Free Pascal is an example: classes are not described, a list is an address, and texts that a function receives are addresses. Without symbols, its library is not told from the author's code.
+- Delphi has other tables and other names. It is not recognised.
+- Packs are still compiled into the application. Packs as files need a contract without Rust types, which is better written once several languages have tried this one.
+
+### Results of part 5
+
+- **The example.** A program of 75 lines gave 1,320 functions, almost all of the library. With its names, only the 7 of the author are left. Without them, 157 are, and `main` is found with its texts.
+- **Shorter packs.** 180 lines of the four packs that existed are gone.
+- **A gap in the core.** Free Pascal showed that programs which the system always puts at the same address (`-no-pie`, the usual form on Linux until about 2017) lost their texts and variables on x64: `puts((char *)4202500)`. This was true of C too. The eight test programs, made in this form by GCC and Clang at three levels, now give the same results after a new compilation. None of the 48 did before.
+- **Exit test of the phase.** Go and Rust needed new ideas in the core, listed in their parts, and no mention of a language. Free Pascal needed none: what changed in the core for it is the correction above.
+- **Damaged files.** 1,000 damaged Pascal programs, without a crash.

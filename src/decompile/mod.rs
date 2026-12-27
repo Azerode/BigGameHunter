@@ -634,8 +634,8 @@ fn name_global_ends(func: &mut Func, program: &Program) {
 }
 
 /// Compilers can count from `-n` to zero from the end of an array, or from three
-/// with a place before it. Writes such
-/// an access from its start, because something else is at that place.
+/// with a place before it. Writes such an access from its start, because
+/// something else is at that place.
 fn count_from_starts(func: &mut Func, program: &Program) {
     let mut firsts: BTreeMap<VarId, Option<i64>> = BTreeMap::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
@@ -665,7 +665,10 @@ fn count_from_starts(func: &mut Func, program: &Program) {
             let (Expr::Var(v), Some(scale)) = (x, scale) else { return };
             let Some(first) = firsts.get(v).copied().flatten() else { return };
             let begin = at.wrapping_add((first as u64).wrapping_mul(scale));
-            let Some(start) = program.object_containing(begin) else { return };
+            let section = |a| program.image.section_at(a).map(|s| s.addr);
+            // Without a symbol, only the first element tells where the array is.
+            let start = program.object_containing(begin).or(Some(begin).filter(|b| section(*b).is_some() && section(*b) == section(at.wrapping_sub(1))));
+            let Some(start) = start else { return };
             if program.object_containing(at) != Some(start) {
                 **place = Expr::bin(Bin::Add, word, Expr::Addr(start), Expr::int(at.wrapping_sub(start), word));
             }

@@ -10,11 +10,10 @@ mod types;
 
 use super::c::CPack;
 use super::{Detection, LanguagePack, Manifest, CONTRACT};
-use crate::ctype::{CType, Prototype};
+use crate::ctype::Prototype;
 use crate::decompile::ir::VECTOR;
 use crate::image::{Abi, Arch, Convention, Held, Image, Received, Symbol, SymbolKind};
 use crate::model::Program;
-use crate::symbols::LibraryType;
 use code::{Code, Constants, Helper};
 use std::collections::{BTreeMap, BTreeSet};
 use table::{Entry, Table, Version};
@@ -231,41 +230,9 @@ impl LanguagePack for GoPack {
         STOPPING.iter().any(|s| name.starts_with(s)) && !OTHERS.iter().any(|o| name.starts_with(o)) || CPack.never_returns(name)
     }
 
-    fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
-        CPack.prototype(name, image)
-    }
-
     fn role(&self, _: &str, _: &Image) -> Option<Prototype> {
         // `main` receives nothing there.
         None
-    }
-
-    fn rename_call(&self, name: &str, args: &[u64]) -> Option<&'static str> {
-        CPack.rename_call(name, args)
-    }
-
-    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])> {
-        CPack.unchecked(name)
-    }
-
-    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize> {
-        CPack.size_argument(name, pointer)
-    }
-
-    fn extra_arguments(&self, name: &str, known: &[Option<u64>], image: &Image) -> Option<usize> {
-        CPack.extra_arguments(name, known, image)
-    }
-
-    fn header(&self, name: &str) -> Option<&'static str> {
-        CPack.header(name)
-    }
-
-    fn library_object(&self, name: &str) -> Option<(&'static str, CType)> {
-        CPack.library_object(name)
-    }
-
-    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType> {
-        CPack.library_type(name, image)
     }
 
     fn is_runtime(&self, _: &str) -> bool {

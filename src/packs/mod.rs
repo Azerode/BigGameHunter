@@ -5,6 +5,7 @@ mod c;
 mod cpp;
 mod csharp;
 mod go;
+mod pascal;
 mod rust;
 mod vb6;
 
@@ -20,6 +21,7 @@ use crate::model::Program;
 use crate::objects::Meaning;
 use crate::outline::Outline;
 use crate::symbols::{LibraryType, Record};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Version of the `LanguagePack` contract.
 pub const CONTRACT: &str = "1.0";
@@ -68,45 +70,71 @@ pub trait LanguagePack: Sync {
     fn prepare(&self, _image: &mut Image) {}
 
     /// Declaration of a standard library function.
-    fn prototype(&self, name: &str, image: &Image) -> Option<Prototype>;
+    fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
+        c::CPack.prototype(name, image)
+    }
 
     /// Fixed declaration of a function the program itself must define, such as
     /// the one that starts it.
-    fn role(&self, name: &str, image: &Image) -> Option<Prototype>;
+    fn role(&self, name: &str, image: &Image) -> Option<Prototype> {
+        c::CPack.role(name, image)
+    }
 
     /// Shorter way to write a library call with constant arguments.
-    fn rename_call(&self, name: &str, args: &[u64]) -> Option<&'static str>;
+    fn rename_call(&self, name: &str, args: &[u64]) -> Option<&'static str> {
+        c::CPack.rename_call(name, args)
+    }
 
     /// Plain version of a library function with extra checks: its name, and the
     /// positions of the arguments to leave out.
-    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])>;
+    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])> {
+        c::CPack.unchecked(name)
+    }
 
     /// Argument that gives the size of the memory another argument points to.
-    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize>;
+    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize> {
+        c::CPack.size_argument(name, pointer)
+    }
 
     /// Number of arguments a call passes in place of `...`, when the library
     /// decides it. `known` has the value of each declared argument that is constant.
-    fn extra_arguments(&self, name: &str, known: &[Option<u64>], image: &Image) -> Option<usize>;
+    fn extra_arguments(&self, name: &str, known: &[Option<u64>], image: &Image) -> Option<usize> {
+        c::CPack.extra_arguments(name, known, image)
+    }
 
     /// Header that declares a standard library function.
-    fn header(&self, name: &str) -> Option<&'static str>;
+    fn header(&self, name: &str) -> Option<&'static str> {
+        c::CPack.header(name)
+    }
 
     /// Header and type of a variable defined by the standard library.
-    fn library_object(&self, name: &str) -> Option<(&'static str, CType)>;
+    fn library_object(&self, name: &str) -> Option<(&'static str, CType)> {
+        c::CPack.library_object(name)
+    }
 
     /// A structure that a library header declares, by its name in the symbols.
-    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType>;
+    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType> {
+        c::CPack.library_type(name, image)
+    }
 
     /// Functions added by the compiler or the runtime, hidden by default.
-    fn is_runtime(&self, name: &str) -> bool;
+    fn is_runtime(&self, name: &str) -> bool {
+        c::CPack.is_runtime(name)
+    }
 
     /// Calls added by the compiler that change nothing the source can see.
-    fn is_invisible(&self, name: &str) -> bool;
+    fn is_invisible(&self, name: &str) -> bool {
+        c::CPack.is_invisible(name)
+    }
 
-    fn never_returns(&self, name: &str) -> bool;
+    fn never_returns(&self, name: &str) -> bool {
+        c::CPack.never_returns(name)
+    }
 
     /// Finds functions by following the language's start-up code.
-    fn find_functions(&self, program: &Program) -> Vec<(u64, String)>;
+    fn find_functions(&self, program: &Program) -> Vec<(u64, String)> {
+        c::CPack.find_functions(program)
+    }
 
     /// Name for the reader of a library function whose own name is not clear.
     fn shown(&self, _name: &str) -> Option<&'static str> {
@@ -319,17 +347,24 @@ pub fn manifests() -> Vec<Manifest> {
     PACKS.iter().map(|p| p.manifest()).chain(MANAGED.iter().map(|p| p.manifest())).collect()
 }
 
-static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack, &rust::RustPack, &cpp::CppPack, &go::GoPack];
+static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack, &rust::RustPack, &cpp::CppPack, &go::GoPack, &pascal::PascalPack];
+
+/// The pack for a program when no other one can read it.
+static PLAIN: &dyn LanguagePack = &c::CPack;
 
 pub fn all() -> &'static [&'static dyn LanguagePack] {
     PACKS
 }
 
-/// The pack with the best detection score.
+/// The pack with the best detection score. One that crashes does not count.
 pub fn select(image: &Image) -> (&'static dyn LanguagePack, Detection) {
+    if let Some(name) = image.told.abandoned {
+        let evidence = vec![format!("the {name} pack cannot read this program")];
+        return (PLAIN, Detection { score: 0, evidence });
+    }
     let mut best: Option<(&'static dyn LanguagePack, Detection)> = None;
     for &pack in PACKS {
-        let found = pack.detect(image);
+        let Ok(found) = catch_unwind(AssertUnwindSafe(|| pack.detect(image))) else { continue };
         if best.as_ref().is_none_or(|(_, d)| found.score > d.score) {
             best = Some((pack, found));
         }
@@ -337,8 +372,61 @@ pub fn select(image: &Image) -> (&'static dyn LanguagePack, Detection) {
     best.expect("at least one pack is compiled in")
 }
 
+/// Works on a program with the pack of its language, or as plain C when this
+/// crashes: then it also returns the name of the pack.
+pub fn or_plain<T>(image: Image, work: impl Fn(Image) -> T) -> (T, Option<&'static str>) {
+    let name = select(&image).0.manifest().name;
+    if name == PLAIN.manifest().name {
+        return (work(image), None);
+    }
+    let mut spare = image.clone();
+    if let Ok(done) = catch_unwind(AssertUnwindSafe(|| work(image))) {
+        return (done, None);
+    }
+    spare.told.abandoned = Some(name);
+    (work(spare), Some(name))
+}
+
 /// The .NET methods whose source has a part that the compiler took out and that
 /// could not be put back, and why.
 pub fn refused(a: &crate::dotnet::Assembly) -> Vec<(usize, &'static str)> {
     csharp::refused(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that only has a text, which ties it to a language.
+    fn image() -> Image {
+        const TEXT: &[u8] = b"FPC 3.2.2 ";
+        /// Sizes of the header, and of the only entry that says what to load.
+        const HEADER: (u16, u16) = (64, 56);
+        let mut file = b"\x7fELF\x02\x01\x01".to_vec();
+        file.resize(16, 0);
+        let halves = |file: &mut Vec<u8>, all: &[u16]| all.iter().for_each(|v| file.extend(v.to_le_bytes()));
+        let words = |file: &mut Vec<u8>, all: &[u64]| all.iter().for_each(|v| file.extend(v.to_le_bytes()));
+        // A program, for x64, version 1. Then its entry point, and where to read.
+        halves(&mut file, &[2, 62, 1, 0]);
+        words(&mut file, &[0, HEADER.0.into(), 0]);
+        halves(&mut file, &[0, 0, HEADER.0, HEADER.1, 1, 0, 0, 0]);
+        // To load, for reading only: its place, its addresses, its sizes.
+        halves(&mut file, &[1, 0, 4, 0]);
+        let (place, size) = (u64::from(HEADER.0 + HEADER.1), TEXT.len() as u64);
+        words(&mut file, &[place, 0x40_0000, 0x40_0000, size, size, 1]);
+        file.extend(TEXT);
+        Image::load(&file).unwrap()
+    }
+
+    #[test]
+    fn a_pack_that_crashes_leaves_the_program_as_plain_c() {
+        assert_eq!(select(&image()).0.manifest().name, "Free Pascal");
+        let work = |image: Image| {
+            let name = select(&image).0.manifest().name;
+            assert_eq!(name, PLAIN.manifest().name, "this pack crashes");
+            name
+        };
+        assert_eq!(or_plain(image(), work), ("C", Some("Free Pascal")));
+        assert_eq!(or_plain(image(), |i| select(&i).0.manifest().name), ("Free Pascal", None));
+    }
 }

@@ -11,10 +11,7 @@ mod tables;
 
 use super::c::CPack;
 use super::{Detection, LanguagePack, Manifest, CONTRACT};
-use crate::ctype::{CType, Prototype};
 use crate::image::{Format, Image, Symbol, SymbolKind};
-use crate::model::Program;
-use crate::symbols::LibraryType;
 use code::{Constants, Function};
 use places::{Owner, Place};
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,57 +161,9 @@ impl LanguagePack for RustPack {
         names::readable(symbol)
     }
 
-    fn never_returns(&self, name: &str) -> bool {
-        CPack.never_returns(name)
-    }
-
-    fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
-        CPack.prototype(name, image)
-    }
-
-    fn role(&self, name: &str, image: &Image) -> Option<Prototype> {
-        CPack.role(name, image)
-    }
-
-    fn rename_call(&self, name: &str, args: &[u64]) -> Option<&'static str> {
-        CPack.rename_call(name, args)
-    }
-
-    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])> {
-        CPack.unchecked(name)
-    }
-
-    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize> {
-        CPack.size_argument(name, pointer)
-    }
-
-    fn extra_arguments(&self, name: &str, known: &[Option<u64>], image: &Image) -> Option<usize> {
-        CPack.extra_arguments(name, known, image)
-    }
-
-    fn header(&self, name: &str) -> Option<&'static str> {
-        CPack.header(name)
-    }
-
-    fn library_object(&self, name: &str) -> Option<(&'static str, CType)> {
-        CPack.library_object(name)
-    }
-
-    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType> {
-        CPack.library_type(name, image)
-    }
-
-    fn is_runtime(&self, name: &str) -> bool {
-        CPack.is_runtime(name)
-    }
-
     fn is_invisible(&self, name: &str) -> bool {
         // Only there for the linker.
         name.contains("no_alloc_shim_is_unstable") || CPack.is_invisible(name)
-    }
-
-    fn find_functions(&self, program: &Program) -> Vec<(u64, String)> {
-        CPack.find_functions(program)
     }
 
     fn introduction(&self) -> &'static str {
