@@ -11,6 +11,7 @@ pub mod resources;
 pub(crate) use pe::undecorated;
 
 use crate::ctype::CType;
+use crate::machine::{Insn, Operand};
 use crate::symbols::{FunctionSymbols, Record, Variable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -228,6 +229,8 @@ pub struct Told {
     /// Bytes of each constant text, for languages that do not end them with a
     /// zero. When there are some, the others are not texts.
     pub lengths: BTreeMap<u64, u64>,
+    /// Texts that the program has in another form.
+    pub written: BTreeMap<u64, String>,
     /// Functions that belong to a library, which is inside the program, with its
     /// name.
     pub included: BTreeMap<u64, &'static str>,
@@ -245,11 +248,19 @@ pub struct Told {
     /// The same for what the code reads after calls through a pointer, by the
     /// address of the call.
     pub given: BTreeMap<u64, Vec<Returned>>,
+    /// Functions can return two numbers, in the first two registers for results
+    /// of the processor.
+    pub pairs: bool,
+    /// Nothing but its code tells what the functions of the included library
+    /// receive and return.
+    pub silent_library: bool,
     /// Functions that surely have no result.
     pub silent: BTreeSet<u64>,
     /// Places inside routines that clear or copy memory, by where the code
     /// calls them: the size depends on the place.
     pub blocks: BTreeMap<u64, Block>,
+    /// The tables of the program have all its functions.
+    pub complete: bool,
     /// Addresses that the code and the data use: something starts there.
     pub starts: BTreeSet<u64>,
     /// Data that only the library reads, such as descriptions of the types: the
@@ -401,6 +412,52 @@ impl Image {
 
     pub fn is_code(&self, addr: u64) -> bool {
         self.section_at(addr).is_some_and(|s| s.exec)
+    }
+
+    /// The register of a second result, in programs that can have one and that
+    /// use the convention of the processor. On x86, two registers are already one
+    /// number of 64 bits.
+    pub fn second_result(&self) -> Option<usize> {
+        match self.arch {
+            _ if !self.told.pairs => None,
+            Arch::X64 => Some(crate::x64::RDX.into()),
+            Arch::Arm64 => Some(1),
+            _ => None,
+        }
+    }
+
+    /// The instruction at an address.
+    pub fn instruction(&self, at: u64) -> Option<Insn> {
+        if self.arch == Arch::Arm64 {
+            let word = self.read_uint(at, 4).filter(|_| at % 4 == 0)?;
+            return crate::arm64::instruction(word as u32, at);
+        }
+        let mut insn = crate::x64::decode(self.bytes_at(at), at, self.arch == Arch::X64)?;
+        self.follow_table(&mut insn);
+        Some(insn)
+    }
+
+    /// Some compilers reach the functions and the data of the program itself
+    /// through the table for those of other files. The loader fills it once, so
+    /// what it has is as good as a direct address.
+    fn follow_table(&self, insn: &mut Insn) {
+        let slot = match (insn.name, &insn.operands[..]) {
+            ("call" | "jmp", [Operand::Mem(m)]) | ("mov", [Operand::Reg(_), Operand::Mem(m)]) if m.rip && m.size == 8 => m.disp as u64,
+            _ => return,
+        };
+        let filled = self.pointers.contains(&slot) && !self.imports.contains_key(&slot);
+        if !filled || self.section_at(slot).is_none_or(|s| s.name != ".got") {
+            return;
+        }
+        let Some(value) = self.read_uint(slot, 8).filter(|v| self.section_at(*v).is_some()) else { return };
+        match &mut insn.operands[..] {
+            [Operand::Mem(_)] if self.is_code(value) => insn.operands = vec![Operand::Target(value)],
+            [_, Operand::Mem(m)] => {
+                insn.name = "lea";
+                (m.disp, m.size) = (value as i64, 0);
+            }
+            _ => {}
+        }
     }
 
     /// Bytes stored in the file from `addr` to the end of its section.

@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 27 December 2026, with the types of Go.
+Last update: 27 December 2026, with the functions of Rust.
 
 ## Reading programs
 
@@ -22,7 +22,6 @@ Last update: 27 December 2026, with the types of Go.
 ## Languages
 
 - [ ] Windows that a C or C++ program makes with code, control by control, and those of toolkits such as Qt and GTK. The `Forms` tab shows the dialogs and menus of Windows, the windows of C# programs (Windows Forms and WPF) and the forms of VB6
-- [ ] Rust: its programs are still shown as if a C compiler had made them
 - [ ] Language packs added as files, without building the application again
 
 ## C++ programs
@@ -71,6 +70,20 @@ Functions have their name, file, line, parameters and results, constant texts en
 - [ ] Texts of one letter whose length is not next to them can appear as `&g_b94d8`
 - [ ] C code inside a Go program (`cgo`) is read with the way of Go to call functions
 - [ ] Names scrambled on purpose, for instance by `garble`
+
+## Rust programs
+
+Functions have readable names when the program has symbols. Without them, the places of the errors give the file and the line. Constant texts end where they should, `println!` and `format!` show what the author wrote, and most of the library is left out. What is left, in the order of the [plan](plans/phase-7.md):
+
+- [ ] Texts and slices: they are still an address and a length, and a list (`Vec`) is three numbers
+- [ ] Structures, enumerations such as `Option` and `Result`, and calls to the methods of a trait: they appear as numbers, tests of a number, and addresses read from a table
+- [ ] Without symbols, the types of the author have no name: Rust does not describe them in the program
+- [ ] Without symbols, generic functions of the library made for the types of the author cannot be told from the author's. `ripgrep` then has 6,244 functions instead of 3,577
+- [ ] Without symbols, a few functions of the author can be taken for the library: 2 of 3,577 in `ripgrep`, 61 of 2,236 in `just`
+- [ ] Before Rust 1.93, `println!` keeps the pieces between the values, which appear as a table of texts
+- [ ] About 1 function in 100 has a second result that nothing sets
+- [ ] What gives back the memory at the end of each function (`rust_dealloc`) is still there, although the author did not write it
+- [ ] Programs made for the Microsoft tools: their names are in a PDB file. Only programs without it were tried
 
 ## C# programs
 

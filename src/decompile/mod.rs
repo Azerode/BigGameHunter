@@ -49,7 +49,7 @@ pub(crate) use stackargs::removed;
 
 use crate::arm64::{Op, LAST};
 use crate::ctype::{CType, Prototype};
-use crate::image::{Abi, Format};
+use crate::image::{Image, Abi, Format};
 use crate::model::{Function, Program};
 use crate::objects::{is_variant, VARIANT_SIZE};
 use crate::x64::Insn;
@@ -418,8 +418,9 @@ impl<'a> Decompiler<'a> {
                 }
             }
         }
-        let bodies = in_parallel(&order, |addr| body(&cx, addr, &[]));
-        for (addr, _) in order.iter().zip(&bodies).filter(|b| b.1.is_none()) {
+        let own: Vec<u64> = order.iter().copied().filter(|a| !program.functions[a].library).collect();
+        let bodies = in_parallel(&own, |addr| body(&cx, addr, &[]));
+        for (addr, _) in own.iter().zip(&bodies).filter(|b| b.1.is_none()) {
             failed.insert(*addr);
         }
         cx.signatures.retain(|addr, _| !failed.contains(addr));
@@ -691,7 +692,9 @@ pub(crate) fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync
 /// Functions to decompile, called functions before their callers.
 fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
     let own: Vec<&Function> = program.own_functions().collect();
-    let own_set: BTreeSet<u64> = own.iter().map(|f| f.addr).collect();
+    let read = program.image.told.silent_library;
+    let library = program.functions.values().filter(|f| read && f.library && f.forwards.is_none() && program.behind(f.addr).is_none());
+    let read_set: BTreeSet<u64> = own.iter().copied().chain(library).map(|f| f.addr).collect();
     let roots: Vec<u64> =
         own.iter().map(|f| f.addr).filter(|a| only.is_none_or(|o| o.contains(a))).collect();
     let mut seen: BTreeSet<u64> = BTreeSet::new();
@@ -707,7 +710,7 @@ fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
                 Some(t) => vec![t],
                 None => program.classes.flow.calls.get(&i.addr).map_or(Vec::new(), |c| program.classes.reached(*c).to_vec()),
             });
-            targets.filter(|t| own_set.contains(t)).collect()
+            targets.filter(|t| read_set.contains(t)).collect()
         };
         let mut stack = vec![(root, callees(root))];
         while let Some((a, left)) = stack.last_mut() {
@@ -770,12 +773,17 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let shared = abi == Abi::X86 || int_registers(abi).first() == Some(&0);
     if shared && !decided {
         if let Some(&eax) = received.get(&0) {
-            forget_returned(&mut func, eax);
+            forget_returned(&mut func, 0, eax);
         }
+    }
+    // So can a parameter and the second result. A function that has nothing to
+    // give there leaves the register alone.
+    if let Some(&second) = cx.program.image.second_result().and_then(|r| received.get(&r)) {
+        forget_returned(&mut func, several::SECOND, second);
     }
     // Those on the stack are already what the function returns.
     if cx.program.image.told.returned.is_empty() {
-        set_return_values(&mut func, returns.unwrap_or(provisional), &more, abi);
+        set_return_values(&mut func, returns.unwrap_or(provisional), &more, &cx.program.image);
     }
     for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
         func.vars[v].param = Some(i);
@@ -1217,9 +1225,9 @@ fn used_results(cx: &Context, func: &Func) -> Vec<(u64, Returns)> {
     out
 }
 
-/// A function that leaves the result register alone does not return what it
-/// held before.
-fn forget_returned(func: &mut Func, first: VarId) {
+/// A function that leaves the register of a result alone does not return what it
+/// held before. `place` is the one of the result in what the function returns.
+fn forget_returned(func: &mut Func, place: usize, first: VarId) {
     let word = func.word;
     let uses = func.use_counts();
     let mut returned: BTreeMap<VarId, usize> = BTreeMap::new();
@@ -1231,7 +1239,7 @@ fn forget_returned(func: &mut Func, first: VarId) {
     for b in &mut func.blocks {
         // Functions with results on the stack can have none.
         let Term::Return(values) = &mut b.term else { continue };
-        if let Some(value) = values.first_mut() {
+        if let Some(value) = values.get_mut(place) {
             clear(value, &mut returned);
         }
     }
@@ -1250,12 +1258,12 @@ fn forget_returned(func: &mut Func, first: VarId) {
 }
 
 /// Keeps the one value the function really returns.
-fn set_return_values(func: &mut Func, returns: Returns, more: &[Extra], abi: Abi) {
+fn set_return_values(func: &mut Func, returns: Returns, more: &[Extra], image: &Image) {
     let word = func.word;
     for b in &mut func.blocks {
         if let Term::Return(values) = &mut b.term {
             let (rax, xmm0) = (values[0].clone(), values[1].clone());
-            let others = several::returned(values, more, abi);
+            let others = several::returned(values, more, image);
             *values = match returns {
                 Returns::Nothing | Returns::Unknown => Vec::new(),
                 Returns::Int(8) if word == 4 => {

@@ -193,6 +193,7 @@ impl LanguagePack for GoPack {
         told.lengths.retain(|a, _| !told.internal.iter().any(|r| (r.0..r.1).contains(a)));
         told.clears = true;
         told.starts = constants.into_starts();
+        told.complete = true;
         let described = table::reader(image).map(|r| r.read_all(&entries));
         let (types, symbols) = described.unwrap_or_default();
         told.types = types;

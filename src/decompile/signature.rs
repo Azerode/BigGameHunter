@@ -82,10 +82,13 @@ pub fn result_address(abi: Abi) -> Option<usize> {
 }
 
 /// Registers that can hold results, for conventions with several of them.
-pub fn result_registers(abi: Abi) -> Vec<usize> {
+pub fn result_registers(image: &Image) -> Vec<usize> {
     /// Functions with more are not worth looking at every call.
     const FLOATS: usize = 4;
-    abi.own().map_or(Vec::new(), |c| c.general.iter().copied().chain((VECTOR..VECTOR + c.floats).take(FLOATS)).collect())
+    if let Some(second) = image.second_result() {
+        return vec![0, second];
+    }
+    image.abi.own().map_or(Vec::new(), |c| c.general.iter().copied().chain((VECTOR..VECTOR + c.floats).take(FLOATS)).collect())
 }
 
 pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {

@@ -404,8 +404,11 @@ impl Inference<'_> {
                     self.object_sizes[i].push((size, float));
                 }
                 if let Some(t) = value.filter(|t| t.is_pointer() || is_variant(t)) {
-                    let both = self.objects[i].pointer.as_ref().and_then(|old| self.cx.program.classes.common_type(old, &t));
-                    self.objects[i].pointer = Some(both.unwrap_or(t));
+                    let object = &mut self.objects[i];
+                    let both = object.pointer.as_ref().and_then(|old| self.cx.program.classes.common_type(old, &t));
+                    // An object can have functions next to other values.
+                    object.mixed |= object.pointer.as_ref().is_some_and(|old| (*old == CType::Function) != (t == CType::Function));
+                    object.pointer = Some(if object.mixed { CType::Void.pointer() } else { both.unwrap_or(t) });
                 }
             }
             return;

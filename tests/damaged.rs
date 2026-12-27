@@ -178,6 +178,38 @@ fn damaged_go_programs_never_crash() {
     });
 }
 
+/// The names of Rust, the places of its errors, the tables of its types and the
+/// lengths of its texts.
+#[test]
+fn damaged_rust_programs_never_crash() {
+    let dir = common::scratch("damaged-rust");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust/shop.rs");
+    let mut originals: Vec<(Vec<u8>, Vec<(usize, usize)>)> = Vec::new();
+    let named = &["-O", "-Csymbol-mangling-version=v0"][..];
+    let targets = [(None, named), (Some("i686-pc-windows-gnu"), &["-O", "-Cstrip=symbols"][..]), (Some("aarch64-unknown-linux-gnu"), &["-O", "-Cstrip=symbols"][..])];
+    for (n, (target, flags)) in targets.into_iter().enumerate() {
+        let file = dir.join(format!("{n}.exe"));
+        if !common::compile_rust(target, flags, &source, &file) {
+            continue;
+        }
+        let bytes = std::fs::read(file).unwrap();
+        let image = Image::load(&bytes).unwrap();
+        const CONSTANTS: &[&str] = &[".rodata", ".rdata", ".data.rel.ro", ".eh_frame", ".pdata"];
+        let sections = image.sections.iter().filter(|s| CONSTANTS.contains(&s.name.as_str()) && s.data.len() > 64);
+        let place = |s: &[u8]| bytes.windows(64).position(|w| w == &s[..64]).map(|at| (at, at + s.len()));
+        let mut areas: Vec<(usize, usize)> = sections.filter_map(|s| place(&s.data)).collect();
+        // The names, where there are some.
+        areas.extend(bytes.windows(4).position(|w| w == b"_RNv").map(|at| (at, at + 20_000)));
+        assert!(!areas.is_empty());
+        originals.push((bytes, areas));
+    }
+    let known = |image: &Image| bgh::packs::select(image).0.manifest().name == "Rust";
+    try_damaged(&dir, originals.len(), 60, &|i, r| {
+        let (bytes, areas) = &originals[i];
+        Image::load(&damage(bytes, areas, r)).ok().filter(known).map(|i| (i, Project::default()))
+    });
+}
+
 #[test]
 fn damaged_symbols_never_crash() {
     let Some(cc) = common::compiler() else { return };

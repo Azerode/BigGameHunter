@@ -70,6 +70,31 @@ pub fn compile_go([system, processor]: [&str; 2], flags: &[&str], source: &Path,
     true
 }
 
+pub fn rustc() -> String {
+    std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into())
+}
+
+/// Makes a Rust program for this system, or for another one. Returns `false`,
+/// with a message, when the library or the linker for it is not installed.
+pub fn compile_rust(target: Option<&str>, flags: &[&str], source: &Path, out: &Path) -> bool {
+    let mut rustc = Command::new(rustc());
+    rustc.args(["--edition=2021", "-Awarnings"]).args(flags).arg("-o").args([out, source]);
+    if let Some(target) = target {
+        rustc.args(["--target", target]);
+        if target.starts_with("aarch64") {
+            rustc.arg("-Clinker=aarch64-linux-gnu-gcc");
+        }
+    }
+    let done = rustc.output().unwrap();
+    let errors = String::from_utf8_lossy(&done.stderr);
+    if target.is_some() && (errors.contains("E0463") || errors.contains("linker") && errors.contains("not found")) {
+        eprintln!("skipped: cannot make Rust programs for {target:?}");
+        return false;
+    }
+    assert!(done.status.success(), "{target:?}: {errors}");
+    true
+}
+
 /// The headers of the MinGW compiler for x64 also describe the other systems.
 const WINDOWS_HEADERS: &str = "/usr/x86_64-w64-mingw32/include";
 

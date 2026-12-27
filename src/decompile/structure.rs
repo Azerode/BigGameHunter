@@ -26,6 +26,9 @@ pub enum Node {
     Return(Option<Expr>, Origins),
     Goto(BlockId),
     Label(BlockId),
+    /// The call before never returns. Only there while the blocks are put
+    /// together.
+    Stop,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +173,7 @@ pub fn structure_with(func: &Func, exits: &Exits) -> Vec<Node> {
     }
     let labels = builder.labels;
     tidy(&mut nodes, &labels);
+    without_stops(&mut nodes);
     nodes
 }
 
@@ -262,6 +266,7 @@ impl Builder<'_> {
                 out.push(Node::Try(body, catches));
             }
             Term::Try(t, _) => out.extend(self.jump(*t, first, place)),
+            Term::Stop if !out.is_empty() => out.push(Node::Stop),
             Term::Switch(..) | Term::Stop => {}
         }
         self.append_merges(&mut out, &merges, next, place);
@@ -446,7 +451,7 @@ impl Builder<'_> {
 /// True when execution never reaches the end of these statements.
 fn ends(nodes: &[Node]) -> bool {
     match nodes.last() {
-        Some(Node::Break | Node::Continue | Node::Return(..) | Node::Goto(_)) => true,
+        Some(Node::Break | Node::Continue | Node::Return(..) | Node::Goto(_) | Node::Stop) => true,
         Some(Node::If(_, a, b, _)) => ends(a) && ends(b),
         Some(Node::Try(a, list)) => ends(a) && list.iter().all(|c| ends(&c.body)),
         _ => false,
@@ -476,6 +481,26 @@ fn make_if(c: Expr, mut a: Vec<Node>, mut b: Vec<Node>, from: &Origins) -> Vec<N
         return out;
     }
     vec![Node::If(c, a, b, from.clone())]
+}
+
+/// Takes out the marks after the calls that never return.
+fn without_stops(nodes: &mut Vec<Node>) {
+    nodes.retain(|n| !matches!(n, Node::Stop));
+    for n in nodes {
+        match n {
+            Node::If(_, a, b, _) => {
+                without_stops(a);
+                without_stops(b);
+            }
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => without_stops(a),
+            Node::Switch(_, cases, _) => cases.iter_mut().for_each(|c| without_stops(&mut c.body)),
+            Node::Try(a, list) => {
+                without_stops(a);
+                list.iter_mut().for_each(|c| without_stops(&mut c.body));
+            }
+            _ => {}
+        }
+    }
 }
 
 pub fn count_gotos(nodes: &[Node]) -> usize {
