@@ -146,6 +146,38 @@ fn damaged_exceptions_never_crash() {
     try_damaged(&dir, originals.len(), 1000, &|i, r| Image::load(&damage(&originals[i], &areas[i], r)).ok().map(|i| (i, Project::default())));
 }
 
+/// The function table of Go leads to names, files, and descriptions of the
+/// parameters.
+#[test]
+fn damaged_go_programs_never_crash() {
+    let dir = common::scratch("damaged-go");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go/shop.go");
+    let mut originals: Vec<(Vec<u8>, Vec<(usize, usize)>)> = Vec::new();
+    for target in [["linux", "amd64"], ["windows", "386"], ["linux", "arm64"]] {
+        let file = dir.join(format!("{}.exe", target[1]));
+        if !common::compile_go(target, &["-ldflags=-s -w"], &source, &file) {
+            return;
+        }
+        let bytes = std::fs::read(file).unwrap();
+        // The start of the table, then the place that leads to all the others.
+        let header = |b: &[u8]| b[1..6] == [0xff, 0xff, 0xff, 0, 0] && b[0] == 0xf1 && matches!(b[6..8], [1 | 4, 4 | 8]);
+        let table = bytes.windows(8).position(header).unwrap();
+        let image = Image::load(&bytes).unwrap();
+        let home = image.sections.iter().find(|s| s.data.windows(8).any(|w| header(w) && w == &bytes[table..table + 8])).unwrap();
+        let addr = home.addr + home.data.windows(8).position(header).unwrap() as u64;
+        let word = usize::from(image.abi.word());
+        let module = bytes.windows(word).position(|w| w == &addr.to_le_bytes()[..word]).unwrap();
+        originals.push((bytes, vec![(table, table + 128), (table, table + 200_000), (module, module + 400)]));
+    }
+    // Most of the time goes into programs that are no longer known as Go, which
+    // the other tests damage enough.
+    let known = |image: &Image| bgh::packs::select(image).1.score > 0 && bgh::packs::select(image).0.manifest().name == "Go";
+    try_damaged(&dir, originals.len(), 150, &|i, r| {
+        let (bytes, areas) = &originals[i];
+        Image::load(&damage(bytes, areas, r)).ok().filter(known).map(|i| (i, Project::default()))
+    });
+}
+
 #[test]
 fn damaged_symbols_never_crash() {
     let Some(cc) = common::compiler() else { return };
@@ -376,6 +408,9 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         let file = dir.join(format!("case{i}"));
         std::fs::write(&file, format!("seed {seed}")).unwrap();
         let start = Instant::now();
+        // A program that contains a library can have two thousand functions, and
+        // damage can hide that they belong to it.
+        let functions = AtomicUsize::new(0);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some((image, project)) = make(i % originals, &mut r) else { return Vec::new() };
             if image.dotnet.is_some() {
@@ -408,12 +443,13 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
             drop(bgh::features::forms::windows(&program, &triggers).map(|o| o.pages()));
             drop(bgh::classes::text::pages(&program));
             drop(program.outline.iter().map(|o| outline::text(&o.pages(), &|a| a.to_string())).collect::<Vec<String>>());
+            functions.store(output.functions.len(), Ordering::Relaxed);
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
         }));
         let problem = match result {
             Err(_) => "crash".to_string(),
             Ok(lost) if !lost.is_empty() => format!("cannot decompile {lost:?}"),
-            Ok(_) if start.elapsed() > Duration::from_secs(20) => "too slow".to_string(),
+            Ok(_) if start.elapsed() > Duration::from_secs(20) + Duration::from_millis(20) * functions.load(Ordering::Relaxed) as u32 => "too slow".to_string(),
             Ok(_) => {
                 std::fs::remove_file(&file).unwrap();
                 continue;

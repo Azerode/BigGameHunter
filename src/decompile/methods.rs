@@ -53,7 +53,7 @@ impl Context<'_> {
             (Returns::Nothing | Returns::Unknown, b) => b,
             (a, _) => a,
         });
-        Some(Signature { params, returns, variadic: false, prototype: None })
+        Some(Signature { params, returns, variadic: false, more: None, prototype: None })
     }
 
     /// Type of an argument of a virtual call.

@@ -212,7 +212,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new() };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new(), passed: Default::default() };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -847,8 +847,9 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
             };
             let v = *v;
             let nodes = value.nodes();
-            // What a `catch` receives stays at its start.
-            let caught = matches!(value, Expr::Call(c) if matches!(c.callee, Callee::Caught(_)));
+            // What a `catch` receives stays at its start, and the other results of
+            // a call after it.
+            let caught = matches!(value, Expr::Call(c) if matches!(c.callee, Callee::Caught(_) | Callee::Result(_)));
             if caught || counts[v] != 1 || in_phi[v] || nodes > MAX_INLINE {
                 i += 1;
                 continue;
@@ -1674,7 +1675,7 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new() };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new(), passed: Default::default() };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;

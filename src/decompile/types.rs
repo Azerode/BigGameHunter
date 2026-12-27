@@ -258,7 +258,7 @@ impl Inference<'_> {
                 Callee::Address(a) => self.shared.results.get(a).cloned(),
                 Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
                 Callee::Pointer(_) => self.cx.virtual_result(c.site, self.shared).filter(|t| *t != CType::Void),
-                Callee::Member { .. } | Callee::Same | Callee::Caught(_) | Callee::Throw { .. } => None,
+                Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } => None,
             },
             Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
                 let a = self.type_of(a).filter(|t| t.is_pointer());

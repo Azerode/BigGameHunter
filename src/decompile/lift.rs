@@ -3,6 +3,7 @@
 //! At this stage variables 0 to `LOCATIONS` are the registers themselves.
 //! Later steps give each assignment its own variable.
 
+use super::arm64::select;
 use super::ir::*;
 use super::pairs::{high_half, Half};
 use crate::image::{Format, Image};
@@ -80,6 +81,22 @@ impl<'a> Lifter<'a> {
     pub fn with_image(self, image: &'a Image) -> Self {
         // Below 64 KiB, small numbers would look like addresses.
         Lifter { program: Some(image), image: Some(image).filter(|i| i.abi.word() == 4 && i.base >= 0x1_0000), ..self }
+    }
+
+    /// Another result of a call, as the bits that its register has.
+    pub fn result(&mut self, site: u64, e: super::signature::Extra) -> Expr {
+        let v = self.other_result(site, e);
+        let bits = if e.float() { Expr::cast(Cast::FloatToBits, e.size, e.size, Expr::Var(v)) } else { Expr::Var(v) };
+        Expr::cast(Cast::Zext, e.size, 8, bits)
+    }
+
+    /// The variable that receives another result of a call.
+    pub fn other_result(&mut self, site: u64, e: super::signature::Extra) -> VarId {
+        let v = self.func.new_var(e.size, Origin::Temp);
+        self.func.vars[v].float = e.float();
+        let call = Call { site, callee: Callee::Result(e.register), args: Vec::new(), types: Vec::new(), guessed_from: 0, size: e.size, float: e.float(), result: None };
+        self.stmts.push(Stmt::Assign(v, Expr::Call(Box::new(call)), Origins::default()));
+        v
     }
 
     /// A constant, or the address it stands for.
@@ -257,7 +274,7 @@ impl<'a> Lifter<'a> {
                 _ => {}
             }
         }
-        if matches!(i.name, "cpuid" | "rdtsc" | "syscall" | "xlat" | "cmpxchg" | "cmpxchg8b" | "lods") {
+        if matches!(i.name, "cpuid" | "rdtsc" | "syscall" | "xlat" | "cmpxchg8b" | "lods") {
             for r in [RAX, RCX, RDX, RBX] {
                 if i.name == "cpuid" || r == RAX || (r == RDX && i.name == "rdtsc") {
                     self.set(r as usize, Expr::Unknown(self.func.word, 0));
@@ -508,6 +525,29 @@ impl<'a> Lifter<'a> {
                 self.write(&op(1), old.clone());
                 self.flags(FlagOp::Add, size, old, add, sum);
             }
+            "rcr" if matches!(op(1), Operand::Imm(1)) => {
+                let a = self.read(&op(0), size);
+                let carry = Expr::cast(Cast::Zext, 1, size, self.cond(2));
+                let high = Expr::bin(Bin::Shl, size, carry, Expr::int(u64::from(size) * 8 - 1, size));
+                let half = Expr::bin(Bin::Shr, size, a, Expr::int(1, size));
+                let value = self.temp(Expr::bin(Bin::Or, size, high, half));
+                self.write(&op(0), value);
+                self.set(FLAGS, Expr::Unknown(1, 0));
+            }
+            "cmpxchg" => {
+                let old = self.read(&op(0), size);
+                let old = self.temp(old);
+                let wanted = Reg { class: RegClass::Gp, num: RAX, size };
+                let wanted_value = self.read_reg(&wanted);
+                let expected = self.temp(wanted_value);
+                let new = self.read(&op(1), size);
+                let same = Expr::bin(Bin::Eq, size, expected.clone(), old.clone());
+                let value = self.temp(select(same, new, old.clone(), size));
+                self.write(&op(0), value);
+                self.write_reg(&wanted, old.clone());
+                let difference = Expr::bin(Bin::Sub, size, expected.clone(), old.clone());
+                self.flags(FlagOp::Sub, size, expected, old, difference);
+            }
             "stos" | "movs" => self.string(i),
             "j" => {
                 let c = self.cond(i.cond.unwrap_or(0));
@@ -638,6 +678,20 @@ impl<'a> Lifter<'a> {
         self.set(RDI as usize, self.after(to, bytes));
         if repeated {
             self.set(RCX as usize, self.word(0));
+        }
+    }
+
+    /// The routines of some languages for the same thing.
+    pub fn block(&mut self, b: &crate::image::Block) {
+        let word = self.func.word;
+        let to = self.temp(Expr::bin(Bin::Add, word, Expr::Var(b.to), Expr::int(b.by as u64, word)));
+        let size = self.word(b.size);
+        match b.from {
+            Some(from) => {
+                let from = self.temp(Expr::Var(from));
+                self.intrinsic("memcpy", vec![to, from, size]);
+            }
+            None => self.intrinsic("memset", vec![to, Expr::int(0, 4), size]),
         }
     }
 

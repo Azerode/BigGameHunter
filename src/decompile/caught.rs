@@ -76,7 +76,7 @@ impl Known {
 
 /// Every register, without a value yet.
 pub fn registers(word: u8) -> Func {
-    let mut func = Func { addr: 0, word, blocks: Vec::new(), vars: Vec::new(), named: Default::default(), widths: Default::default(), inputs: Default::default(), maps: Vec::new(), loose: false, methods: Default::default(), caught: Vec::new() };
+    let mut func = Func { addr: 0, word, blocks: Vec::new(), vars: Vec::new(), named: Default::default(), widths: Default::default(), inputs: Default::default(), maps: Vec::new(), loose: false, methods: Default::default(), caught: Vec::new(), passed: Default::default() };
     for n in 0..LOCATIONS {
         func.new_var(if n < VECTOR { word } else if n == FLAGS { 1 } else { 8 }, Origin::Register(n as u8));
     }

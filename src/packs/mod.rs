@@ -4,6 +4,7 @@
 mod c;
 mod cpp;
 mod csharp;
+mod go;
 mod vb6;
 
 use crate::classes::Class;
@@ -60,6 +61,10 @@ pub trait LanguagePack: Sync {
 
     /// Estimates whether the program uses this language.
     fn detect(&self, image: &Image) -> Detection;
+
+    /// Adds to the image what the tables of the language say: how functions call
+    /// each other, their names, their texts. Comes before everything else.
+    fn prepare(&self, _image: &mut Image) {}
 
     /// Declaration of a standard library function.
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype>;
@@ -313,7 +318,7 @@ pub fn manifests() -> Vec<Manifest> {
     PACKS.iter().map(|p| p.manifest()).chain(MANAGED.iter().map(|p| p.manifest())).collect()
 }
 
-static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack, &cpp::CppPack];
+static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack, &cpp::CppPack, &go::GoPack];
 
 pub fn all() -> &'static [&'static dyn LanguagePack] {
     PACKS

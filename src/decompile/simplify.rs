@@ -1229,7 +1229,7 @@ mod tests {
 
     fn func() -> Func {
         let var = Var { size: 4, float: false, origin: Origin::Temp, param: None };
-        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4], named: Default::default(), widths: Default::default(), inputs: Default::default(), maps: Vec::new(), loose: false, methods: Default::default(), caught: Vec::new() }
+        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4], named: Default::default(), widths: Default::default(), inputs: Default::default(), maps: Vec::new(), loose: false, methods: Default::default(), caught: Vec::new(), passed: Default::default() }
     }
 
     fn check(mut e: Expr, expected: Expr) {

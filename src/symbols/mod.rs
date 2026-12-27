@@ -10,7 +10,7 @@ pub use inflate::{inflate, zlib};
 pub use pdb::{build as pdb_build, managed_locals, ManagedLocal};
 
 use crate::ctype::CType;
-use crate::image::{Image, Reader};
+use crate::image::{Image, Reader, Received};
 use std::collections::{BTreeMap, HashMap};
 
 /// Name under which an image keeps the content of its PDB file.
@@ -57,6 +57,9 @@ pub struct FunctionSymbols {
     pub size: u64,
     pub result: Option<CType>,
     pub params: Vec<Variable>,
+    /// The results, for the languages that can have several. Compilers leave out
+    /// some: nothing here does not mean that there are none.
+    pub outputs: Option<Vec<Variable>>,
     pub variadic: bool,
     /// Variables kept on the stack.
     pub locals: Vec<Local>,
@@ -94,6 +97,35 @@ pub enum FrameBase {
     StackPointer,
 }
 
+/// More parts than this do not fit in registers.
+const MOST_PARTS: usize = 64;
+
+/// Adds the parts of a value. `false` when they cannot be told.
+fn parts(records: &BTreeMap<String, Record>, v: &Variable, depth: usize, out: &mut Vec<Variable>) -> bool {
+    if depth > 8 || out.len() > MOST_PARTS {
+        return false;
+    }
+    match &v.t {
+        CType::Record(name) => {
+            let Some(r) = records.get(name).filter(|r| !r.union) else { return false };
+            r.fields.iter().enumerate().all(|(n, f)| {
+                // The first part has the name of the whole: it is often the address
+                // of what matters.
+                let name = if n == 0 || v.name.is_empty() { v.name.clone() } else { format!("{}_{}", v.name, f.name) };
+                f.bits.is_none() && parts(records, &Variable { name, t: f.t.clone() }, depth + 1, out)
+            })
+        }
+        CType::Array(_, 0) => true,
+        CType::Array(t, 1) => parts(records, &Variable { name: v.name.clone(), t: (**t).clone() }, depth + 1, out),
+        CType::Array(..) => false,
+        CType::Void => false,
+        _ => {
+            out.push(v.clone());
+            true
+        }
+    }
+}
+
 impl Symbols {
     /// None, for a system whose addresses have this size.
     pub fn for_words_of(word: u8) -> Symbols {
@@ -114,6 +146,21 @@ impl Symbols {
 
     pub fn is_empty(&self) -> bool {
         self.functions.is_empty() && self.variables.is_empty() && self.records.is_empty()
+    }
+
+    /// Cuts parameters and results into the parts that machine code handles, for
+    /// functions that receive each part of a structure on its own.
+    pub fn split(&mut self, received: &BTreeMap<u64, Vec<Received>>) {
+        for (addr, f) in &mut self.functions {
+            let parts = |list: &[Variable]| {
+                let mut out = Vec::new();
+                let whole = list.iter().all(|v| parts(&self.records, v, 0, &mut out));
+                whole.then_some(out)
+            };
+            f.outputs = parts(f.outputs.as_deref().unwrap_or_default());
+            f.result = f.outputs.as_ref().map(|o| o.first().map_or(CType::Void, |v| v.t.clone()));
+            f.params = parts(&f.params).filter(|p| received.get(addr).is_some_and(|r| r.len() == p.len())).unwrap_or_default();
+        }
     }
 
     /// Replaces the names of structures that a language already names.
@@ -339,5 +386,32 @@ impl Names {
             }
         };
         (if i == 0 { name } else { format!("{name}_{}", i + 1) }, new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_cut_into_their_parts() {
+        let number = CType::Int(8, true);
+        let field = |name: &str, offset, t: &CType| Field { name: name.into(), offset, t: t.clone(), bits: None };
+        let slice = Record { union: false, size: 24, fields: vec![field("array", 0, &number.clone().pointer()), field("len", 8, &number), field("cap", 16, &number)] };
+        let received = |count| BTreeMap::from([(1, vec![Received { place: crate::image::Held::General(0), size: 8 }; count])]);
+        let split = |count| {
+            let list = |name: &str| Variable { name: name.into(), t: CType::Record("list".into()) };
+            let f = FunctionSymbols { params: vec![list("items")], outputs: Some(vec![Variable { name: "sum".into(), t: number.clone() }, list("rest")]), ..FunctionSymbols::default() };
+            let mut s = Symbols { records: BTreeMap::from([("list".into(), slice.clone())]), functions: BTreeMap::from([(1, f)]), ..Symbols::default() };
+            s.split(&received(count));
+            s.functions.remove(&1).unwrap()
+        };
+        let names = |list: &[Variable]| list.iter().map(|v| v.name.clone()).collect::<Vec<_>>().join(" ");
+        let f = split(3);
+        assert_eq!(names(&f.params), "items items_len items_cap");
+        assert_eq!(names(&f.outputs.unwrap()), "sum rest rest_len rest_cap");
+        assert_eq!(f.result, Some(number.clone()));
+        // The code receives something else.
+        assert!(split(2).params.is_empty());
     }
 }

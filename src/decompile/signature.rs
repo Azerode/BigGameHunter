@@ -2,7 +2,7 @@
 
 use super::ir::*;
 use crate::ctype::{CType, Prototype};
-use crate::image::Abi;
+use crate::image::{Abi, Held, Image, Received, Returned};
 use crate::objects::{is_variant, VARIANT_SIZE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +11,9 @@ pub enum Place {
     Register(usize),
     /// Position on the stack, counted in slots of one address after the return address.
     Stack(usize),
+    /// Not a place: the address where the caller wants the result that is in
+    /// this register. The C has it after the parameters.
+    Result(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,8 +30,24 @@ pub struct Signature {
     pub params: Vec<Param>,
     pub returns: Option<Returns>,
     pub variadic: bool,
+    /// Results after the first one, once they are decided, when the convention
+    /// has several.
+    pub more: Option<Vec<Extra>>,
     /// Declared types, for library functions and functions with a fixed role.
     pub prototype: Option<Prototype>,
+}
+
+/// A result after the first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extra {
+    pub register: usize,
+    pub size: u8,
+}
+
+impl Extra {
+    pub fn float(self) -> bool {
+        self.register >= VECTOR
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,12 +68,24 @@ pub fn int_registers(abi: Abi) -> &'static [usize] {
         // Only `fastcall` and `thiscall` functions, and those that a compiler
         // only calls from the same file, use registers.
         Abi::X86 => &[0, 2, 1],
+        Abi::Own(c) => c.general,
     }
 }
 
-/// Register that receives the address of a large result.
+/// Register with an address that comes before the parameters: the place of a
+/// large result, or the variables of the function around this one.
 pub fn result_address(abi: Abi) -> Option<usize> {
-    abi.is_arm64().then_some(8)
+    match abi {
+        Abi::Own(c) => Some(c.outer),
+        _ => abi.is_arm64().then_some(8),
+    }
+}
+
+/// Registers that can hold results, for conventions with several of them.
+pub fn result_registers(abi: Abi) -> Vec<usize> {
+    /// Functions with more are not worth looking at every call.
+    const FLOATS: usize = 4;
+    abi.own().map_or(Vec::new(), |c| c.general.iter().copied().chain((VECTOR..VECTOR + c.floats).take(FLOATS)).collect())
 }
 
 pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {
@@ -62,21 +93,30 @@ pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {
         Abi::SysV | Abi::Arm64 | Abi::WinArm64 => VECTOR..VECTOR + 8,
         Abi::Win64 => VECTOR..VECTOR + 4,
         Abi::X86 => VECTOR..VECTOR + 3,
+        Abi::Own(c) => VECTOR..VECTOR + c.floats,
     }
 }
 
 /// Registers a call may change.
 pub fn clobbered(abi: Abi) -> Vec<usize> {
+    if let Abi::Own(c) = abi {
+        let vectors = if c.arm64 { 32 } else { 16 };
+        let all = (0..VECTOR + vectors).chain(VECTOR_HIGH..VECTOR_HIGH + vectors).chain([FLAGS]);
+        // There are 16 general registers on x64.
+        return all.filter(|r| !c.kept.contains(r) && (c.arm64 || !(16..VECTOR).contains(r))).collect();
+    }
     let mut out: Vec<usize> = match abi {
         Abi::SysV => vec![0, 1, 2, 6, 7, 8, 9, 10, 11],
         Abi::Win64 => vec![0, 1, 2, 8, 9, 10, 11],
         Abi::X86 => vec![0, 1, 2],
+        Abi::Own(_) => Vec::new(),
         Abi::Arm64 | Abi::WinArm64 => (0..=18).filter(|&r| r != 4).chain([30, 31]).collect(),
     };
     let vectors = match abi {
         Abi::SysV => 16,
         Abi::Win64 => 6,
         Abi::X86 => 8,
+        Abi::Own(_) => 0,
         Abi::Arm64 | Abi::WinArm64 => 32,
     };
     // Functions keep the lower half of registers 8 to 15 on ARM64.
@@ -103,11 +143,19 @@ pub fn places(abi: Abi, kinds: &[(u8, bool)]) -> Vec<Place> {
                 ints += 1;
                 Place::Register(int_registers(abi)[ints - 1])
             }
+            Abi::Own(c) if float && vectors < c.floats => {
+                vectors += 1;
+                Place::Register(VECTOR + vectors - 1)
+            }
+            Abi::Own(c) if !float && ints < c.general.len() => {
+                ints += 1;
+                Place::Register(c.general[ints - 1])
+            }
             Abi::X86 => {
                 stack += usize::from(size.max(1).div_ceil(4));
                 Place::Stack(stack - usize::from(size.max(1).div_ceil(4)))
             }
-            Abi::SysV | Abi::Arm64 | Abi::WinArm64 => {
+            Abi::SysV | Abi::Arm64 | Abi::WinArm64 | Abi::Own(_) => {
                 stack += 1;
                 Place::Stack(stack - 1)
             }
@@ -116,7 +164,36 @@ pub fn places(abi: Abi, kinds: &[(u8, bool)]) -> Vec<Place> {
     out
 }
 
+/// The first of the numbers for results that are not in registers.
+const ON_STACK: usize = 16;
+
+/// Results that a function leaves on the stack: the first one, and the others.
+/// Those have a number in place of a register.
+pub fn stacked(results: &[Returned]) -> (Returns, Vec<Extra>) {
+    let first = results.first().map_or(Returns::Nothing, |r| if r.float { Returns::Float(r.size) } else { Returns::Int(r.size) });
+    // Places are few enough for numbers to stay in their range.
+    let number = |n: usize, r: &Returned| if r.float { VECTOR + n } else { ON_STACK + n };
+    let others = results.iter().take(MOST_STACKED).enumerate().skip(1);
+    (first, others.map(|(n, r)| Extra { register: number(n, r), size: r.size }).collect())
+}
+
+/// Results on the stack that are followed.
+pub const MOST_STACKED: usize = 12;
+
 impl Signature {
+    /// What the tables of the program say about the parameters of a function.
+    pub fn from_tables(params: &[Received], abi: Abi) -> Signature {
+        let one = |p: &Received| {
+            let (place, float) = match p.place {
+                Held::General(n) => (Place::Register(*int_registers(abi).get(n)?), false),
+                Held::Float(n) => (Place::Register(float_registers(abi).nth(n)?), true),
+                Held::Stack(n) => (Place::Stack(n), false),
+            };
+            Some(Param { place, size: p.size, float, extent: None })
+        };
+        Signature { params: params.iter().filter_map(one).collect(), ..Signature::default() }
+    }
+
     pub fn from_prototype(p: Prototype, abi: Abi) -> Signature {
         let word = abi.word();
         // The four words of a variant can be on the stack.
@@ -132,7 +209,18 @@ impl Signature {
             CType::Float(s) => Returns::Float(*s),
             t => Returns::Int(t.size(word)),
         });
-        Signature { params, returns, variadic: p.variadic, prototype: Some(p) }
+        Signature { params, returns, variadic: p.variadic, more: None, prototype: Some(p) }
+    }
+}
+
+impl Signature {
+    /// Sets the results that the tables of the program put on the stack.
+    pub fn set_stacked(&mut self, image: &Image, addr: u64) {
+        if image.told.returned.is_empty() || self.prototype.is_some() {
+            return;
+        }
+        let (first, others) = stacked(image.told.returned.get(&addr).map_or(&[], |r| r));
+        (self.returns, self.more) = (Some(first), Some(others));
     }
 }
 

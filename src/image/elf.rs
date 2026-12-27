@@ -154,6 +154,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         dotnet: None,
         resources: Default::default(),
         texts: BTreeMap::new(),
+        told: Default::default(),
     };
 
     load_sections(&elf, &mut image, sh_offset, sh_size, sh_count, sh_names);

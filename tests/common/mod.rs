@@ -55,6 +55,21 @@ pub fn compile(compiler: &str, flags: &[&str], source: &Path, out: &Path) -> Res
     if done.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&done.stderr).into_owned()) }
 }
 
+/// Makes a Go program for a system and a processor, named as Go does. Returns
+/// `false`, with a message, when Go is not installed.
+pub fn compile_go([system, processor]: [&str; 2], flags: &[&str], source: &Path, out: &Path) -> bool {
+    let mut go = Command::new("go");
+    go.args(["build", "-trimpath"]).args(flags).arg("-o").args([out, source]);
+    // Without C code, it needs no other compiler for any of them.
+    go.envs([("GOOS", system), ("GOARCH", processor), ("CGO_ENABLED", "0"), ("GO111MODULE", "off"), ("GOTOOLCHAIN", "local"), ("GOFLAGS", "")]);
+    let Ok(done) = go.output() else {
+        eprintln!("skipped: Go is not installed");
+        return false;
+    };
+    assert!(done.status.success(), "{system} {processor}: {}", String::from_utf8_lossy(&done.stderr));
+    true
+}
+
 /// The headers of the MinGW compiler for x64 also describe the other systems.
 const WINDOWS_HEADERS: &str = "/usr/x86_64-w64-mingw32/include";
 

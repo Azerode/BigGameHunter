@@ -26,6 +26,7 @@ mod optimize;
 mod pairs;
 mod reactions;
 mod records;
+mod several;
 mod signature;
 mod simplify;
 mod split;
@@ -68,6 +69,9 @@ pub struct Context<'a> {
     calls: imports::Calls,
     /// Global variables that always have an object, with its class.
     instances: BTreeMap<u64, usize>,
+    /// For conventions with several results, those that the program reads after
+    /// its calls to each function.
+    asked: BTreeMap<u64, BTreeSet<usize>>,
 }
 
 /// Signature of a library function.
@@ -103,6 +107,44 @@ fn position(abi: Abi, place: Place) -> Option<u8> {
 }
 
 impl Context<'_> {
+    /// What the tables of the program say about the parameters of a function.
+    fn told(&self, addr: u64) -> Option<Signature> {
+        let image = &self.program.image;
+        let mut out = image.told.received.get(&addr).map(|p| Signature::from_tables(p, image.abi))?;
+        out.set_stacked(image, addr);
+        Some(out)
+    }
+
+    /// The same for a function of a library, with the results that the program
+    /// uses.
+    fn of_library(&self, addr: u64) -> Option<Signature> {
+        let told = self.told(addr);
+        let more = several::of_library(self, addr);
+        if told.is_none() && more.is_none() {
+            return None;
+        }
+        let told = told.unwrap_or_default();
+        Some(Signature { more: told.more.or(more), ..told })
+    }
+
+    /// The same, with what the code also reads: it is right when they differ.
+    fn received_with(&self, addr: u64, f: &Facts) -> Vec<Param> {
+        let Some(told) = self.told(addr) else { return f.params.clone() };
+        let mut params = told.params;
+        for p in &mut params {
+            p.extent = f.params.iter().find(|q| q.place == p.place).and_then(|q| q.extent);
+        }
+        let outer = result_address(self.program.image.abi).map(Place::Register);
+        for p in &f.params {
+            if Some(p.place) == outer {
+                params.insert(0, p.clone());
+            } else if self.program.image.abi.own().is_none() && params.iter().all(|q| q.place != p.place) {
+                params.push(p.clone());
+            }
+        }
+        params
+    }
+
     fn library(&self, name: &str) -> Option<Signature> {
         library(self.program, name)
     }
@@ -276,6 +318,10 @@ struct Facts {
     /// The upper half of a 64-bit result is computed as well.
     wide_result: bool,
     ends_with_nop: bool,
+    /// For conventions with several results: what is in each register at the
+    /// end, and which results of other functions are used.
+    prepared: Vec<several::Prepared>,
+    read: Vec<several::Read>,
     /// Calls whose result is used, with its kind.
     used_results: Vec<(u64, Returns)>,
 }
@@ -311,7 +357,8 @@ impl<'a> Decompiler<'a> {
     pub fn new(program: &'a Program, only: Option<&BTreeSet<u64>>) -> Decompiler<'a> {
         let order = callees_first(program, only);
         let changes = build::changed_registers(program, &order);
-        let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new() };
+        let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new(), asked: BTreeMap::new() };
+        cx.asked = several::asked(&cx);
         cx.instances = objects::instances(&cx, order.iter().map(|a| &program.functions[a]));
         for addr in &order {
             let mut found = imports::through_pointers(&cx, &program.functions[addr]);
@@ -332,7 +379,7 @@ impl<'a> Decompiler<'a> {
                 continue;
             };
             let signature = cx.described(addr, &f).unwrap_or_else(|| {
-                Signature { params: f.params.clone(), returns: Some(own_result(&f)), variadic: f.variadic, prototype: None }
+                Signature { params: cx.received_with(addr, &f), returns: Some(own_result(&f)), variadic: f.variadic, more: None, prototype: None }
             });
             cx.signatures.insert(addr, signature);
             facts.insert(addr, f);
@@ -342,10 +389,19 @@ impl<'a> Decompiler<'a> {
             for (addr, s) in cx.signatures.iter().filter(|s| s.1.prototype.is_some()) {
                 returns.insert(*addr, s.returns.unwrap_or(Returns::Nothing));
             }
+            for (addr, more) in several::decide(&cx, &facts, &mut returns) {
+                if let Some(s) = cx.signatures.get_mut(&addr) {
+                    s.more = Some(more);
+                }
+            }
             for (addr, r) in &returns {
                 if let Some(s) = cx.signatures.get_mut(addr) {
                     s.returns = Some(*r);
                 }
+            }
+            for (addr, s) in &mut cx.signatures {
+                s.set_stacked(&program.image, *addr);
+                returns.extend(s.returns.map(|r| (*addr, r)));
             }
             if round == 0 {
                 let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied(), &[]).1);
@@ -354,8 +410,9 @@ impl<'a> Decompiler<'a> {
                         failed.insert(*addr);
                         continue;
                     };
+                    let params = cx.received_with(*addr, &f);
                     if let Some(s) = cx.signatures.get_mut(addr).filter(|s| s.prototype.is_none()) {
-                        s.params = f.params.clone();
+                        s.params = params;
                     }
                     facts.insert(*addr, f);
                 }
@@ -686,6 +743,8 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     if cx.x87_results.get(&source.addr) == Some(&true) {
         float_result.size = Some(8);
     }
+    let prepared = several::prepared(cx, &func, &entries);
+    let more = cx.signatures.get(&source.addr).and_then(|s| s.more.clone()).unwrap_or_default();
     let wide_result = abi == Abi::X86 && result_leaves(cx, &func, 2, cx.program.image.got).size.is_some();
 
     // Mark received values, so that later steps can recognise them.
@@ -707,13 +766,17 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     let provisional = if float_result.size.is_some() { Returns::Float(8) } else { Returns::Int(abi.word()) };
     // The first parameter and the result share a register.
     // Once callers show that there is a result, it may be that parameter.
-    let decided = matches!(returns, Some(Returns::Int(_))) && abi.is_arm64();
-    if abi == Abi::X86 || abi.is_arm64() && !decided {
+    let decided = matches!(returns, Some(Returns::Int(_))) && abi != Abi::X86;
+    let shared = abi == Abi::X86 || int_registers(abi).first() == Some(&0);
+    if shared && !decided {
         if let Some(&eax) = received.get(&0) {
             forget_returned(&mut func, eax);
         }
     }
-    set_return_values(&mut func, returns.unwrap_or(provisional));
+    // Those on the stack are already what the function returns.
+    if cx.program.image.told.returned.is_empty() {
+        set_return_values(&mut func, returns.unwrap_or(provisional), &more, abi);
+    }
     for (i, &v) in received.values().chain(on_stack.values()).enumerate() {
         func.vars[v].param = Some(i);
     }
@@ -723,6 +786,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
             let v = match p.place {
                 Place::Register(r) => received.get(&r),
                 Place::Stack(n) => on_stack.get(&n),
+                Place::Result(_) => None,
             };
             func.widths.extend(v.map(|v| (*v, p.size)));
         }
@@ -749,7 +813,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         let v = match known.and_then(|s| s.params.get(*i)).map(|p| p.place) {
             Some(Place::Register(r)) => received.get(&r),
             Some(Place::Stack(n)) => on_stack.get(&n),
-            None => None,
+            Some(Place::Result(_)) | None => None,
         };
         if let Some(&v) = v {
             if *value == reactions::COMMAND {
@@ -760,11 +824,12 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     }
     optimize::optimize(&mut func, &cx.program.image);
     let passed_on: Vec<Option<VarId>> = int_registers(abi).iter().map(|r| received.get(r).copied()).collect();
-    drop_guessed_arguments(&mut func, &passed_on);
+    let exact = abi.own().is_some() || !cx.program.image.told.returned.is_empty();
+    drop_guessed_arguments(&mut func, &passed_on, exact);
     tries::known_methods(cx, &mut func);
     optimize::optimize(&mut func, &cx.program.image);
     // Loops hide some of them until the values around them are gone.
-    if drop_guessed_arguments(&mut func, &passed_on) {
+    if drop_guessed_arguments(&mut func, &passed_on, exact) {
         optimize::optimize(&mut func, &cx.program.image);
     }
 
@@ -781,6 +846,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
                 param_vars.push(match p.place {
                     Place::Register(r) => received.get(&r).copied(),
                     Place::Stack(n) => on_stack.get(&n).copied(),
+                    Place::Result(_) => None,
                 });
             }
             params = s.params.clone();
@@ -795,6 +861,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
                 let var = match place {
                     Place::Register(r) => received.get(&r).copied(),
                     Place::Stack(n) => on_stack.get(&n).copied(),
+                    Place::Result(_) => None,
                 };
                 let float = matches!(place, Place::Register(r) if r >= VECTOR) || var.is_some_and(|v| func.vars[v].float);
                 let saved = built.save_order.iter().find(|s| Place::Register(s.0) == place).map(|s| s.1);
@@ -820,9 +887,11 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         float_result,
         wide_result,
         ends_with_nop: ends_with_nop(source),
+        prepared,
+        read: if known.is_none() { several::read(cx, &func) } else { Vec::new() },
         used_results,
     };
-    let body = Body {
+    let mut body = Body {
         addr: source.addr,
         part: None,
         func,
@@ -833,6 +902,10 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         objects: built.objects,
         locals: built.locals,
     };
+    if known.is_some() {
+        several::settle(&mut body.func);
+        several::write(&mut body, &more, &cx.program.image);
+    }
     (body, facts)
 }
 
@@ -1136,6 +1209,8 @@ fn used_results(cx: &Context, func: &Func) -> Vec<(u64, Returns)> {
         }
         if !matches!(b.term, Term::Return(_)) {
             b.term.exprs().into_iter().for_each(|e| look(e, &result, false));
+        } else {
+            b.term.exprs().into_iter().flat_map(Expr::arguments).for_each(|e| look(e, &result, false));
         }
     }
     out
@@ -1153,8 +1228,10 @@ fn forget_returned(func: &mut Func, first: VarId) {
         _ => {}
     };
     for b in &mut func.blocks {
-        if let Term::Return(values) = &mut b.term {
-            clear(&mut values[0], &mut returned);
+        // Functions with results on the stack can have none.
+        let Term::Return(values) = &mut b.term else { continue };
+        if let Some(value) = values.first_mut() {
+            clear(value, &mut returned);
         }
     }
     let mut done: BTreeSet<VarId> = BTreeSet::new();
@@ -1172,11 +1249,12 @@ fn forget_returned(func: &mut Func, first: VarId) {
 }
 
 /// Keeps the one value the function really returns.
-fn set_return_values(func: &mut Func, returns: Returns) {
+fn set_return_values(func: &mut Func, returns: Returns, more: &[Extra], abi: Abi) {
     let word = func.word;
     for b in &mut func.blocks {
         if let Term::Return(values) = &mut b.term {
             let (rax, xmm0) = (values[0].clone(), values[1].clone());
+            let others = several::returned(values, more, abi);
             *values = match returns {
                 Returns::Nothing | Returns::Unknown => Vec::new(),
                 Returns::Int(8) if word == 4 => {
@@ -1187,13 +1265,14 @@ fn set_return_values(func: &mut Func, returns: Returns) {
                     vec![Expr::cast(Cast::BitsToFloat, s, s, Expr::cast(Cast::Trunc, 8, s, xmm0))]
                 }
             };
+            values.extend(others);
         }
     }
 }
 
 /// Removes guessed arguments that turn out to have no known value, or that are
 /// only what the registers held when the function started.
-fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>]) -> bool {
+fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>], exact: bool) -> bool {
     // Around a loop, a register can hold either of those.
     let phis: Vec<&Phi> = func.blocks.iter().flat_map(|b| &b.phis).collect();
     let mut leftovers: BTreeSet<VarId> = phis.iter().map(|p| p.var).collect();
@@ -1219,7 +1298,8 @@ fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>]) -> bool 
             if let Expr::Call(c) = e {
                 let first = c.args.iter().enumerate().skip(c.guessed_from).position(|(i, a)| {
                     // Hardened functions lost up to three arguments, so positions may differ.
-                    let untouched = matches!(a, Expr::Var(v) if passed_on.iter().skip(i).take(4).any(|p| *p == Some(*v)));
+                    // Exact conventions only count what the code just put there.
+                    let untouched = !exact && matches!(a, Expr::Var(v) if passed_on.iter().skip(i).take(4).any(|p| *p == Some(*v)));
                     let leftover = matches!(a, Expr::Var(v) if leftovers.contains(v));
                     untouched || leftover || a.any(&mut |a| matches!(a, Expr::Unknown(..)))
                 });

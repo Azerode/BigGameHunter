@@ -73,11 +73,40 @@ pub enum Abi {
     Arm64,
     /// ARM64 on Windows.
     WinArm64,
+    /// The one of a language, which its pack describes.
+    Own(&'static Convention),
+}
+
+/// How the functions of a language call each other, when it is not like those of
+/// the system. Registers are locations, see `decompile::ir`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Convention {
+    pub arm64: bool,
+    /// Registers of the parameters that are not floating point numbers, in
+    /// order. The results use the same ones.
+    pub general: &'static [usize],
+    /// Number of vector registers for parameters, from the first one. The
+    /// results use the same ones.
+    pub floats: usize,
+    /// Registers that calls leave alone.
+    pub kept: &'static [usize],
+    /// Registers that are always zero when a function starts.
+    pub zeros: &'static [usize],
+    /// Register that always leads to the data of the current thread.
+    pub thread: usize,
+    /// Register that leads to the variables of the function around it, for a
+    /// function defined inside another one.
+    pub outer: usize,
 }
 
 impl Abi {
     pub fn is_arm64(self) -> bool {
-        matches!(self, Abi::Arm64 | Abi::WinArm64)
+        matches!(self, Abi::Arm64 | Abi::WinArm64 | Abi::Own(Convention { arm64: true, .. }))
+    }
+
+    /// The convention of a language.
+    pub fn own(self) -> Option<&'static Convention> {
+        if let Abi::Own(c) = self { Some(c) } else { None }
     }
 
     /// Whether system calls and C types are those of 64-bit Windows.
@@ -92,7 +121,7 @@ impl Abi {
 
     /// Size of the C type `long`, in bytes.
     pub fn long(self) -> u8 {
-        if matches!(self, Abi::SysV | Abi::Arm64) { 8 } else { 4 }
+        if matches!(self, Abi::SysV | Abi::Arm64 | Abi::Own(_)) { 8 } else { 4 }
     }
 }
 
@@ -187,6 +216,83 @@ pub struct Image {
     /// Constant texts of two bytes per character that the code uses, when only
     /// the language of the program tells where they are.
     pub texts: BTreeMap<u64, String>,
+    /// What the pack of the language found in the tables of the program.
+    pub told: Told,
+}
+
+/// What the tables of some languages say about the code.
+#[derive(Debug, Clone, Default)]
+pub struct Told {
+    /// Bytes of each constant text, for languages that do not end them with a
+    /// zero. When there are some, the others are not texts.
+    pub lengths: BTreeMap<u64, u64>,
+    /// Functions that belong to a library, which is inside the program, with its
+    /// name.
+    pub included: BTreeMap<u64, &'static str>,
+    /// Tests that the compiler added and that the source does not have: the
+    /// address of each jump, and whether to follow it.
+    pub decided: BTreeMap<u64, bool>,
+    /// The parameters that functions receive.
+    pub received: BTreeMap<u64, Vec<Received>>,
+    /// The results of functions that leave them on the stack, after their
+    /// parameters. When there are some, the functions that are not here have none.
+    pub returned: BTreeMap<u64, Vec<Returned>>,
+    /// The same for what the code reads after calls through a pointer, by the
+    /// address of the call.
+    pub given: BTreeMap<u64, Vec<Returned>>,
+    /// Functions that surely have no result.
+    pub silent: BTreeSet<u64>,
+    /// Places inside routines that clear or copy memory, by where the code
+    /// calls them: the size depends on the place.
+    pub blocks: BTreeMap<u64, Block>,
+    /// Addresses that the code and the data use: something starts there.
+    pub starts: BTreeSet<u64>,
+    /// Data that only the library reads, such as descriptions of the types: the
+    /// start and the end.
+    pub internal: Vec<(u64, u64)>,
+    /// The compiler clears every variable before the source sets it.
+    pub clears: bool,
+    /// Where functions come from: a file and a line, for the reader.
+    pub origins: BTreeMap<u64, String>,
+}
+
+/// A parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Received {
+    pub place: Held,
+    /// In bytes.
+    pub size: u8,
+}
+
+/// What a routine that clears or copies memory does from one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Block {
+    /// The register with the address where to write, and what to add to it.
+    pub to: usize,
+    pub by: i64,
+    /// The register with the address of what to copy. Without it, the routine
+    /// writes zeros.
+    pub from: Option<usize>,
+    pub size: u64,
+}
+
+/// A result on the stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Returned {
+    /// Bytes after the first parameter.
+    pub at: u16,
+    pub size: u8,
+    pub float: bool,
+}
+
+/// Where a parameter is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    General(usize),
+    Float(usize),
+    /// Position on the stack, counted in slots of one address after the return
+    /// address.
+    Stack(usize),
 }
 
 impl Image {

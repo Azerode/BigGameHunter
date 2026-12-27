@@ -266,16 +266,16 @@ impl Outgoing {
 
     /// Sizes of the values written side by side from `from` upwards, for a call
     /// to a function nothing is known about.
-    pub fn prepared(&self, from: i64, limit: Option<usize>) -> Vec<u8> {
+    pub fn prepared(&self, from: i64, limit: Option<usize>, word: u8) -> Vec<u8> {
         let mut out = Vec::new();
         let mut at = from;
         while let Some(w) = self.slots.get(&at) {
-            let slot = (at - from) as usize / 4;
+            let slot = (at - from) as usize / usize::from(word);
             if w.stmt < self.last_call && limit.is_none() || limit.is_some_and(|l| slot >= l) || w.size < 4 {
                 break;
             }
             out.push(w.size);
-            at += i64::from(w.size);
+            at += i64::from(w.size.next_multiple_of(word));
         }
         out
     }
