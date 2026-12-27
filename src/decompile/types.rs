@@ -850,7 +850,10 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
         let at = base.wrapping_add(offset as u64);
         // `table[x - 1]` starts at the base, not before it.
         let inside = if indexed && offset < 0 { base } else { at };
-        let start = cx.program.object_containing(inside).unwrap_or(if indexed { base } else { at });
+        // Several elements at once can be past the end of an object, when the
+        // index starts below zero.
+        let around = || cx.program.object_containing(base).filter(|_| indexed);
+        let start = cx.program.object_containing(inside).or_else(around).unwrap_or(if indexed { base } else { at });
         let usage = globals.entry(start).or_default();
         if let Some(a) = access {
             if !usage.sizes.contains(&a) {

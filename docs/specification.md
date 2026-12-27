@@ -151,7 +151,7 @@ Converted code needs checking. In [DecompileBench](https://arxiv.org/html/2505.1
 
 ## Language packs
 
-A language can be added by dropping a pack into the `packs` folder, with no change to the core. A pack teaches the application to recognise a language and recover its structures.
+A language can be added by dropping a pack into the `packs` folder, with no change to the core. A pack teaches the application to recognise a language and recover its structures. The [guide](packs.md) explains how to write one, with an example.
 
 ### Pack contract
 

@@ -166,7 +166,7 @@ fn compare_stripped(full: &Path, stripped: &Path) {
 /// Adding a language must not need a change outside its pack.
 #[test]
 fn the_core_names_no_language() {
-    let names = ["rust", "golang", "csharp", "c#", "vb6", "cpp", "c++", "msvbvm60"];
+    let names = ["rust", "golang", "csharp", "c#", "vb6", "cpp", "c++", "msvbvm60", "pascal", "fpc"];
     let mut stack = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     while let Some(path) = stack.pop() {
         if path.is_dir() {

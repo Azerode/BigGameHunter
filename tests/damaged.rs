@@ -178,6 +178,36 @@ fn damaged_go_programs_never_crash() {
     });
 }
 
+/// The version, the names, the constant texts and the table that leads to the
+/// start of the program.
+#[test]
+fn damaged_pascal_programs_never_crash() {
+    let dir = common::scratch("damaged-pascal");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pascal/shop.pas");
+    let mut originals: Vec<(Vec<u8>, Vec<(usize, usize)>)> = Vec::new();
+    for symbols in ["-Xs-", "-Xs"] {
+        let file = dir.join(format!("shop{symbols}.exe"));
+        if !common::compile_pascal(&["-O2", symbols], &source, &file) {
+            return;
+        }
+        let bytes = std::fs::read(file).unwrap();
+        let image = Image::load(&bytes).unwrap();
+        let sections = image.sections.iter().filter(|s| [".rodata", ".data"].contains(&s.name.as_str()) && s.data.len() > 64);
+        let place = |s: &[u8]| bytes.windows(64).position(|w| w == &s[..64]).map(|at| (at, at + s.len()));
+        let mut areas: Vec<(usize, usize)> = sections.filter_map(|s| place(&s.data)).collect();
+        // The table is at the start of the variables.
+        areas.extend(areas.clone().iter().map(|a| (a.0, a.0 + 64)));
+        areas.extend(bytes.windows(7).position(|w| w == b"P$SHOP_").map(|at| (at, at + 400)));
+        assert!(areas.len() >= 4, "{areas:?}");
+        originals.push((bytes, areas));
+    }
+    let known = |image: &Image| bgh::packs::select(image).0.manifest().name == "Free Pascal";
+    try_damaged(&dir, originals.len(), 100, &|i, r| {
+        let (bytes, areas) = &originals[i];
+        Image::load(&damage(bytes, areas, r)).ok().filter(known).map(|i| (i, Project::default()))
+    });
+}
+
 /// The names of Rust, the places of its errors, the tables of its types and the
 /// lengths of its texts.
 #[test]

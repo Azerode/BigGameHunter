@@ -10,12 +10,11 @@ mod runtime;
 
 use super::c::CPack;
 use super::{Detection, LanguagePack, Manifest, CONTRACT};
-use crate::ctype::{CType, Prototype};
+use crate::ctype::Prototype;
 use crate::image::Image;
 use crate::model::Program;
 use crate::objects::Meaning;
 use crate::outline::Outline;
-use crate::symbols::LibraryType;
 
 /// The few instructions that give the project to the runtime.
 const START: &str = "start_project";
@@ -103,34 +102,6 @@ impl LanguagePack for Vb6Pack {
     fn role(&self, _: &str, _: &Image) -> Option<Prototype> {
         // The functions that start a C program are not in these ones.
         None
-    }
-
-    fn rename_call(&self, name: &str, args: &[u64]) -> Option<&'static str> {
-        CPack.rename_call(name, args)
-    }
-
-    fn unchecked(&self, name: &str) -> Option<(&'static str, &'static [usize])> {
-        CPack.unchecked(name)
-    }
-
-    fn size_argument(&self, name: &str, pointer: usize) -> Option<usize> {
-        CPack.size_argument(name, pointer)
-    }
-
-    fn extra_arguments(&self, name: &str, known: &[Option<u64>], image: &Image) -> Option<usize> {
-        CPack.extra_arguments(name, known, image)
-    }
-
-    fn header(&self, name: &str) -> Option<&'static str> {
-        CPack.header(name)
-    }
-
-    fn library_object(&self, name: &str) -> Option<(&'static str, CType)> {
-        CPack.library_object(name)
-    }
-
-    fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType> {
-        CPack.library_type(name, image)
     }
 
     fn is_runtime(&self, name: &str) -> bool {

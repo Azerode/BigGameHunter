@@ -242,8 +242,11 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
     if image.dotnet.is_some() {
         return crate::managed::analyse(&image, &project.unwrap_or_else(|| Project::new(input)), command, &options);
     }
-    let answer = analyse(image, sets, project.unwrap_or_else(|| Project::new(input)), command, &options)?;
-    let warnings: Vec<String> = warning.into_iter().chain(answer.warning).collect();
+    let project = project.unwrap_or_else(|| Project::new(input));
+    let (answer, abandoned) = packs::or_plain(image, |image| analyse(image, sets.clone(), project.clone(), command, &options));
+    let answer = answer?;
+    let abandoned = abandoned.map(|name| format!("the {name} pack failed on this program, which is shown as plain C"));
+    let warnings: Vec<String> = warning.into_iter().chain(abandoned).chain(answer.warning).collect();
     Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
 }
 

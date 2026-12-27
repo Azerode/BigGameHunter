@@ -172,6 +172,20 @@ fn clang_programs() {
     round_trip("clang-o2", "clang", &["-O2"], NATIVE);
 }
 
+/// The code of these programs has addresses in place of distances: the system
+/// always puts them at the same place.
+#[test]
+fn programs_at_a_fixed_address() {
+    if cfg!(windows) {
+        return;
+    }
+    for cc in ["gcc", "clang"].into_iter().filter(|c| common::installed(c)) {
+        for flag in ["-O0", "-O1", "-O2"] {
+            round_trip(&format!("{cc}-fixed{flag}"), cc, &["-no-pie", "-fno-pie", flag], NATIVE);
+        }
+    }
+}
+
 #[test]
 fn programs_with_symbols() {
     let compilers = [common::compiler(), Some("clang").filter(|c| !cfg!(windows) && common::installed(c))];

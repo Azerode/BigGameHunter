@@ -229,6 +229,9 @@ pub struct Image {
 /// What the tables of some languages say about the code.
 #[derive(Debug, Clone, Default)]
 pub struct Told {
+    /// The pack of its language that crashed on this program, which is then shown
+    /// as plain C.
+    pub abandoned: Option<&'static str>,
     /// Bytes of each constant text, for languages that do not end them with a
     /// zero. When there are some, the others are not texts.
     pub lengths: BTreeMap<u64, u64>,

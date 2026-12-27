@@ -95,6 +95,20 @@ pub fn compile_rust(target: Option<&str>, flags: &[&str], source: &Path, out: &P
     true
 }
 
+/// Makes a Pascal program for this system. Returns `false`, with a message, when
+/// Free Pascal is not installed.
+pub fn compile_pascal(flags: &[&str], source: &Path, out: &Path) -> bool {
+    // What the compiler makes for each unit goes next to the program.
+    let units = format!("-FU{}", out.parent().unwrap().display());
+    let done = Command::new("fpc").args(flags).args([units, format!("-o{}", out.display())]).arg(source).output();
+    let Ok(done) = done else {
+        eprintln!("skipped: Free Pascal is not installed");
+        return false;
+    };
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+    true
+}
+
 /// The headers of the MinGW compiler for x64 also describe the other systems.
 const WINDOWS_HEADERS: &str = "/usr/x86_64-w64-mingw32/include";
 
