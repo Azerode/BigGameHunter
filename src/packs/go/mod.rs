@@ -130,7 +130,8 @@ impl LanguagePack for GoPack {
     }
 
     fn detect(&self, image: &Image) -> Detection {
-        if table::header(image).is_none() {
+        // Without its table, nothing tells the functions of the author from the others.
+        if Table::read(image).is_none() {
             return Detection { score: 0, evidence: Vec::new() };
         }
         let mut evidence = vec!["has the function table of Go".to_string()];

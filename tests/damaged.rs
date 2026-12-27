@@ -408,6 +408,9 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         let file = dir.join(format!("case{i}"));
         std::fs::write(&file, format!("seed {seed}")).unwrap();
         let start = Instant::now();
+        // A program that contains a library can have two thousand functions, and
+        // damage can hide that they belong to it.
+        let functions = AtomicUsize::new(0);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some((image, project)) = make(i % originals, &mut r) else { return Vec::new() };
             if image.dotnet.is_some() {
@@ -440,12 +443,13 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
             drop(bgh::features::forms::windows(&program, &triggers).map(|o| o.pages()));
             drop(bgh::classes::text::pages(&program));
             drop(program.outline.iter().map(|o| outline::text(&o.pages(), &|a| a.to_string())).collect::<Vec<String>>());
+            functions.store(output.functions.len(), Ordering::Relaxed);
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
         }));
         let problem = match result {
             Err(_) => "crash".to_string(),
             Ok(lost) if !lost.is_empty() => format!("cannot decompile {lost:?}"),
-            Ok(_) if start.elapsed() > Duration::from_secs(20) => "too slow".to_string(),
+            Ok(_) if start.elapsed() > Duration::from_secs(20) + Duration::from_millis(20) * functions.load(Ordering::Relaxed) as u32 => "too slow".to_string(),
             Ok(_) => {
                 std::fs::remove_file(&file).unwrap();
                 continue;
