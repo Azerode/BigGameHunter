@@ -229,7 +229,10 @@ impl Program {
             symbols.records.entry(name.clone()).or_insert_with(|| r.clone());
         }
         for (addr, f) in &types.functions {
-            symbols.functions.entry(*addr).or_insert_with(|| f.clone());
+            let known = symbols.functions.entry(*addr).or_insert_with(|| f.clone());
+            if known.changed {
+                *known = FunctionSymbols { name: known.name.clone(), size: known.size, ..f.clone() };
+            }
         }
         for (addr, v) in &types.variables {
             symbols.variables.entry(*addr).or_insert_with(|| v.clone());
@@ -1081,7 +1084,7 @@ impl Program {
                         }
                         None => {
                             f.code.insert(at, insn.clone());
-                            match switch::find_table(&self.image, &f.code, at) {
+                            match switch::find_table(&self.image, &f, at, &|t| limit.is_some() && !leaves(t)) {
                                 Some(table) => {
                                     for &t in &table.targets {
                                         f.leaders.insert(t);

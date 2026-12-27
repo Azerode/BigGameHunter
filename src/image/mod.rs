@@ -206,6 +206,9 @@ pub struct Image {
     pub pieces: Vec<(u64, u64)>,
     /// Value that position independent x86 code keeps in `ebx`.
     pub got: Option<u64>,
+    /// Data that only the system writes, when it loads the program: the start and
+    /// the end.
+    pub settled: (u64, u64),
     /// Places where the system writes an address when it loads the program.
     pub pointers: BTreeSet<u64>,
     /// Symbols for debuggers, by section name.
@@ -287,6 +290,8 @@ pub struct Types {
     pub records: BTreeMap<String, Record>,
     pub functions: BTreeMap<u64, FunctionSymbols>,
     pub variables: BTreeMap<u64, Variable>,
+    /// The structure of the tables of methods, when nothing says more about one.
+    pub table: Option<String>,
 }
 
 /// What a function makes from the description of a type.
@@ -399,6 +404,18 @@ impl Image {
             self.symbols = other.symbols;
         }
         Ok(())
+    }
+
+    /// Whether the program always finds in memory what its file has there.
+    pub fn is_kept(&self, a: u64) -> bool {
+        let settled = || {
+            // An empty place can be for an address of another file.
+            let word = u64::from(self.abi.word());
+            let place = a - a % word;
+            let known = self.pointers.contains(&place) || self.read_uint(place, word).is_some_and(|v| v != 0);
+            (self.settled.0..self.settled.1).contains(&a) && known && !self.imports.contains_key(&place)
+        };
+        self.section_at(a).is_some_and(|s| !s.write || settled())
     }
 
     /// Whether a value found at a place in memory looks like an address.

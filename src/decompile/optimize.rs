@@ -35,6 +35,9 @@ pub fn optimize(func: &mut Func, image: &Image) {
     }
     recover_switches(func);
     clean(func, image);
+    if super::whole::compare(func) {
+        clean(func, image);
+    }
 }
 
 /// Joins each block with the only one that follows it, in SSA form, so that
@@ -807,9 +810,9 @@ fn relative_load(e: &Expr, image: &Image) -> Option<Expr> {
     Some(Expr::load(Expr::bin(Bin::Add, 8, Expr::Addr(table | RELATIVE), index), 8))
 }
 
-fn is_fixed(addr: &Expr, image: &Image) -> bool {
+pub fn is_fixed(addr: &Expr, image: &Image) -> bool {
     match addr {
-        Expr::Addr(a) => image.section_at(crate::model::relative_table(*a).unwrap_or(*a)).is_some_and(|s| !s.write),
+        Expr::Addr(a) => image.is_kept(crate::model::relative_table(*a).unwrap_or(*a)),
         Expr::Bin(Bin::Add, _, a, _) => is_fixed(a, image),
         _ => false,
     }

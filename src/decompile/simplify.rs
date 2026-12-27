@@ -1125,6 +1125,8 @@ fn condition(code: u8, flags: &Expr) -> Option<Expr> {
             6 => compare(Bin::ULe, a, b),
             12 => compare(Bin::SLt, a, b),
             14 => compare(Bin::SLe, a, b),
+            // Only the smallest number has no opposite.
+            0 if a.is_const(0) => compare(Bin::Eq, b, &Expr::int(1 << (8 * size - 1), size)),
             // The sign of the result is not the sign of the true difference.
             0 => {
                 let differ = |x: &Expr, y: &Expr| Expr::bin(Bin::Xor, size, x.clone(), y.clone());

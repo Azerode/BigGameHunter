@@ -13,6 +13,7 @@ mod build;
 mod caught;
 mod compute;
 mod emit;
+mod formats;
 mod graph;
 mod hidden;
 mod imports;
@@ -26,6 +27,7 @@ mod optimize;
 mod pairs;
 mod reactions;
 mod records;
+mod reals;
 mod several;
 mod signature;
 mod simplify;
@@ -34,9 +36,11 @@ mod ssa;
 mod stackargs;
 mod structure;
 pub mod switch;
+mod tables;
 mod tries;
 mod types;
 mod vector;
+mod whole;
 mod x87;
 
 pub(crate) use caught::follow;
@@ -232,6 +236,16 @@ impl Context<'_> {
         (more > 0 && !s.variadic).then(|| format!("0x{addr:x}: {name} seems to read more parameters than its declaration has: {more} more"))
     }
 
+    /// Whether a function reads a register as one of its parameters.
+    fn receives(&self, addr: u64, register: usize) -> bool {
+        self.signatures.get(&addr).is_some_and(|s| s.params.iter().any(|p| p.place == Place::Register(register)))
+    }
+
+    /// The function of the program that a call or a jump reaches.
+    fn reached(&self, call: &Insn) -> Option<u64> {
+        call.target().or_else(|| self.calls.functions.get(&call.addr).copied())
+    }
+
     /// Whether a call receives a number at the top of the x87 stack.
     fn takes_float(&self, call: &Insn, target: Option<u64>) -> bool {
         let import = match target {
@@ -358,13 +372,14 @@ impl<'a> Decompiler<'a> {
         let order = callees_first(program, only);
         let changes = build::changed_registers(program, &order);
         let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new(), asked: BTreeMap::new() };
-        cx.asked = several::asked(&cx);
         cx.instances = objects::instances(&cx, order.iter().map(|a| &program.functions[a]));
         for addr in &order {
             let mut found = imports::through_pointers(&cx, &program.functions[addr]);
             cx.calls.imports.append(&mut found.imports);
             cx.calls.members.append(&mut found.members);
+            cx.calls.functions.append(&mut found.functions);
         }
+        cx.asked = several::asked(&cx);
         if program.image.abi == Abi::X86 {
             for addr in &order {
                 let returns = x87::depths(&program.functions[addr], &cx).returns;
@@ -833,11 +848,13 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     optimize::optimize(&mut func, &cx.program.image);
     let passed_on: Vec<Option<VarId>> = int_registers(abi).iter().map(|r| received.get(r).copied()).collect();
     let exact = abi.own().is_some() || !cx.program.image.told.returned.is_empty();
-    drop_guessed_arguments(&mut func, &passed_on, exact);
+    let in_place = cx.program.image.told.pairs;
+    drop_guessed_arguments(&mut func, &passed_on, exact, in_place);
+    reals::settle(&mut func);
     tries::known_methods(cx, &mut func);
     optimize::optimize(&mut func, &cx.program.image);
     // Loops hide some of them until the values around them are gone.
-    if drop_guessed_arguments(&mut func, &passed_on, exact) {
+    if drop_guessed_arguments(&mut func, &passed_on, exact, in_place) {
         optimize::optimize(&mut func, &cx.program.image);
     }
 
@@ -913,6 +930,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
     if known.is_some() {
         several::describe(&mut body.func, &cx.program.image.told);
         several::settle(&mut body.func);
+        formats::fill(&mut body.func, &cx.program.image.told);
         several::write(&mut body, &more, &cx.program.image);
     }
     (body, facts)
@@ -1280,8 +1298,10 @@ fn set_return_values(func: &mut Func, returns: Returns, more: &[Extra], image: &
 }
 
 /// Removes guessed arguments that turn out to have no known value, or that are
-/// only what the registers held when the function started.
-fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>], exact: bool) -> bool {
+/// only what the registers held when the function started. `in_place` tells that a
+/// function can leave its own parameters there for the ones that it calls.
+fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>], exact: bool, in_place: bool) -> bool {
+    let near = if in_place { 1 } else { 4 };
     // Around a loop, a register can hold either of those.
     let phis: Vec<&Phi> = func.blocks.iter().flat_map(|b| &b.phis).collect();
     let mut leftovers: BTreeSet<VarId> = phis.iter().map(|p| p.var).collect();
@@ -1305,13 +1325,23 @@ fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>], exact: b
     func.for_each_expr_mut(&mut |e| {
         e.visit_mut(&mut |e| {
             if let Expr::Call(c) = e {
-                let first = c.args.iter().enumerate().skip(c.guessed_from).position(|(i, a)| {
+                let known = |a: &Expr| {
+                    let leftover = matches!(a, Expr::Var(v) if leftovers.contains(v));
+                    !leftover && !a.any(&mut |a| matches!(a, Expr::Unknown(..)))
+                };
+                let stays = |i: usize, a: &Expr| matches!(a, Expr::Var(v) if passed_on.iter().skip(i).take(near).any(|p| *p == Some(*v)));
+                let first = if in_place {
+                    // Those that did not move come first, or the call takes one
+                    // after the others, and probably no more.
+                    let given: Vec<bool> = c.args.iter().enumerate().skip(c.guessed_from).take_while(|a| known(a.1)).map(|(i, a)| !stays(i, a)).collect();
+                    let first = given.iter().position(|g| *g).unwrap_or(0);
+                    let count = first + given[first..].iter().take_while(|g| **g).count() + 1;
+                    Some(count.min(given.len())).filter(|n| c.guessed_from + n < c.args.len())
+                } else {
                     // Hardened functions lost up to three arguments, so positions may differ.
                     // Exact conventions only count what the code just put there.
-                    let untouched = !exact && matches!(a, Expr::Var(v) if passed_on.iter().skip(i).take(4).any(|p| *p == Some(*v)));
-                    let leftover = matches!(a, Expr::Var(v) if leftovers.contains(v));
-                    untouched || leftover || a.any(&mut |a| matches!(a, Expr::Unknown(..)))
-                });
+                    c.args.iter().enumerate().skip(c.guessed_from).position(|(i, a)| !exact && stays(i, a) || !known(a))
+                };
                 if let Some(n) = first {
                     c.args.truncate(c.guessed_from + n);
                     changed = true;

@@ -178,3 +178,72 @@ int shop_store_find(int64_t *a1, int64_t *a2, int64_t *result2)
 - **In the core.** A second result in the registers of the system, texts kept in another form, calls through the table of addresses, and calls that never return: what comes after them is no longer inside an `else`. The last one helps every language. None names a language.
 - **C, C++ and Go.** No function became incomplete in 15 real programs, and the `go` command has the same results as before.
 - **Damaged files.** 900 damaged versions of three builds, without a crash.
+
+## Part 4 in detail: Rust types
+
+### Goal
+
+```rust
+match self {
+    Order::Stop => f.write_str("the end"),
+    Order::Move(x, y) => write!(f, "moves by {x} and {y}"),
+    _ => write!(f, "draws"),
+}
+```
+
+```c
+// before
+    if (v2 == 5) {
+        core_fmt_Formatter_write_str(a2);
+        return;
+    }
+    if (v2 != 0) {
+        func1 = (void *)*(int64_t *)(a2[1] + 24);
+        ((int64_t (*)())func1)(*a2, "draws", (int64_t)5);
+        return;
+    }
+    array1[0] = &local1;
+    array1[1] = (void *)i32_fmt_165e0;
+    array1[2] = &local2;
+    array1[3] = (void *)i32_fmt_165e0;
+    core_fmt_write(*a2, a2[1], "\tmoves ", array1);
+
+// after
+    if (v2 == 5)
+        return (bool)core_fmt_Formatter_write_str(f, "the end", 7);
+    if (v2 != 0)
+        return (bool)f->methods->write_str(f->out, "draws", (int64_t)5);
+    return (bool)core_fmt_write(f->out, f->methods, "moves by {} and {}", &local1, &local2);
+```
+
+### Steps
+
+1. **Formatted texts.** `println!`, `format!` and `write!` build a table on the stack: the address of each value, and the function that writes it. The values go to the call itself, and the table disappears.
+2. **Traits.** The value behind a `dyn Trait` comes with a table: what destroys the value, its size, its alignment, then the methods. The tables are found in the data. With symbols, they and their methods have the names of the source.
+3. **The library's own traits.** Every program has `Display` and `Debug`. Their methods receive a `Formatter`, whose fields are found from the code, since they move from one version to another.
+4. **`match`.** The compiler knows all the cases of an enumeration, so it leaves out the check that C has before a table of jumps. The table then has no length: it ends where something else starts.
+5. **Texts compared as numbers.** A `match` on a text compares 4, 8 or 16 letters at once. The letters are shown in a comment, and comparisons of 16 bytes become two numbers.
+6. **Tests.** A second program with a trait, an enumeration and a `match` on texts, on every processor, with and without symbols, and damaged.
+
+### Limits accepted in this part
+
+- `String`, `Vec`, `Option`, `Result` and the types of the author have no structures of their own. The compiler chooses the order of the fields for each type, and the program does not keep it. Slices and texts therefore stay an address and a length, which the first table of this plan wanted to join.
+- The case of an enumeration is a number, or a value that the content cannot have, such as `INT64_MIN` for the first letter count of a `String`. The names of the cases are lost.
+
+### Results of part 4
+
+- **Lost code found again.** Without the check that C has, a table of jumps was not understood, and everything behind it was missing. The report did not always say so.
+
+| Program, with its names | Functions at least twice as long as before | Lines they gained | Incomplete functions, before and now |
+| --- | --- | --- | --- |
+| `ripgrep` | 90 of 3,577 | 30,347 | 228, 250 |
+| `typos` | 114 of 1,736 | 66,312 | 220, 254 |
+| `just` | 109 of 2,236 | 48,899 | 380, 388 |
+
+- **Why more are incomplete.** Of the 34 that became incomplete in `ripgrep`, 18 were almost empty before: their code is now there, with a few values that are not known. Most of the others have one unknown value. 12 became complete.
+- **Methods.** Calls to an address without a name went from 1,367 to 691 in `ripgrep`, from 1,877 to 1,271 in `typos`, and from 2,826 to 1,216 in `just`.
+- **Lengths of texts.** In `typos`, 15 texts do not have the length that the call gives, of about 2,700. They were 109 while this part was being written.
+- **Test programs.** Read with Rust 1.70, 1.80, 1.95, 1.97 and 1.101.
+- **In the core.** Values of formatted texts, tables of methods recognised by their use, tables of jumps without a check, comparisons of 16 bytes, functions called through a register that always holds the same address, and calls through an address that give a number with a fraction. None names a language.
+- **C, C++ and Go.** No function became incomplete in 15 real programs, and a few became complete: 12 of 570 in Qt's `assistant.exe`, 3 of 395 in `Qt6Core.dll`. The `go` command has the same results as before.
+- **Damaged files.** 600 damaged versions of five builds, without a crash.

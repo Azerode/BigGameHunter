@@ -638,6 +638,16 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
             break;
         }
     }
+    // What the code calls says less than a type that comes from somewhere.
+    if let Some(table) = &cx.program.image.told.types.table {
+        let found: Vec<VarId> = super::tables::variables(&body.func).into_iter().filter(|v| state.vars[*v].declared.is_none()).collect();
+        for v in &found {
+            state.vars[*v].declared = Some(CType::Record(table.clone()).pointer());
+        }
+        if !found.is_empty() {
+            state.round();
+        }
+    }
     for (i, v) in body.param_vars.iter().enumerate() {
         let Some(v) = *v else { continue };
         if state.vars[v].pointer.is_none() && state.vars[v].declared.is_none() {

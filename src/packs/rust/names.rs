@@ -492,6 +492,43 @@ fn parts_of_type(t: &str) -> Vec<String> {
     }
 }
 
+/// The trait of a method, such as `shop_Shape` for
+/// `<shop::Square as shop::Shape>::area` and for `shop::Shape::name`, which a trait
+/// gives to all its types.
+pub fn trait_name(full: &str) -> Option<String> {
+    let path = match trait_of(full) {
+        Some((of, _)) => parts_of_type(of),
+        None if full.starts_with('<') || full.contains('{') || dropped(full).is_some() => return None,
+        None => {
+            let mut path = parts(full);
+            path.pop();
+            path
+        }
+    };
+    let is_type = path.last()?.starts_with(|c: char| c.is_ascii_uppercase());
+    // The last two parts are enough to know a trait.
+    is_type.then(|| identifier(&path[path.len().saturating_sub(2)..].join("_")))
+}
+
+/// The type of a method of a trait, such as `shop_Square`.
+pub fn own_type(full: &str) -> Option<String> {
+    trait_of(full)?;
+    let own = cut(&full[1..closing(full)?], " as ")[0];
+    (!is_any(own)).then(|| identifier(&parts_of_type(own).join("_")))
+}
+
+/// The type of what a function gives back.
+pub fn dropped_type(full: &str) -> Option<String> {
+    Some(identifier(&title(dropped(full)?)))
+}
+
+/// The trait of a method as the author wrote it, and the name of the method.
+pub fn trait_of(full: &str) -> Option<(&str, &str)> {
+    let end = closing(full).filter(|_| full.starts_with('<'))?;
+    let [_, of] = cut(&full[1..end], " as ")[..] else { return None };
+    Some((of, full[end + 1..].strip_prefix("::")?))
+}
+
 /// The crate of a function.
 pub fn krate(full: &str) -> Option<String> {
     parts(full).into_iter().next()
@@ -597,6 +634,17 @@ mod tests {
         for library in ["core::fmt::write", "<alloc::vec::Vec<shop::Item> as core::ops::drop::Drop>::drop", "<&str as core::fmt::Debug>::fmt", "core::ptr::drop_glue::<shop::Item>", "<&T as core::fmt::Debug>::fmt"] {
             assert!(is_included(library), "{library}");
         }
+    }
+
+    #[test]
+    fn traits_and_their_types() {
+        let method = "<shop::Square as shop::Shape>::area";
+        assert_eq!(trait_of(method), Some(("shop::Shape", "area")));
+        assert_eq!(trait_name(method).as_deref(), Some("shop_Shape"));
+        assert_eq!(own_type(method).as_deref(), Some("shop_Square"));
+        assert_eq!(dropped_type("core::ptr::drop_glue::<shop::Square>").as_deref(), Some("Square"));
+        assert_eq!(trait_name("shop::store::find"), None);
+        assert_eq!(dropped_type("shop::store::find"), None);
     }
 
     /// Symbols of damaged programs.

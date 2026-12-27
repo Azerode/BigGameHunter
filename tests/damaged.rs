@@ -183,13 +183,15 @@ fn damaged_go_programs_never_crash() {
 #[test]
 fn damaged_rust_programs_never_crash() {
     let dir = common::scratch("damaged-rust");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust/shop.rs");
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust");
     let mut originals: Vec<(Vec<u8>, Vec<(usize, usize)>)> = Vec::new();
     let named = &["-O", "-Csymbol-mangling-version=v0"][..];
-    let targets = [(None, named), (Some("i686-pc-windows-gnu"), &["-O", "-Cstrip=symbols"][..]), (Some("aarch64-unknown-linux-gnu"), &["-O", "-Cstrip=symbols"][..])];
-    for (n, (target, flags)) in targets.into_iter().enumerate() {
+    let stripped = &["-O", "-Cstrip=symbols"][..];
+    let (windows, arm) = (Some("i686-pc-windows-gnu"), Some("aarch64-unknown-linux-gnu"));
+    let builds = [("shop.rs", None, named), ("shop.rs", windows, stripped), ("shop.rs", arm, stripped), ("drawing.rs", None, named), ("drawing.rs", arm, stripped)];
+    for (n, (source, target, flags)) in builds.into_iter().enumerate() {
         let file = dir.join(format!("{n}.exe"));
-        if !common::compile_rust(target, flags, &source, &file) {
+        if !common::compile_rust(target, flags, &sources.join(source), &file) {
             continue;
         }
         let bytes = std::fs::read(file).unwrap();

@@ -200,7 +200,12 @@ impl Signature {
     pub fn from_prototype(p: Prototype, abi: Abi) -> Signature {
         let word = abi.word();
         // The four words of a variant can be on the stack.
-        let size = |t: &CType| if abi == Abi::X86 && is_variant(t) { VARIANT_SIZE } else { t.size(word) };
+        let size = |t: &CType| match t {
+            _ if abi == Abi::X86 && is_variant(t) => VARIANT_SIZE,
+            // One whose type nothing tells.
+            CType::Void => word,
+            _ => t.size(word),
+        };
         let kinds: Vec<(u8, bool)> = p.params.iter().map(|t| (size(t), t.is_float())).collect();
         let params = places(abi, &kinds)
             .into_iter()

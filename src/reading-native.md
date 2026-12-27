@@ -25,8 +25,11 @@
 | `shop_1b4a0`, `// shop.rs, around line 88.` | A Rust function in a program without names: the file, the address, and the first line where an error can stop the program |
 | `core_panicking_panic_bounds_check(a1, 3, at_shop_88)` | Rust stops the program, here because `a1` is not a position in a list of 3. `at_shop_88` is the place in the source: `shop.rs`, line 88 |
 | `find(list, count, &result2)` in Rust | A function with two results. An `Option` is often one that says if there is something, and the thing in `result2` |
-| `std_io_stdio__print("total {}\n", array1)` | `println!("total {n}")`. The array has the address of each value, and the function that writes it |
+| `std_io_stdio__print("total {}\n", &local1)` | `println!("total {n}")`. The addresses of the values come after the text. Programs made before Rust 1.93 have a table instead |
+| `f->methods->write_str(f->out, "draws", 5)` | What `write!(f, "draws")` does in Rust. `f` is the `Formatter`: where the text goes, and the methods for it |
+| `ptr1->method2(value)`, `struct shop_Shape_methods` | A method of a Rust trait, called through a table. With names, the table is `shop_Square_as_shop_Shape` for `Square` as a `Shape`. `drop`, `size` and `alignment` come before the methods. Without names, `trait_methods` is any trait, and `method2` the second method |
 | `rust_main` | The `main` of the author in a Rust program without names. The `main` of C only starts the library |
+| `*(int *)a1 == 0x6b6f6f62 /* "book" */` | A text compared as a number, 2, 4 or 8 letters at once. The comment has the letters |
 | `bgh_signs(low, high)` | One bit for each of 16 bytes, set when the byte is negative. Tables such as `HashMap` look at 16 places at once this way |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 

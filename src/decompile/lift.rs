@@ -803,6 +803,14 @@ impl<'a> Lifter<'a> {
                 (None, Some(n)) => self.write(&x, Expr::Var(VECTOR_HIGH + n)),
                 _ => return false,
             },
+            "movlps" | "movlpd" => match (xmm(&x), xmm(&y)) {
+                (Some(n), None) => {
+                    let v = self.vector_bits(&y, 8);
+                    self.set(VECTOR + n, v);
+                }
+                (None, Some(n)) => self.write(&x, Expr::Var(VECTOR + n)),
+                _ => return false,
+            },
             "movlhps" | "punpcklqdq" | "unpcklpd" => {
                 let Some(n) = xmm(&x) else { return false };
                 let v = self.vector_bits(&y, 8);

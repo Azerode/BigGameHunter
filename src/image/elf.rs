@@ -2,6 +2,7 @@ use super::*;
 
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
+const PT_GNU_RELRO: u32 = 0x6474_e552;
 const SHT_SYMTAB: u32 = 2;
 const SHT_NOBITS: u32 = 8;
 const SHF_WRITE: u64 = 1;
@@ -108,6 +109,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     let sh_names = u64::from(r.u16(sizes + 10)?);
 
     let mut dynamic = None;
+    let mut settled = (0, 0);
     for i in 0..ph_count {
         let at = ph_offset.saturating_add(i * ph_size);
         let Ok(kind) = r.u32(at) else { break };
@@ -122,6 +124,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         match kind {
             PT_LOAD => elf.segments.push(segment),
             PT_DYNAMIC => dynamic = Some(segment),
+            PT_GNU_RELRO => settled = (segment.addr, segment.addr.saturating_add(segment.mem_size)),
             _ => {}
         }
     }
@@ -148,6 +151,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         pushed: BTreeMap::new(),
         pieces: Vec::new(),
         got: None,
+        settled,
         pointers: BTreeSet::new(),
         debug: BTreeMap::new(),
         build: Vec::new(),

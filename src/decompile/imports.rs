@@ -1,18 +1,21 @@
-//! Library functions called through a pointer the compiler loaded earlier.
+//! Functions called through a pointer the compiler loaded earlier.
 //!
 //! Windows programs call the libraries through a table of pointers. Code that
 //! calls the same function several times keeps its pointer in a register, or in
-//! the stack when registers run out. This follows those copies.
+//! the stack when registers run out. Some compilers do the same with the
+//! functions of the program. This follows those copies.
 //!
 //! Some languages call the members of an object through its table, so this also
 //! follows the objects whose class is known.
 
 use super::objects::Site;
 use super::Context;
-use super::ir::VECTOR;
+use super::ir::{Expr, VECTOR};
+use super::optimize::is_fixed;
 use super::signature::clobbered;
 use super::stackargs;
 use crate::arm64::{self, Address, Addresses, Op};
+use crate::image::Arch;
 use crate::model::Function;
 use crate::objects::Meaning;
 use crate::x64::*;
@@ -25,6 +28,8 @@ const REALIGNED: i64 = 1 << 32;
 #[derive(Clone, Copy, PartialEq)]
 enum Held<'a> {
     Import(&'a str),
+    /// A function of the program.
+    Function(u64),
     /// An object, by its class.
     Object(usize),
     /// The table of the members of a class.
@@ -41,6 +46,8 @@ enum Held<'a> {
 pub struct Calls {
     /// Imports reached through a copy of their pointer.
     pub imports: BTreeMap<u64, String>,
+    /// The same for functions of the program.
+    pub functions: BTreeMap<u64, u64>,
     /// Members of objects.
     pub members: BTreeMap<u64, Site>,
 }
@@ -77,7 +84,8 @@ impl<'a> State<'a> {
         match o {
             Operand::Mem(m) if m.rip => {
                 let import = cx.program.import_at(m.disp as u64).map(Held::Import);
-                import.or_else(|| cx.instances.get(&(m.disp as u64)).map(|class| Held::Object(*class)))
+                let object = || cx.instances.get(&(m.disp as u64)).map(|class| Held::Object(*class));
+                import.or_else(object).or_else(|| kept_function(cx, m.disp as u64).map(Held::Function))
             }
             Operand::Mem(m) => match self.position(m) {
                 Some(at) => self.slots.get(&at).copied(),
@@ -93,6 +101,7 @@ impl<'a> State<'a> {
                 let r = usize::from(r.num) & 31;
                 self.held[r].or_else(|| self.stack[r].map(Held::Place))
             }
+            Operand::Imm(v) if cx.program.functions.contains_key(&(*v as u64)) => Some(Held::Function(*v as u64)),
             Operand::Imm(v) if self.objects => Some(Held::Constant(*v as u64 & u64::from(u32::MAX))),
             _ => None,
         }
@@ -101,6 +110,16 @@ impl<'a> State<'a> {
     fn import(&self, cx: &'a Context, o: &Operand, word: u8) -> Option<&'a str> {
         match self.held(cx, o, word)? {
             Held::Import(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn function(&self, cx: &'a Context, o: &Operand, word: u8) -> Option<u64> {
+        match (self.held(cx, o, word), o) {
+            (Some(Held::Function(f)), _) => Some(f),
+            (None, Operand::Reg(r)) if cx.program.image.arch == Arch::Arm64 => {
+                self.addresses.get(arm64::location(r.num)).filter(|a| cx.program.functions.contains_key(a))
+            }
             _ => None,
         }
     }
@@ -120,7 +139,7 @@ impl<'a> State<'a> {
         touched.iter().for_each(|k| {
             self.slots.remove(k);
         });
-        if let Some(held) = held.filter(|h| self.objects || matches!(h, Held::Import(_))) {
+        if let Some(held) = held.filter(|h| self.objects || matches!(h, Held::Import(_) | Held::Function(_))) {
             self.slots.insert(at, held);
         }
     }
@@ -270,6 +289,9 @@ impl<'a> State<'a> {
             ("and", [Operand::Reg(to), Operand::Imm(n)]) if self.objects && to.class == RegClass::Gp && (to.size == word || to.size == 1) && *n as u8 == 0xfe => {}
             // Padding.
             ("lea", [Operand::Reg(to), Operand::Mem(m)]) if m.base == Some(to.num) && m.index.is_none() && m.disp == 0 => {}
+            ("lea", [Operand::Reg(to), Operand::Mem(m)]) if m.rip && to.size == word => {
+                self.set(to.num, Some(m.disp as u64).filter(|a| cx.program.functions.contains_key(a)).map(Held::Function), None);
+            }
             ("lea", [Operand::Reg(to), Operand::Mem(m)]) if to.size == word => self.set(to.num, None, self.position(m)),
             ("add", [Operand::Reg(to), Operand::Imm(n)]) if to.class == RegClass::Gp && to.size == word => {
                 self.set(to.num, None, self.stack[usize::from(to.num) & 31].map(|p| p + n));
@@ -483,6 +505,13 @@ fn checked_place(cx: &Context, source: &Function, call: &Insn) -> Option<(Option
     None
 }
 
+/// The function whose address is at a place that never changes.
+fn kept_function(cx: &Context, place: u64) -> Option<u64> {
+    let image = &cx.program.image;
+    let value = image.read_uint(place, image.abi.word().into()).filter(|_| is_fixed(&Expr::Addr(place), image))?;
+    cx.program.functions.contains_key(&value).then_some(value)
+}
+
 /// What calls and jumps through a pointer reach.
 pub fn through_pointers(cx: &Context, source: &Function) -> Calls {
     let word = cx.program.image.abi.word();
@@ -493,7 +522,13 @@ pub fn through_pointers(cx: &Context, source: &Function) -> Calls {
         ("call" | "jmp", Some(Operand::Mem(m))) => !m.rip,
         _ => false,
     };
-    let loads = |i: &Insn| matches!((i.name, &i.operands[..]), ("mov", [Operand::Reg(_), Operand::Mem(m)]) if m.rip && cx.program.import_at(m.disp as u64).is_some());
+    let program = cx.program;
+    let loads = |i: &Insn| match (i.name, &i.operands[..]) {
+        ("mov", [Operand::Reg(_), Operand::Mem(m)]) if m.rip => program.import_at(m.disp as u64).is_some() || kept_function(cx, m.disp as u64).is_some(),
+        ("lea", [Operand::Reg(_), Operand::Mem(m)]) => m.rip && program.functions.contains_key(&(m.disp as u64)),
+        ("mov", [_, Operand::Imm(v)]) => program.functions.contains_key(&(*v as u64)),
+        _ => false,
+    };
     if !source.instructions().any(indirect) || objects.is_none() && !source.instructions().any(|i| i.word != 0 || loads(i)) {
         return out;
     }
@@ -532,6 +567,10 @@ pub fn through_pointers(cx: &Context, source: &Function) -> Calls {
                 match i.operands.first().and_then(|o| state.import(cx, o, word)) {
                     Some(name) => drop(out.imports.insert(at, name.to_string())),
                     None => drop(out.imports.remove(&at)),
+                }
+                match i.operands.first().and_then(|o| state.function(cx, o, word)) {
+                    Some(f) => drop(out.functions.insert(at, f)),
+                    None => drop(out.functions.remove(&at)),
                 }
                 match state.site(cx, source, i, word) {
                     Some(site) => drop(out.members.insert(at, site)),
