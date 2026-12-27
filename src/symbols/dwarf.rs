@@ -51,6 +51,7 @@ mod at {
     pub const FRAME_BASE: u16 = 0x40;
     pub const SPECIFICATION: u16 = 0x47;
     pub const TYPE: u16 = 0x49;
+    pub const VARIABLE_PARAMETER: u16 = 0x4b;
     pub const RANGES: u16 = 0x55;
     pub const DATA_BIT_OFFSET: u16 = 0x6b;
     pub const LINKAGE_NAME: u16 = 0x6e;
@@ -563,7 +564,10 @@ impl<'a> Dwarf<'a> {
                     let name = self.name(&e).map(|n| identifier(&n));
                     let t = self.type_of(&e, 0);
                     if e.tag == tag::PARAMETER && depth == 0 {
-                        f.params.push(Variable { name: name.clone().unwrap_or_default(), t: t.clone() });
+                        // Languages with several results mark them this way.
+                        let output = self.find(&e, at::VARIABLE_PARAMETER).is_some_and(|v| v == Value::Number(1));
+                        let list = if output { f.outputs.get_or_insert_default() } else { &mut f.params };
+                        list.push(Variable { name: name.clone().unwrap_or_default(), t: t.clone() });
                     }
                     let Some(Value::Bytes(place)) = e.get(at::LOCATION) else { continue };
                     let place = match place.split_first() {

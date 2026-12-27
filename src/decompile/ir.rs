@@ -161,6 +161,8 @@ pub enum Callee {
     Member { name: String, action: Action, function: Option<u64> },
     /// The argument itself, seen as another type.
     Same,
+    /// Another result of the call at the same address, in this register.
+    Result(usize),
     /// What a `catch` receives, by its number in the function.
     Caught(usize),
     /// Throws an object of this type: its value, or what its constructor
@@ -187,7 +189,7 @@ pub struct Call {
 impl Call {
     /// Only reads a property, like a value in memory.
     fn is_read(&self) -> bool {
-        matches!(&self.callee, Callee::Member { action: Action::Get | Action::Name, .. } | Callee::Same)
+        matches!(&self.callee, Callee::Member { action: Action::Get | Action::Name, .. } | Callee::Same | Callee::Result(_))
     }
 
     /// Declared type of an argument. `Void` marks one without a declaration.
@@ -322,6 +324,12 @@ impl Expr {
             c.visit_mut(f);
         }
         f(self);
+    }
+
+    /// The arguments of the calls that are inside.
+    pub fn arguments(&self) -> Vec<&Expr> {
+        let own = if let Expr::Call(c) = self { &c.args[..] } else { &[] };
+        own.iter().chain(self.children().into_iter().flat_map(Expr::arguments)).collect()
     }
 
     pub fn any(&self, f: &mut dyn FnMut(&Expr) -> bool) -> bool {
@@ -564,9 +572,40 @@ pub struct Func {
     pub methods: BTreeSet<u64>,
     /// What each `catch` receives. Nothing for any type.
     pub caught: Vec<Option<String>>,
+    /// Results that a call writes where the caller of this function wants its
+    /// own: by call and register, the parameter with this place.
+    pub passed: BTreeMap<(u64, usize), VarId>,
 }
 
 impl Func {
+    /// A function without any code, that has a variable for each register.
+    pub fn new(addr: u64, word: u8) -> Func {
+        let mut func = Func {
+            addr,
+            word,
+            blocks: Vec::new(),
+            vars: Vec::new(),
+            named: BTreeSet::new(),
+            widths: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+            maps: Vec::new(),
+            loose: false,
+            methods: BTreeSet::new(),
+            caught: Vec::new(),
+            passed: BTreeMap::new(),
+        };
+        for n in 0..LOCATIONS {
+            let size = match n {
+                FLAGS => 1,
+                VECTOR..FLAGS | FP_STACK..FP_STATUS => 8,
+                FP_STATUS => 2,
+                _ => word,
+            };
+            func.new_var(size, Origin::Register(n as u8));
+        }
+        func
+    }
+
     pub fn new_var(&mut self, size: u8, origin: Origin) -> VarId {
         self.vars.push(Var { size, float: false, origin, param: None });
         self.vars.len() - 1

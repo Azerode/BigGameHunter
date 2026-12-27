@@ -43,17 +43,17 @@ pub struct Built {
 }
 
 pub fn build(source: &Function, cx: &Context) -> Built {
-    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some(), methods: source.code.keys().copied().filter(|a| cx.family(*a).is_some()).collect(), caught: Vec::new() };
-    for n in 0..LOCATIONS {
-        let size = match n {
-            FLAGS => 1,
-            VECTOR..FLAGS | FP_STACK..FP_STATUS => 8,
-            FP_STATUS => 2,
-            _ => func.word,
-        };
-        func.new_var(size, Origin::Register(n as u8));
-    }
+    let mut func = Func::new(source.addr, cx.program.image.abi.word());
+    func.loose = cx.objects().is_some();
+    func.methods = source.code.keys().copied().filter(|a| cx.family(*a).is_some()).collect();
     let mut stack_calls = make_blocks(source, cx, &mut func);
+    if let Some(c) = cx.program.image.abi.own() {
+        let zeros = c.zeros.iter().map(|r| (*r, Expr::int(0, func.vars[*r].size)));
+        let known = zeros.chain([(c.thread, Expr::Thread(func.word))]);
+        let known = known.map(|(r, value)| Stmt::Assign(r, value, Origins::default())).collect::<Vec<_>>();
+        // A loop can go back to the first instruction.
+        func.blocks[0].stmts.splice(0..0, known);
+    }
     let frame = resolve_stack(cx, &mut func, &mut stack_calls);
     let locals = named_slots(cx, source.addr, frame);
     start_at_arrays(&mut func, &locals);
@@ -190,6 +190,54 @@ fn start_at_arrays(func: &mut Func, locals: &[NamedSlot]) {
             }
         }
     }
+}
+
+/// Removes what is written to the stack and replaced before anything reads it.
+fn drop_replaced(func: &mut Func) {
+    for b in &mut func.blocks {
+        // Places and sizes written later in the block, with no read between.
+        let mut later: Vec<(i64, i64)> = Vec::new();
+        for s in b.stmts.iter_mut().rev() {
+            if let Stmt::Store { addr: Expr::Stack(k), size, value, .. } = s {
+                let (start, end) = (*k, *k + i64::from(*size));
+                if later.iter().any(|l| l.0 <= start && end <= l.1) && !value.has_call() {
+                    *s = Stmt::Eval(Expr::int(0, 4), Origins::default());
+                    continue;
+                }
+                later.push((start, end));
+            }
+            for e in s.exprs() {
+                if e.has_call() {
+                    later.clear();
+                }
+                e.visit(&mut |e| match e {
+                    Expr::Load { addr, size, .. } => match **addr {
+                        Expr::Stack(k) => later.retain(|l| l.1 <= k || k + i64::from(*size) <= l.0),
+                        _ => later.clear(),
+                    },
+                    _ => {}
+                });
+            }
+        }
+        b.stmts.retain(|s| !matches!(s, Stmt::Eval(Expr::Const(..), _)));
+    }
+}
+
+/// Removes the frame pointer that a function saves just under the address where
+/// to return. Returns whether there was one.
+fn drop_saved_frame(func: &mut Func) -> bool {
+    let place = Expr::Stack(-i64::from(func.word));
+    let frame = Expr::Var(RBP.into());
+    // A `push` takes its value first.
+    let saved = |stmts: &[Stmt]| {
+        let copy = |v: VarId| stmts.iter().any(|s| matches!(s, Stmt::Assign(w, e, _) if *w == v && *e == frame));
+        stmts.iter().position(|s| matches!(s, Stmt::Store { addr, value: Expr::Var(v), .. } if *addr == place && (*v == usize::from(RBP) || copy(*v))))
+    };
+    let Some((block, at)) = func.blocks.iter().find_map(|b| Some((b.addr, saved(&b.stmts)?))) else { return false };
+    func.blocks.iter_mut().filter(|b| b.addr == block).for_each(|b| _ = b.stmts.remove(at));
+    let restored = |s: &Stmt| matches!(s, Stmt::Assign(v, Expr::Load { addr, .. }, _) if **addr == place && *v == usize::from(RBP));
+    func.blocks.iter_mut().for_each(|b| b.stmts.retain(|s| !restored(s)));
+    true
 }
 
 /// The functions of a `catch` save registers too, in their own frame. What they
@@ -477,10 +525,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
         let source = &program.functions[&addr];
-        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new(), caught: Vec::new() };
-        (0..LOCATIONS).for_each(|n| {
-            func.new_var(func.word, Origin::Register(n as u8));
-        });
+        let mut func = Func::new(addr, program.image.abi.word());
         let mut lifter = Lifter::new(&mut func);
         let mut changes = 0;
         for insn in source.instructions() {
@@ -593,6 +638,9 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let first_tail = starts.len();
     starts.extend(tails.iter().map(|i| i.addr));
 
+    let several = result_registers(abi);
+    let told = &cx.program.image.told;
+    let on_stack = !told.returned.is_empty();
     let mut exits = Exits { first: starts.len(), list: Vec::new() };
     let apart = source.ways.values().flatten().any(|w| matches!(w.catch.place, Start::Apart { .. }));
     let kept = apart.then(|| Kept::new(func, cx, source));
@@ -631,7 +679,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let (callee, mut signature, name) = resolve_callee(cx, insn, target, pointer);
                 let cleanup = stackargs::cleanup(cx, source, insn, target.or_else(|| cx.shown_by(cx.family(insn.addr)?)), name.as_deref());
                 let on_x87 = depths.results.contains(&insn.addr);
-                let prepared = if signature.is_none() && abi != Abi::X86 {
+                let prepared = if signature.is_none() && abi != Abi::X86 && !on_stack {
                     // The register that has the address of a check does not count either.
                     let check = source.guarded.get(&insn.addr).map_or(&[][..], |g| &g.written.operands);
                     let used = |r: usize| insn.operands.iter().chain(check).any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
@@ -658,9 +706,12 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     s.params = vec![Param { place: Place::Register(top), size: 8, float: true, extent: None }];
                     s.prototype.iter_mut().for_each(|p| p.params = vec![CType::Float(8)]);
                 }
+                let signature_more = signature.as_ref().and_then(|s| s.more.clone());
                 let certain = signature.as_ref().is_some_and(|s| s.prototype.is_some());
                 let returns = signature.as_ref().and_then(|s| s.returns).unwrap_or(Returns::Unknown);
+                let stacked = target.map_or_else(|| told.given.get(&insn.addr), |t| told.returned.get(&t));
                 let returns = match returns {
+                    _ if stacked.is_some() => super::signature::stacked(stacked.map_or(&[], |s| s)).0,
                     Returns::Float(s) if on_x87 => Returns::Float(s),
                     _ if on_x87 => Returns::Float(8),
                     r => r,
@@ -674,13 +725,31 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let call = Expr::Call(Box::new(call));
                 let result = lifter.func.new_var(size, Origin::Temp);
                 lifter.func.vars[result].float = float;
-                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail, limit: cleanup.limit, exact: cleanup.removed > 0 });
+                // Results come after the parameters.
+                let limit = cleanup.limit.or_else(|| stacked.and_then(|s| s.first()).map(|r| usize::from(r.at) / usize::from(abi.word())));
+                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail, limit, exact: cleanup.removed > 0 });
                 lifter.stmts.push(if returns == Returns::Nothing {
                     Stmt::Eval(call, Origins::default())
                 } else {
                     Stmt::Assign(result, call, Origins::default())
                 });
+                let own = abi.own().is_some();
+                let more = signature_more;
                 for r in clobbered(abi) {
+                    let first = if matches!(returns, Returns::Float(_)) { VECTOR } else { RAX as usize };
+                    if own && (r != first || returns == Returns::Nothing) {
+                        // The other results, and what the call leaves in the rest.
+                        let extra = match &more {
+                            Some(known) => known.iter().find(|e| e.register == r).copied(),
+                            None => several.contains(&r).then_some(Extra { register: r, size: 8 }),
+                        };
+                        let value = match extra {
+                            Some(e) => lifter.result(insn.addr, e),
+                            None => Expr::Unknown(lifter.func.vars[r].size, 0),
+                        };
+                        lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));
+                        continue;
+                    }
                     // The result is assigned even when it only passes through.
                     let holds_result = match returns {
                         Returns::Float(_) => r == VECTOR && !on_x87,
@@ -714,6 +783,9 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     };
                     lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));
                 }
+                if let Some(results) = stacked {
+                    super::several::put(lifter, insn.addr, results, result, tail);
+                }
                 if on_x87 {
                     lifter.push_st(Expr::cast(Cast::FloatToFloat, size, 8, Expr::Var(result)));
                 }
@@ -723,15 +795,20 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             };
             let next = insn.end();
             let block_of = |a: u64| index.get(&a).copied();
-            let results = || {
+            let results = |lifter: &mut Lifter| {
+                if let Some(results) = told.returned.get(&source.addr) {
+                    return super::several::left(lifter, results);
+                }
                 let mut out = vec![Expr::Var(RAX as usize), Expr::Var(if x87_result { FP_STACK } else { VECTOR })];
                 if abi == Abi::X86 {
                     out.push(Expr::Var(RDX as usize));
                 }
+                out.extend(super::several::registers(abi));
                 out
             };
             match flow {
                 Flow::Next => {}
+                Flow::Call(Some(target), _) if told.blocks.contains_key(&target) => lifter.block(&told.blocks[&target]),
                 // The two ways x86 code finds its own position.
                 Flow::Call(Some(target), _) if abi == Abi::X86 && target == next => {
                     lifter.push_word(Expr::Addr(next));
@@ -770,10 +847,18 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     break;
                 }
                 Flow::Return => {
-                    term = Term::Return(results());
+                    term = Term::Return(results(&mut lifter));
                     break;
                 }
                 Flow::Stop => break,
+                // The source has only one of the two ways.
+                Flow::Branch(_, target) if cx.program.image.told.decided.contains_key(&at) => {
+                    let taken = cx.program.image.told.decided[&at];
+                    if let Some(b) = block_of(if taken { target } else { next }) {
+                        term = Term::Jump(b);
+                    }
+                    break;
+                }
                 Flow::Branch(c, target) => {
                     if let (Some(yes), Some(no)) = (block_of(target), block_of(next)) {
                         term = if yes == no { Term::Jump(yes) } else { Term::Branch(c, yes, no) };
@@ -801,7 +886,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         break;
                     }
                     call(&mut lifter, target, pointer, true);
-                    term = Term::Return(results());
+                    term = Term::Return(results(&mut lifter));
                     break;
                 }
             }
@@ -992,7 +1077,7 @@ fn resolve_callee(
             // The program's own functions win over library names, unless the
             // name belongs to code the compiler added.
             let library = if cx.program.pack.is_runtime(&f.name) { cx.library(&f.name) } else { None };
-            let signature = library.or_else(|| cx.signatures.get(&t).cloned());
+            let signature = library.or_else(|| cx.signatures.get(&t).cloned()).or_else(|| cx.of_library(t));
             return (Callee::Address(t), signature.or_else(|| Some(Signature::default())), Some(f.name.clone()));
         }
         return (Callee::Address(t), None, None);
@@ -1239,6 +1324,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
     }
     let described = cx.program.symbols.functions.get(&func.addr).is_some_and(|f| !f.locals.is_empty());
     let frame = if described { frame_registers(func, abi, &inputs) } else { [None; 3] };
+    let on_stack = abi == Abi::X86 || !cx.program.image.told.returned.is_empty();
     for b in 0..func.blocks.len() {
         let mut state = inputs[b].clone().unwrap_or_default();
         state.vars.resize(count, None);
@@ -1252,8 +1338,8 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
             let mut from = Origins::default();
             if let Some(p) = pending.iter_mut().find(|p| p.block == b && p.stmt == i) {
                 let (Stmt::Assign(_, Expr::Call(call), _) | Stmt::Eval(Expr::Call(call), _)) = s else { continue };
-                if abi == Abi::X86 && p.signature.is_none() {
-                    prepare_stack(p, &outgoing, &state, func.loose);
+                if on_stack && p.signature.is_none() {
+                    prepare_stack(p, &outgoing, &state, func.loose, word);
                 }
                 fill_arguments(cx, abi, call, p, &state, &outgoing);
                 call.args.iter().for_each(|a| computed(a, &state, &written, got, &mut from));
@@ -1262,7 +1348,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
                     let load = if let Expr::Cast(_, _, _, x) = a { &mut **x } else { a };
                     let Expr::Load { addr, size, .. } = load else { continue };
                     let Some(Known::Stack(k)) = evaluate(addr, &state, word) else { continue };
-                    if let Some(value) = outgoing.take(func, before, k, *size).filter(|_| abi == Abi::X86) {
+                    if let Some(value) = outgoing.take(func, before, k, *size).filter(|_| on_stack) {
                         *load = value;
                     }
                 }
@@ -1311,7 +1397,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
             } else {
                 state.apply(s, word);
             }
-            if abi == Abi::X86 {
+            if on_stack {
                 let known = match s {
                     Stmt::Store { value, .. } => evaluate(value, &state, word),
                     _ => None,
@@ -1368,19 +1454,19 @@ fn substitute(e: &mut Expr, state: &State, word: u8, got: Option<u64>) {
 
 /// Decides which values written to the stack are arguments of a call to a
 /// function nothing is known about.
-fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State, loose: bool) {
+fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State, loose: bool, word: u8) {
     let Some(Known::Stack(top)) = state[RSP as usize] else { return };
-    let top = top + if p.tail { 4 } else { 0 };
+    let top = top + if p.tail { i64::from(word) } else { 0 };
     let mut slot = 0;
     let mut params = Vec::new();
-    for size in outgoing.prepared(top, p.limit) {
+    for size in outgoing.prepared(top, p.limit, word) {
         // Only the x87 unit stores 8 bytes at once.
-        params.push(Param { place: Place::Stack(slot), size, float: size == 8, extent: None });
-        slot += usize::from(size / 4);
+        params.push(Param { place: Place::Stack(slot), size, float: size == 8 && word == 4, extent: None });
+        slot += usize::from(size.div_ceil(word));
     }
     // The code can check something between two arguments.
     let missing = p.limit.filter(|_| loose && p.exact).unwrap_or(0).saturating_sub(slot);
-    params.extend((slot..slot + missing).map(|n| Param { place: Place::Stack(n), size: 4, float: false, extent: None }));
+    params.extend((slot..slot + missing).map(|n| Param { place: Place::Stack(n), size: word, float: false, extent: None }));
     p.signature = Some(Signature { params, ..Signature::default() });
 }
 
@@ -1402,6 +1488,8 @@ fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, stat
             let bits = Expr::load(addr, size);
             if float { Expr::cast(Cast::BitsToFloat, size, size, bits) } else { bits }
         }
+        // The emitter adds them.
+        Place::Result(_) => Expr::Unknown(size, 0),
     };
     let known = |place: Place| match place {
         Place::Register(r) => state[r],
@@ -1409,6 +1497,7 @@ fn fill_arguments(cx: &Context, abi: Abi, call: &mut Call, p: &PendingCall, stat
             Some(Known::Stack(top)) => outgoing.known(top + (n as i64 + i64::from(tail)) * i64::from(word)),
             _ => None,
         },
+        Place::Result(_) => None,
     };
     call_arguments(cx, abi, call, p, &known, &argument);
     let hardened = p.name.as_deref().and_then(|n| cx.program.pack.unchecked(n));
@@ -1694,7 +1783,12 @@ fn remove_guard(func: &mut Func) -> Option<i64> {
 /// `kept` are the slots that must stay in memory.
 fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTreeSet<i64>) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
     let guard = remove_guard(func);
-    let frame_end = entry_stack(cx.program.image.abi);
+    // Nothing of the source is above the frame of the caller.
+    let told = &cx.program.image.told;
+    if told.clears {
+        drop_replaced(func);
+    }
+    let frame_end = if told.clears && func.word == 8 && !cx.program.image.abi.is_arm64() && drop_saved_frame(func) { -i64::from(func.word) } else { entry_stack(cx.program.image.abi) };
     let escapes = collect_escapes(cx, func);
     if func.word == 4 {
         stackargs::widen(func, &|k| escapes.contains_key(&k));
@@ -1725,7 +1819,8 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
     }
 
     // The end of an array, kept in a register to stop a loop, is no object.
-    let only_kept = addresses_only_kept(func, &escapes);
+    // Languages with a garbage collector never point after an array.
+    let only_kept = if told.clears { BTreeSet::new() } else { addresses_only_kept(func, &escapes) };
     let starts: Vec<i64> =
         escapes.keys().copied().filter(|k| !only_kept.contains(k)).collect();
     for (i, &start) in starts.iter().enumerate() {

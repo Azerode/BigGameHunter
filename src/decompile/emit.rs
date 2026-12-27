@@ -1,6 +1,7 @@
 //! Writes C source files.
 
 use super::ir::*;
+use super::signature::Place;
 use super::links::{self, mark, Callback, Called, Link};
 use super::structure::{structure, Catch, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
@@ -110,6 +111,11 @@ pub fn string_at(image: &Image, addr: u64) -> Option<String> {
     let section = image.section_at(addr)?;
     if section.write || section.exec {
         return None;
+    }
+    if !image.told.lengths.is_empty() {
+        let length = *image.told.lengths.get(&addr)?;
+        let bytes = image.bytes_at(addr).get(..usize::try_from(length).ok()?)?;
+        return std::str::from_utf8(bytes).ok().map(str::to_string);
     }
     let text = image.c_string(addr)?;
     // Zeros at the start of a number.
@@ -377,6 +383,8 @@ struct Printer<'a> {
     typed: &'a Typed,
     names: Vec<String>,
     object_names: Vec<String>,
+    /// Variables that receive the results of calls after the first one.
+    wanted: BTreeMap<(u64, usize), VarId>,
     unknown: RefCell<bool>,
     asm: RefCell<bool>,
 }
@@ -1399,6 +1407,8 @@ impl Printer<'_> {
             }
             Callee::Same => return Text { t: c.result.clone().unwrap_or(self.address_int()), ..self.exact(&c.args[0]) },
             Callee::Throw { what, maker } => return self.throw(c, what.as_deref(), maker.as_deref()),
+            // The call itself says where it goes.
+            Callee::Result(_) => return Text::new("0 /* result of the call */", UNARY, self.address_int()),
             Callee::Caught(_) => return Text::new("0 /* what was caught */", UNARY, c.result.clone().unwrap_or(self.address_int())),
             Callee::Import(name) => {
                 let constants: Option<Vec<u64>> = c.args.iter().map(Expr::as_const).collect();
@@ -1449,7 +1459,7 @@ impl Printer<'_> {
                 (format!("(({} (*)()){})", self.address_int().name(), target.at(UNARY)), self.address_int(), 0)
             }
         };
-        let args: Vec<String> = c
+        let mut args: Vec<String> = c
             .args
             .iter()
             .enumerate()
@@ -1490,6 +1500,7 @@ impl Printer<'_> {
                 text.at(TERNARY)
             })
             .collect();
+        args.extend(self.other_results(c));
         let text = Text::new(format!("{callee}({})", args.join(", ")), POSTFIX, result.clone());
         let (result, text) = match &c.result {
             Some(t) => (t.clone(), Text { t: t.clone(), ..text }),
@@ -1504,6 +1515,42 @@ impl Printer<'_> {
             return Text { t: int(c.size, true), exact: false, ..text.cast(self.address_int()) };
         }
         text
+    }
+
+    /// Where a call writes its results after the first one.
+    fn other_results(&self, c: &Call) -> Vec<String> {
+        let func = &self.body.func;
+        let told = &self.files.cx.program.image.told;
+        let (known, stacked) = match c.callee {
+            Callee::Address(a) => (self.files.cx.signatures.get(&a).and_then(|s| s.more.clone()), told.returned.get(&a)),
+            _ => (None, told.given.get(&c.site)),
+        };
+        let library = if let Callee::Address(a) = c.callee { super::several::of_library(self.files.cx, a) } else { None };
+        let known = known.or_else(|| stacked.map(|s| super::signature::stacked(s).1)).or(library);
+        let registers: Vec<usize> = match &known {
+            Some(more) => more.iter().map(|e| e.register).collect(),
+            // Only those that the code uses are known.
+            None => super::signature::result_registers(self.files.cx.program.image.abi),
+        };
+        let mut out = Vec::new();
+        for register in registers {
+            let place = (c.site, register);
+            match (func.passed.get(&place), self.wanted.get(&place)) {
+                (Some(v), _) => out.push(self.names[*v].clone()),
+                (_, Some(v)) => out.push(format!("&{}", self.names[*v])),
+                _ if known.is_some() => {
+                    self.files.header("stddef.h");
+                    out.push("NULL".to_string());
+                }
+                _ => {}
+            }
+        }
+        // What a library returns and nobody reads only takes room.
+        if !matches!(c.callee, Callee::Address(a) if self.files.cx.signatures.contains_key(&a)) {
+            let used = out.iter().rposition(|o| o != "NULL").map_or(0, |n| n + 1);
+            out.truncate(used);
+        }
+        out
     }
 
     /// The name of a method in the structure of a table.
@@ -1661,6 +1708,8 @@ impl Printer<'_> {
         };
         for n in nodes {
             match n {
+                // The call before has it.
+                Node::Stmt(Stmt::Assign(_, Expr::Call(c), _)) if matches!(c.callee, Callee::Result(_)) => {}
                 Node::Stmt(s) => {
                     let _ = writeln!(out, "{}{pad}{}", mark(&s.origins()), self.statement(s));
                 }
@@ -2134,6 +2183,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         typed,
         names,
         object_names,
+        wanted: super::several::wanted(&body.func),
         unknown: RefCell::new(false),
         asm: RefCell::new(false),
     };
@@ -2235,6 +2285,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     if let Some(title) = files.cx.program.titles.get(&body.addr) {
         text = format!("// {title}\n{text}");
     }
+    if let Some(origin) = files.cx.program.image.told.origins.get(&body.addr) {
+        let _ = writeln!(text, "// {}.", one_line(origin));
+    }
     if let Some(known) = files.cx.program.outline.as_ref().and_then(|o| o.known(body.addr)).filter(|k| !k.role.is_empty()) {
         let _ = writeln!(text, "// {}.", one_line(&known.role));
     }
@@ -2301,7 +2354,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                 Callee::Import(name) => {
                     taken.insert(crate::model::shown(files.cx.program.pack, name));
                 }
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Caught(_) | Callee::Throw { .. } => {}
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } => {}
             },
             _ => {}
         })
@@ -2313,9 +2366,17 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     }
     // Names of the parameters that the code does not use.
     let mut unused = vec![String::new(); body.param_vars.len()];
+    let outer = files.cx.program.image.abi.own().map(|c| Place::Register(c.outer));
+    let has_outer = body.params.first().is_some_and(|p| Some(p.place) == outer);
+    let first_result = body.params.iter().take_while(|p| !matches!(p.place, Place::Result(_))).count();
     for (i, v) in body.param_vars.iter().enumerate() {
         let own = files.cx.is_own(body.addr, body.params[i].place) && files.cx.program.described(body.addr).is_none();
-        let name = if own { "this".to_string() } else { parameter_name(files, source, i) };
+        let name = match body.params[i].place {
+            _ if own => "this".to_string(),
+            Place::Result(_) => format!("result{}", i + 2 - first_result),
+            place if Some(place) == outer => "outer".to_string(),
+            _ => parameter_name(files, source, i - usize::from(has_outer)),
+        };
         let name = unique(name, &mut taken);
         match v {
             Some(v) => names[*v] = name,
@@ -2553,6 +2614,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
                 wanted.keys().next().copied(),
                 out.range(addr + 1..).next().map(|x| *x.0),
                 program.objects.range(addr + 1..).next().map(|x| *x.0),
+                image.told.starts.range(addr + 1..).next().copied(),
                 Some(section_end),
                 program.end_of_object(addr),
             ];
@@ -2581,6 +2643,21 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             let points = |i: u64| image.read_uint(addr + i * step, step).is_some_and(|v| image.is_address(addr + i * step, v));
             if (0..size / step).all(points) {
                 element = int(4, true);
+            }
+        }
+        // Texts and lists are an address and a length.
+        if image.told.clears && element == CType::Char && size >= step && size % step == 0 && is_internal(image, addr).is_none() {
+            let values: Vec<u64> = (0..(size / step).min(4096)).filter_map(|i| image.read_uint(addr + i * step, step)).collect();
+            if values.iter().enumerate().any(|(i, v)| image.is_address(addr + i as u64 * step, *v)) {
+                element = int(word, true);
+                for (i, v) in values.iter().enumerate() {
+                    let known = program.functions.contains_key(v) || out.contains_key(v) || string_at(image, *v).is_some();
+                    let inside = program.object_containing(*v).unwrap_or(*v);
+                    let data = image.is_address(addr + i as u64 * step, *v) && !image.is_code(*v);
+                    if !known && data && !out.contains_key(&inside) {
+                        wanted.entry(inside).or_default().indexed = true;
+                    }
+                }
             }
         }
         // A table of addresses.
@@ -2625,6 +2702,12 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
     out
 }
 
+/// Whether only the library reads what is at an address. The result is where
+/// that ends.
+fn is_internal(image: &crate::image::Image, addr: u64) -> Option<u64> {
+    image.told.internal.iter().find(|r| (r.0..r.1).contains(&addr)).map(|r| r.1)
+}
+
 /// Declaration and definition of a global, unless a library has them.
 fn write_global(files: &Files, addr: u64) -> Option<(String, String)> {
     let program = files.cx.program;
@@ -2642,6 +2725,10 @@ fn write_global(files: &Files, addr: u64) -> Option<(String, String)> {
     if program.library.variables.contains(&addr) {
         let definition = format!("{comment}extern {declaration}; // of a library");
         return Some((declaration, definition));
+    }
+    if let Some(end) = is_internal(image, addr) {
+        let declaration = format!("char {}[]", g.name);
+        return Some((declaration.clone(), format!("{comment}extern {declaration}; // 0x{addr:x}, in what describes the types, up to 0x{end:x}")));
     }
     if program.symbols.variables.contains_key(&addr) {
         let t = if g.scalar { g.element.clone() } else { CType::Array(Box::new(g.element.clone()), g.count) };
@@ -2661,7 +2748,15 @@ fn write_global(files: &Files, addr: u64) -> Option<(String, String)> {
         None => (0..g.count.min(1 << 16)).map(|i| image.read_uint(addr + i * size, size).unwrap_or(0)).collect(),
     };
     let last = values.iter().rposition(|v| *v != 0);
-    let one = |v: &u64| files.constant(*v, &g.element);
+    // Lists of numbers and addresses.
+    let mixed = image.told.clears && g.element == int(image.abi.word(), true);
+    let one = |v: &u64| {
+        if mixed && image.is_address(addr, *v) {
+            let place = pointer_value(files, *v, &CType::Char.pointer());
+            return format!("({}){}", g.element.name(), place.trim_start_matches("(void *)"));
+        }
+        files.constant(*v, &g.element)
+    };
     let value = match last {
         None => String::new(),
         Some(_) if g.scalar => format!(" = {}", one(&values[0])),

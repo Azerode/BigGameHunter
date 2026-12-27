@@ -16,6 +16,8 @@
 | `std_operator_shift_left(&std_cout, "total ")` | `std::cout << "total "`. `program.h` has the full name of each function of the library |
 | `try { … } catch (struct Problem *ptr1) { … }` | What C++ does when something is thrown inside the `try`. `ptr1` is the address of what was thrown, and `catch (...)` takes everything. C has no exceptions: `program.h` only lets a compiler accept these words |
 | `throw std_runtime_error("bad size");`, `throw;` | Leaves the function for the nearest `catch` that takes this type. Without anything, it throws again what the `catch` received |
+| `main_total(items, 2, 2, &result2, &result3)` | A Go function with several results: the first one is returned, and the others are written at the addresses that come last. `NULL` stands for a result that nobody uses. A text is an address and a length, and a slice an address, a length and a capacity |
+| `runtime_makemap_small()`, `runtime_chansend1(c, &v)` | What Go does behind `make(map…)`, `c <- v`, `go` and `defer`. `runtime` is its own library |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 
 Types are deductions. A `long` can be a pointer, and an `int` can be a yes or no.

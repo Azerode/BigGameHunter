@@ -113,6 +113,8 @@ pub fn registers(abi: Abi) -> &'static [u8] {
         Abi::Win64 => &[RCX, RDX, 8, 9],
         Abi::X86 => &[RCX],
         Abi::Arm64 | Abi::WinArm64 => &[0, 1, 2, 3, 4, 5, 6, 7],
+        // Objects are not followed there.
+        Abi::Own(_) => &[],
     }
 }
 
@@ -211,7 +213,7 @@ impl Tracer<'_> {
         let first = match self.program.image.abi {
             Abi::SysV => RDI,
             Abi::Win64 | Abi::X86 => RCX,
-            Abi::Arm64 | Abi::WinArm64 => 0,
+            Abi::Arm64 | Abi::WinArm64 | Abi::Own(_) => 0,
         };
         state.general[usize::from(first)] = Some(Value::Param(0, 0));
         let top = if self.program.image.abi.is_arm64() { LAST } else { RSP };
@@ -380,7 +382,7 @@ impl Tracer<'_> {
             }
             Abi::SysV => state.general[usize::from(RDI)].into_iter().collect(),
             Abi::Win64 => state.general[usize::from(RCX)].into_iter().collect(),
-            Abi::Arm64 | Abi::WinArm64 => state.general[0].into_iter().collect(),
+            Abi::Arm64 | Abi::WinArm64 | Abi::Own(_) => state.general[0].into_iter().collect(),
         };
         // With some conventions of x86, the called function removes its arguments.
         let removed = if abi == Abi::X86 && insn.name == "call" { crate::decompile::removed(p, &target).unwrap_or(0) } else { 0 };
@@ -401,6 +403,7 @@ impl Tracer<'_> {
             Abi::X86 => &[RAX, RCX, RDX],
             Abi::SysV => &[RAX, RCX, RDX, RSI, RDI, 8, 9, 10, 11],
             Abi::Win64 => &[RAX, RCX, RDX, 8, 9, 10, 11],
+            Abi::Own(_) => &[0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
             Abi::Arm64 | Abi::WinArm64 => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30],
         };
         lost.iter().for_each(|r| state.general[usize::from(*r)] = None);

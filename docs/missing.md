@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 26 December 2026, with the exceptions of C++.
+Last update: 27 December 2026, with the functions of Go.
 
 ## Reading programs
 
@@ -22,7 +22,7 @@ Last update: 26 December 2026, with the exceptions of C++.
 ## Languages
 
 - [ ] Windows that a C or C++ program makes with code, control by control, and those of toolkits such as Qt and GTK. The `Forms` tab shows the dialogs and menus of Windows, the windows of C# programs (Windows Forms and WPF) and the forms of VB6
-- [ ] Rust and Go, to prove that languages can be added
+- [ ] Rust: its programs are still shown as if a C compiler had made them
 - [ ] Language packs added as files, without building the application again
 
 ## C++ programs
@@ -55,6 +55,21 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 - [ ] Two functions that do the same can be only one in the file. It then has the name of one of its classes, or none
 - [ ] A destructor that has nothing of its own to do has the name of the class that it is based on, since the compiler leaves no trace of the difference
 - [ ] Never tried on a program made by Visual C++ with its own optimisations across files, except the libraries of Qt and Microsoft
+
+## Go programs
+
+Functions have their name, file, line, parameters and results, constant texts end where they should, and only the author's code is written. What is left, in the order of the [plan](plans/phase-7.md):
+
+- [ ] Types: a text is an address and a length, a slice an address and two numbers. Structures, maps, channels and interfaces have no name without symbols, and the description of a type appears as `g_55e6d0`
+- [ ] `go` and `defer`: they appear as calls to `runtime_newproc` and as functions kept in an array until the end
+- [ ] Methods called through an interface: they appear as an address read from a table
+- [ ] Number of results: Go does not write it. In a program without symbols, about 1 function in 4 has too many or too few
+- [ ] Results too large for the registers, such as arrays and structures of more than nine words
+- [ ] ARM64 programs made with Go before 1.18: what functions receive and return on the stack is not read
+- [ ] Results of 8 bytes in 32-bit programs: they appear as two results
+- [ ] Texts of one letter whose length is not next to them can appear as `&g_b94d8`
+- [ ] C code inside a Go program (`cgo`) is read with the way of Go to call functions
+- [ ] Names scrambled on purpose, for instance by `garble`
 
 ## C# programs
 

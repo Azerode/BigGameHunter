@@ -212,6 +212,7 @@ impl Program {
     pub fn with_project(mut image: Image, mut signatures: Vec<signatures::Set>, project: Project) -> Program {
         signatures.extend(signatures::included(&image));
         let (pack, detection) = packs::select(&image);
+        pack.prepare(&mut image);
         for import in image.imports.values_mut() {
             if let Some(name) = pack.import_name(&import.name) {
                 import.name = name.to_string();
@@ -222,6 +223,9 @@ impl Program {
         let exceptions = pack.exceptions(&image);
         let parts = image.pieces.iter().copied().collect();
         let mut symbols = Symbols::load(&image);
+        if !image.told.received.is_empty() {
+            symbols.split(&image.told.received);
+        }
         let public = symbols.publics.iter().filter(|p| p.2).map(|p| (p.0, &p.1));
         let mut folded = HashSet::new();
         for (addr, name) in public.chain(image.exports.iter().map(|e| (e.addr, &e.name))) {
@@ -588,6 +592,11 @@ impl Program {
             self.classes = classes::find_methods(self, known);
         }
         self.assign_names(&names);
+        for (addr, library) in &self.image.told.included {
+            if self.functions.contains_key(addr) {
+                *self.libraries.entry(library.to_string()).or_default() += 1;
+            }
+        }
         self.mark_library();
         self.find_objects();
     }
@@ -823,7 +832,7 @@ impl Program {
             }
             for insn in function.instructions() {
                 if let (true, Some(t)) = (matches!(insn.name, "call" | "jmp"), insn.target()) {
-                    if !function.code.contains_key(&t) {
+                    if !function.code.contains_key(&t) && !self.image.told.blocks.contains_key(&t) {
                         references.push((t, Found::Called));
                     }
                 }
@@ -854,7 +863,8 @@ impl Program {
                 }
             }
             for (t, how) in references {
-                let table = how == Found::Referenced && self.outline.as_ref().is_some_and(|o| !o.has_code(t));
+                let listed = how == Found::Referenced && !self.image.told.included.is_empty();
+                let table = listed || how == Found::Referenced && self.outline.as_ref().is_some_and(|o| !o.has_code(t));
                 if self.image.is_code(t) && !table && !starts.contains_key(&t) && !self.inside_described(t) {
                     starts.insert(t, how);
                     queue.push(t);
@@ -868,6 +878,10 @@ impl Program {
     /// seems to start.
     fn listed_in_data(&self) -> BTreeSet<u64> {
         let image = &self.image;
+        // The tables of the program already have all its functions.
+        if !image.told.included.is_empty() {
+            return BTreeSet::new();
+        }
         let word = image.abi.word() as usize;
         let tables = self.switch_tables();
         let mut out = BTreeSet::new();
@@ -998,7 +1012,7 @@ impl Program {
             leaders: BTreeSet::from([addr]),
             switches: BTreeMap::new(),
             forwards: known.cloned().or_else(|| self.forwarded_import(addr)),
-            library: known.is_none() && self.recognised.contains_key(&addr),
+            library: known.is_none() && self.recognised.contains_key(&addr) || self.image.told.included.contains_key(&addr),
             returns: false,
             detours: BTreeMap::new(),
             guarded: BTreeMap::new(),
@@ -1101,7 +1115,11 @@ impl Program {
                         }
                     }
                     _ => {
-                        if let Some(t) = insn.target() {
+                        let decided = self.image.told.decided.get(&at);
+                        if decided == Some(&false) {
+                            f.leaders.insert(next);
+                        } else if let Some(t) = insn.target() {
+                            follow &= decided.is_none();
                             if leaves(t) {
                                 f.damaged |= !starts.contains_key(&t);
                                 f.returns |= !no_return.contains(&t);
