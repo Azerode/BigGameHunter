@@ -18,6 +18,9 @@
 | `throw std_runtime_error("bad size");`, `throw;` | Leaves the function for the nearest `catch` that takes this type. Without anything, it throws again what the `catch` received |
 | `main_total(items, 2, 2, &result2, &result3)` | A Go function with several results: the first one is returned, and the others are written at the addresses that come last. `NULL` stands for a result that nobody uses. A text is an address and a length, and a slice an address, a length and a capacity |
 | `runtime_makemap_small()`, `runtime_chansend1(c, &v)` | What Go does behind `make(map…)`, `c <- v`, `go` and `defer`. `runtime` is its own library |
+| `shape->Area(value)` | A Go method called through an interface. An interface is two values: the table of the methods, and the value they work on. `ptr_main_Square_as_main_Shape` is the table of `*main.Square` for `main.Shape` |
+| `type_main_Square` | The description of a Go type, which the program gives to the functions that make a value of this type |
+| `outer->X0` | A variable that a Go function without a name, or started with `go` or `defer`, uses from the function around it |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 
 Types are deductions. A `long` can be a pointer, and an `int` can be a yes or no.

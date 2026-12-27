@@ -50,10 +50,17 @@ fn check(file: &Path, int: &str) {
         "    *result2 = 0;\n    *result3 = 0;\n    return v",
     ]);
     // A text has no zero at its end, and its length is the second result.
-    has(file, function(&code, "main.(*Square).Name"), &[&format!("char *main_Square_Name({int} a1, {int} *result2)\n"), "*result2 = 6;\n    return \"square\";"]);
-    has(file, function(&code, "main.count"), &["runtime_makemap_small();", " = strings_ToLower("]);
+    has(file, function(&code, "main.(*Square).Name"), &[&format!("char *main_Square_Name(struct main_Square *this, {int} *result2)\n"), "*result2 = 6;\n    return \"square\";"]);
+    has(file, function(&code, "main.count"), &["struct map_string_int *main_count(", "runtime_makemap_small();", " = strings_ToLower("]);
+    // The methods of an interface have the name that its description gives.
+    has(file, function(&code, "main.describe"), &["(struct main_Shape_methods *a1, ", " = a1->Name(a2, &", " = a1->Area(a2"]);
     has(file, function(&code, "main.worker"), &[&format!("void main_worker({int} a1, {int} a2, {int} a3)\n"), "runtime_chanrecv2(", "runtime_closechan("]);
     has(file, function(&code, "main.main"), &["void main_main(void)\n", " = main_total(", "\"pen\"", "\"book\"", "\"paper\"", "\"total %d\\n\", 9, ", "\"go\", 2)", "os_Exit(1);"]);
+    // Values made with a known type, and what a function started with `go` keeps.
+    has(file, function(&code, "main.main"), &["->Side = 2.0;", "main_describe(&ptr_main_Square_as_main_Shape, ", "runtime_makechan(type_chan_int, 0)", "(type_map_string_int, ", "->X0 = "]);
+    // Go 1.21 gives it another name.
+    let started = if code.contains("// main.main.gowrap1\n") { "main.main.gowrap1" } else { "main.main.func1" };
+    has(file, function(&code, started), &["(struct closure_chan_int_chan_int *outer)", "main_worker(1, ", "outer->X0", "outer->X1"]);
     has(file, &code, &["\"empty list\", 10", "\"worker done\", 11"]);
     // Only what the author wrote, without what the compiler adds to it.
     let functions = code.lines().filter(|l| l.contains(", found by ")).count();

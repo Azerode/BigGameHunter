@@ -388,7 +388,7 @@ pub fn addresses(cx: &Context, addr: u64, t: &CType, out: &mut Vec<u64>, depth: 
             let fields = symbols.records.get(name).map_or(&[][..], |r| &r.fields);
             fields.iter().for_each(|f| addresses(cx, addr + f.offset, &f.t, out, depth + 1));
         }
-        CType::Pointer(_) | CType::Function => {
+        CType::Pointer(_) | CType::Function | CType::Method(_) => {
             let word = u64::from(cx.program.image.abi.word());
             out.extend(cx.program.image.read_uint(addr, word).filter(|v| cx.program.image.is_address(addr, *v)));
         }

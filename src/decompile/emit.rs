@@ -430,9 +430,18 @@ impl Printer<'_> {
             _ => {
                 let text = self.expr(e);
                 let CType::Pointer(element) = text.t.clone() else { return None };
+                // The header declares the functions that make values as giving a number.
+                let made = matches!(e, Expr::Call(c) if self.made(c));
+                let text = if made { let t = text.t.clone(); text.cast(t) } else { text };
                 Some(Base { text, element: *element, delta: 0, kind: Kind::Pointer })
             }
         }
+    }
+
+    /// If the function called is one of the runtime that makes a value of a type
+    /// given as an argument.
+    fn made(&self, c: &Call) -> bool {
+        matches!(c.callee, Callee::Address(a) if self.files.cx.program.image.told.makers.contains_key(&a))
     }
 
     fn object_base(&self, i: usize, k: i64) -> Base {
@@ -866,7 +875,7 @@ impl Printer<'_> {
                 CType::Char => {
                     return character(v).map_or_else(|| literal(v, 1, true), |c| Text::new(c, ATOM, CType::Char));
                 }
-                CType::Pointer(_) | CType::Function if v == 0 => {
+                CType::Pointer(_) | CType::Function | CType::Method(_) if v == 0 => {
                     self.files.header("stddef.h");
                     return Text::new("NULL", ATOM, target.clone());
                 }
@@ -899,7 +908,7 @@ impl Printer<'_> {
                 t.cast(self.address_int()).cast(target.clone())
             }
             _ => {
-                if *target == CType::Function {
+                if matches!(target, CType::Function | CType::Method(_)) {
                     return Text::new(format!("(void *){}", t.at(UNARY)), UNARY, target.clone());
                 }
                 t.cast(target.clone())
@@ -1456,7 +1465,12 @@ impl Printer<'_> {
             }
             Callee::Pointer(p) => {
                 let target = self.exact(p);
-                (format!("(({} (*)()){})", self.address_int().name(), target.at(UNARY)), self.address_int(), 0)
+                match &target.t {
+                    CType::Method(result) if **result != CType::Void || c.size == 0 => {
+                        (target.at(POSTFIX), (**result).clone(), 0)
+                    }
+                    _ => (format!("(({} (*)()){})", self.address_int().name(), target.at(UNARY)), self.address_int(), 0),
+                }
             }
         };
         let mut args: Vec<String> = c
@@ -2366,7 +2380,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     }
     // Names of the parameters that the code does not use.
     let mut unused = vec![String::new(); body.param_vars.len()];
-    let outer = files.cx.program.image.abi.own().map(|c| Place::Register(c.outer));
+    let outer = files.cx.program.image.outer().map(Place::Register);
     let has_outer = body.params.first().is_some_and(|p| Some(p.place) == outer);
     let first_result = body.params.iter().take_while(|p| !matches!(p.place, Place::Result(_))).count();
     for (i, v) in body.param_vars.iter().enumerate() {

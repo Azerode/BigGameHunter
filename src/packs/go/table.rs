@@ -1,6 +1,7 @@
 //! The function table that every Go program keeps, to print the stack when it
 //! crashes: `runtime.pclntab`.
 
+use super::types::Reader;
 use crate::image::{Image, Section};
 use std::collections::BTreeSet;
 
@@ -98,7 +99,7 @@ fn uint(bytes: &[u8], at: u64, size: u64) -> Option<u64> {
 }
 
 /// A number written seven bits at a time.
-fn varint(bytes: &[u8]) -> Option<u32> {
+pub fn varint(bytes: &[u8]) -> Option<u32> {
     let mut value = 0u32;
     for (i, b) in bytes.iter().take(5).enumerate() {
         value |= u32::from(b & 0x7f).checked_shl(7 * i as u32)?;
@@ -340,7 +341,7 @@ fn last_type(image: &Image, start: u64, end: u64) -> Option<u64> {
 /// Whether the description of a type starts there: its size, the part of it with
 /// addresses, a number, marks, how it is aligned twice, its kind, two
 /// addresses, and the place of its name.
-fn is_type(image: &Image, types: u64, a: u64) -> bool {
+pub fn is_type(image: &Image, types: u64, a: u64) -> bool {
     /// The kinds of types, and the marks next to them.
     const KINDS: std::ops::RangeInclusive<u8> = 1..=26;
     const KIND: u8 = 0x1f;
@@ -371,6 +372,15 @@ fn is_type(image: &Image, types: u64, a: u64) -> bool {
 pub fn types(image: &Image) -> Option<(u64, u64)> {
     let found = header(image)?;
     Module::find(image, found)?.types(image, found.0)
+}
+
+/// Reads the descriptions of the types.
+pub fn reader(image: &Image) -> Option<Reader<'_>> {
+    let found = header(image)?;
+    let module = Module::find(image, found)?;
+    // The tables of Go 1.16 are those of 1.17, and those of 1.18 those of 1.19.
+    let version = found.0;
+    Some(Reader::new(image, module.types(image, version)?, module.text(image)?, version <= Version::V16, version <= Version::V18))
 }
 
 /// Where the constant texts can start: they come first among the constants.

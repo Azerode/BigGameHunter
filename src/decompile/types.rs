@@ -1,7 +1,7 @@
 //! Gives each variable the C type that its uses suggest.
 
 use super::ir::*;
-use super::signature::Returns;
+use super::signature::{Place, Returns};
 use super::{Body, Context};
 use crate::ctype::CType;
 use crate::objects::{is_variant, variant};
@@ -15,6 +15,9 @@ pub struct Shared {
     pub results: BTreeMap<u64, CType>,
     /// Pointer types that callers pass, used when a function shows nothing.
     hints: BTreeMap<(u64, usize), CType>,
+    /// Structures that all the callers pass, in programs that describe their
+    /// types. Nothing when they do not agree.
+    agreed: BTreeMap<(u64, usize), Option<CType>>,
     /// Element type of global data.
     pub globals: BTreeMap<u64, Usage>,
     /// Types of the values that objects of the program keep.
@@ -257,7 +260,10 @@ impl Inference<'_> {
             Expr::Call(c) => match &c.callee {
                 Callee::Address(a) => self.shared.results.get(a).cloned(),
                 Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
-                Callee::Pointer(_) => self.cx.virtual_result(c.site, self.shared).filter(|t| *t != CType::Void),
+                Callee::Pointer(p) => match self.type_of(p) {
+                    Some(CType::Method(result)) => Some(*result).filter(|t| *t != CType::Void),
+                    _ => self.cx.virtual_result(c.site, self.shared).filter(|t| *t != CType::Void),
+                },
                 Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } => None,
             },
             Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
@@ -601,6 +607,13 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
             }
         }
     }
+    for (i, v) in body.param_vars.iter().enumerate() {
+        if let (Some(v), Some(Some(t))) = (*v, shared.agreed.get(&(body.addr, i))) {
+            if same(v, t) {
+                state.vars[v].declared.get_or_insert_with(|| t.clone());
+            }
+        }
+    }
     for (v, var) in body.func.vars.iter().enumerate() {
         let (Origin::StackSlot(k) | Origin::Named(k)) = var.origin else { continue };
         if let Some(l) = body.local_at(k).filter(|l| same(v, &l.t)) {
@@ -740,6 +753,9 @@ pub fn infer_all(bodies: &[Body], cx: &Context) -> (Vec<Typed>, Shared) {
             typed.push(t);
         }
         collect_hints(bodies, &typed, cx, &mut shared);
+        if !cx.program.image.told.types.records.is_empty() {
+            shared.agreed = agreed(bodies, &typed, cx);
+        }
     }
     collect_globals(bodies, &typed, cx, &mut shared);
     (typed, shared)
@@ -774,6 +790,44 @@ fn collect_hints(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Sh
             })
         });
     }
+}
+
+/// Finds the structures that all the callers of a function pass to it.
+fn agreed(bodies: &[Body], typed: &[Typed], cx: &Context) -> BTreeMap<(u64, usize), Option<CType>> {
+    let mut out: BTreeMap<(u64, usize), Option<CType>> = BTreeMap::new();
+    let mut note = |f: u64, i: usize, t: CType| {
+        if matches!(&t, CType::Pointer(inner) if matches!(**inner, CType::Record(_))) {
+            let known = out.entry((f, i)).or_insert_with(|| Some(t.clone()));
+            if known.as_ref() != Some(&t) {
+                *known = None;
+            }
+        }
+    };
+    let outer = cx.program.image.outer().map(Place::Register);
+    for (body, typed) in bodies.iter().zip(typed) {
+        let type_of = |e: &Expr| match e {
+            Expr::Var(v) => Some(typed.vars[*v].clone()),
+            Expr::Addr(a) => cx.program.symbols.variables.get(a).map(|v| v.t.clone().pointer()),
+            _ => None,
+        };
+        body.func.for_each_expr(&mut |e| {
+            e.visit(&mut |e| {
+                let Expr::Call(c) = e else { return };
+                let Callee::Address(f) = c.callee else { return };
+                for (i, t) in c.args.iter().enumerate().filter_map(|(i, a)| Some((i, type_of(a)?))) {
+                    note(f, i, t);
+                }
+            })
+        });
+        // A function that is kept with the variables that it uses receives them.
+        for s in body.func.blocks.iter().flat_map(|b| &b.stmts) {
+            let Stmt::Store { addr: Expr::Var(v), value: Expr::Addr(f), .. } = s else { continue };
+            if outer.is_some() && cx.signatures.get(f).and_then(|s| s.params.first()).map(|p| p.place) == outer {
+                note(*f, 0, typed.vars[*v].clone());
+            }
+        }
+    }
+    out
 }
 
 fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Shared) {

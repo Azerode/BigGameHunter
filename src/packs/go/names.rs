@@ -1,5 +1,6 @@
 //! Names of Go functions, such as `net/http.(*Server).Serve.func1`.
 
+use crate::image::{Made, Maker};
 /// First part of the packages of the standard library.
 const STANDARD: &[&str] = &[
     "archive", "arena", "bufio", "bytes", "cmp", "compress", "container", "context", "crypto", "database", "debug",
@@ -41,6 +42,21 @@ pub fn assembly(name: &str) -> Option<usize> {
         "cmpstring" => Some(4),
         _ => None,
     }
+}
+
+/// Functions of the runtime that receive the description of a type, and what
+/// they give.
+pub fn maker(name: &str) -> Option<Maker> {
+    let name = name.strip_prefix("runtime.")?;
+    let (argument, made) = match name {
+        "newobject" | "makeslice" | "makeslice64" | "makeslicecopy" | "unsafe_New" => (0, Made::Address),
+        "growslice" => (4, Made::Address),
+        "makemap" | "makemap64" | "makechan" | "makechan64" => (0, Made::Value),
+        _ if name.starts_with("mallocgc") => (1, Made::Address),
+        _ if name.starts_with("mapaccess") || name.starts_with("mapassign") => (0, Made::Element),
+        _ => return None,
+    };
+    Some(Maker { argument, made })
 }
 
 /// Dots in paths are written as `%2e`.

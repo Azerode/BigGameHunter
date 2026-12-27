@@ -216,11 +216,15 @@ impl Signature {
 impl Signature {
     /// Sets the results that the tables of the program put on the stack.
     pub fn set_stacked(&mut self, image: &Image, addr: u64) {
-        if image.told.returned.is_empty() || self.prototype.is_some() {
+        if image.told.returned.is_empty() {
             return;
         }
         let (first, others) = stacked(image.told.returned.get(&addr).map_or(&[], |r| r));
-        (self.returns, self.more) = (Some(first), Some(others));
+        // A declaration only gives the first one.
+        if self.prototype.is_none() {
+            self.returns = Some(first);
+        }
+        self.more = Some(others);
     }
 }
 

@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 27 December 2026, with the functions of Go.
+Last update: 27 December 2026, with the types of Go.
 
 ## Reading programs
 
@@ -58,12 +58,13 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 
 ## Go programs
 
-Functions have their name, file, line, parameters and results, constant texts end where they should, and only the author's code is written. What is left, in the order of the [plan](plans/phase-7.md):
+Functions have their name, file, line, parameters and results, constant texts end where they should, and only the author's code is written. Structures, methods, interfaces, maps and channels have the names of the source, even without symbols. What is left, in the order of the [plan](plans/phase-7.md):
 
-- [ ] Types: a text is an address and a length, a slice an address and two numbers. Structures, maps, channels and interfaces have no name without symbols, and the description of a type appears as `g_55e6d0`
+- [ ] Texts and slices that are parameters, results or variables: a text is an address and a length, a slice an address and two numbers
+- [ ] Types without a description in the program: the parameters of a function that is not a method are only typed when the code shows it, for instance `int64_t *a1` for a slice of structures
 - [ ] `go` and `defer`: they appear as calls to `runtime_newproc` and as functions kept in an array until the end
-- [ ] Methods called through an interface: they appear as an address read from a table
-- [ ] Number of results: Go does not write it. In a program without symbols, about 1 function in 4 has too many or too few
+- [ ] Tests of the type of an interface (`x.(T)`, `switch x.(type)`): the search in the table of the runtime appears as a loop
+- [ ] Number of results: Go only writes it for methods. In a program without symbols, about 1 function in 9 has too many or too few
 - [ ] Results too large for the registers, such as arrays and structures of more than nine words
 - [ ] ARM64 programs made with Go before 1.18: what functions receive and return on the stack is not read
 - [ ] Results of 8 bytes in 32-bit programs: they appear as two results

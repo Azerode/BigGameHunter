@@ -33,6 +33,24 @@ fn uses(i: &Insn) -> Vec<(i64, Use)> {
     i.operands.iter().enumerate().filter_map(one).collect()
 }
 
+/// Parameters on the stack, from their place and their size.
+pub fn slots(told: &[(u8, u8)], word: u8) -> Vec<Received> {
+    joined(told.iter().map(|(at, size)| Received { place: Held::Stack((at / word).into()), size: *size }), word)
+}
+
+/// Joins the small parameters that share a slot of the stack: they are one
+/// parameter of the size of the slot.
+pub fn joined(all: impl Iterator<Item = Received>, word: u8) -> Vec<Received> {
+    let mut out: Vec<Received> = Vec::new();
+    for p in all {
+        match out.last_mut().filter(|last| last.place == p.place && matches!(p.place, Held::Stack(_))) {
+            Some(last) => last.size = word,
+            None => out.push(p),
+        }
+    }
+    out
+}
+
 /// Lists the results between two places, from what is known of some of them.
 fn results(from: u64, to: u64, known: &BTreeMap<u64, (u8, bool)>, word: u8) -> Vec<Returned> {
     let mut out = Vec::new();
@@ -54,7 +72,7 @@ impl Code<'_> {
     pub fn on_stack(&self, f: &Entry) -> (Vec<Received>, Vec<Returned>) {
         let word = self.image.abi.word();
         let slot = |at: u64, size: u8| Received { place: Held::Stack(at as usize / usize::from(word)), size };
-        let told = f.parameters.as_ref().map(|t| t.iter().map(|p| slot(p.0.into(), p.1)).collect::<Vec<_>>());
+        let told = f.parameters.as_ref().map(|t| slots(t, word));
         let Some(total) = f.on_stack.map(u64::from) else { return (told.unwrap_or_default(), Vec::new()) };
         let mut written: BTreeMap<u64, (u8, bool)> = BTreeMap::new();
         let mut first_read = BTreeSet::new();
@@ -158,6 +176,13 @@ mod tests {
         // A floating point number is larger than an address on x86.
         assert_eq!(places(4, 16, &[(4, (8, true)), (12, (4, false))], 4), [(4, 8), (12, 4)]);
         assert_eq!(places(8, 8, &[], 8), []);
+    }
+
+    #[test]
+    fn small_parameters_share_a_slot() {
+        let list = |told: &[(u8, u8)]| slots(told, 4).iter().map(|p| (p.place, p.size)).collect::<Vec<_>>();
+        assert_eq!(list(&[(0, 4), (4, 1), (5, 1), (8, 1)]), [(Held::Stack(0), 4), (Held::Stack(1), 4), (Held::Stack(2), 1)]);
+        assert_eq!(list(&[(0, 1), (1, 1), (2, 1), (3, 1)]), [(Held::Stack(0), 4)]);
     }
 
     #[test]

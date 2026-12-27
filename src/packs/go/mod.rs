@@ -6,6 +6,7 @@ mod code;
 mod names;
 mod stack;
 mod table;
+mod types;
 
 use super::c::CPack;
 use super::{Detection, LanguagePack, Manifest, CONTRACT};
@@ -99,7 +100,7 @@ fn received(f: &Entry, shown: &code::Shown, c: Option<&Convention>, word: u8) ->
     }
     let told = f.parameters.as_ref();
     if on_stack {
-        return told.filter(|t| !t.is_empty()).map(|t| t.iter().map(|p| Received { place: slot(p.0), size: p.1 }).collect());
+        return told.filter(|t| !t.is_empty()).map(|t| stack::slots(t, word));
     }
     if let Some(saved) = &shown.saved {
         let told = told.map_or(&[][..], |t| t);
@@ -108,7 +109,7 @@ fn received(f: &Entry, shown: &code::Shown, c: Option<&Convention>, word: u8) ->
         let first = saved.iter().filter(|s| told.iter().all(|t| u64::from(t.0) != *s.0)).map(|s| *s.1);
         // The parts that do not fit in the registers are on the stack.
         let others = told.iter().map(|t| saved.get(&t.0.into()).copied().unwrap_or(Received { place: slot(t.0), size: t.1 }));
-        return Some(first.chain(others).collect());
+        return Some(stack::joined(first.chain(others), word));
     }
     let told = told.filter(|t| !f.name.contains('[') && !shown.vectors && t.len() <= c.map_or(0, |c| c.general.len()))?;
     Some(told.iter().enumerate().map(|(n, p)| Received { place: Held::General(n), size: p.1 }).collect())
@@ -163,6 +164,9 @@ impl LanguagePack for GoPack {
         // Where the sources of Go were, empty when the paths were shortened.
         let root = entries.iter().find(|f| f.name == "runtime.main").and_then(|f| f.file.strip_suffix("runtime/proc.go"));
         let mut told = image.told.clone();
+        if c.is_none() && image.arch != Arch::Arm64 {
+            told.outer = Some(X64.outer);
+        }
         for (f, s) in entries.iter().zip(&shown) {
             told.decided.extend(s.decided.iter().copied());
             told.received.extend(received(f, s, c, word).map(|p| (f.start, p)));
@@ -173,6 +177,7 @@ impl LanguagePack for GoPack {
                 told.returned.insert(f.start, results);
                 told.given.extend(code.given(f));
             }
+            told.makers.extend(names::maker(&f.name).map(|m| (f.start, m)));
             if names::is_silent(&f.name) {
                 told.silent.insert(f.start);
             }
@@ -188,6 +193,10 @@ impl LanguagePack for GoPack {
         told.lengths.retain(|a, _| !told.internal.iter().any(|r| (r.0..r.1).contains(a)));
         told.clears = true;
         told.starts = constants.into_starts();
+        let described = table::reader(image).map(|r| r.read_all(&entries));
+        let (types, symbols) = described.unwrap_or_default();
+        told.types = types;
+        image.symbols.extend(symbols);
         image.told = told;
         if let Some(c) = c {
             image.abi = Abi::Own(c);

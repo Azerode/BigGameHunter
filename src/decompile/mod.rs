@@ -903,6 +903,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         locals: built.locals,
     };
     if known.is_some() {
+        several::describe(&mut body.func, &cx.program.image.told);
         several::settle(&mut body.func);
         several::write(&mut body, &more, &cx.program.image);
     }

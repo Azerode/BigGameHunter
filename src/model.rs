@@ -223,6 +223,17 @@ impl Program {
         let exceptions = pack.exceptions(&image);
         let parts = image.pieces.iter().copied().collect();
         let mut symbols = Symbols::load(&image);
+        // What the program describes completes the symbols.
+        let types = &image.told.types;
+        for (name, r) in &types.records {
+            symbols.records.entry(name.clone()).or_insert_with(|| r.clone());
+        }
+        for (addr, f) in &types.functions {
+            symbols.functions.entry(*addr).or_insert_with(|| f.clone());
+        }
+        for (addr, v) in &types.variables {
+            symbols.variables.entry(*addr).or_insert_with(|| v.clone());
+        }
         if !image.told.received.is_empty() {
             symbols.split(&image.told.received);
         }
@@ -1348,7 +1359,7 @@ fn table_size(image: &Image, start: u64, limit: u64) -> Option<u64> {
 }
 
 const KEYWORDS: &[&str] = &[
-    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
+    "asm", "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
     "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
     "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while",
 ];
