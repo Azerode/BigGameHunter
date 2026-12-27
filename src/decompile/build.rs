@@ -638,7 +638,8 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let first_tail = starts.len();
     starts.extend(tails.iter().map(|i| i.addr));
 
-    let several = result_registers(abi);
+    let several = result_registers(&cx.program.image);
+    let second = cx.program.image.second_result();
     let told = &cx.program.image.told;
     let on_stack = !told.returned.is_empty();
     let mut exits = Exits { first: starts.len(), list: Vec::new() };
@@ -721,6 +722,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     Returns::Int(s) => (s, false),
                     _ => (abi.word(), false),
                 };
+                let is_import = matches!(callee, Callee::Import(_));
                 let call = Call { site: insn.addr, callee, args: Vec::new(), types: Vec::new(), guessed_from: 0, size, float, result: None };
                 let call = Expr::Call(Box::new(call));
                 let result = lifter.func.new_var(size, Origin::Temp);
@@ -735,9 +737,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 });
                 let own = abi.own().is_some();
                 let more = signature_more;
+                let foreign = certain || is_import;
                 for r in clobbered(abi) {
                     let first = if matches!(returns, Returns::Float(_)) { VECTOR } else { RAX as usize };
-                    if own && (r != first || returns == Returns::Nothing) {
+                    let pair = second == Some(r) && !foreign && more.as_ref().is_none_or(|m| !m.is_empty());
+                    if pair || own && (r != first || returns == Returns::Nothing) {
                         // The other results, and what the call leaves in the rest.
                         let extra = match &more {
                             Some(known) => known.iter().find(|e| e.register == r).copied(),
@@ -803,7 +807,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 if abi == Abi::X86 {
                     out.push(Expr::Var(RDX as usize));
                 }
-                out.extend(super::several::registers(abi));
+                out.extend(super::several::registers(&cx.program.image));
                 out
             };
             match flow {

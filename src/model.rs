@@ -14,7 +14,7 @@ use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
 use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols, Variable};
-use crate::x64::{decode, Insn, Operand, RAX, RBP, RBX, RSP};
+use crate::x64::{Insn, Operand, RAX, RBP, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Limits that keep damaged or hostile files from exhausting memory.
@@ -433,11 +433,7 @@ impl Program {
     }
 
     pub fn decode(&self, at: u64) -> Option<Insn> {
-        if self.image.arch == Arch::Arm64 {
-            let word = self.image.read_uint(at, 4).filter(|_| at % 4 == 0)?;
-            return arm64::instruction(word as u32, at);
-        }
-        decode(self.image.bytes_at(at), at, self.image.arch == Arch::X64)
+        self.image.instruction(at)
     }
 
     /// Name of the import reached by a stub that only jumps to it.
@@ -773,7 +769,7 @@ impl Program {
             let previous = self.functions.range(..addr).next_back().map(|f| *f.0);
             let calls: Vec<u64> = self.functions[&addr].instructions().filter_map(Insn::target).collect();
             for t in calls.into_iter().chain(next).chain(previous) {
-                if let Some(f) = self.functions.get_mut(&t).filter(|f| f.library && !self.recognised.contains_key(&t)) {
+                if let Some(f) = self.functions.get_mut(&t).filter(|f| f.library && !self.recognised.contains_key(&t) && !self.image.told.included.contains_key(&t)) {
                     f.library = false;
                     queue.push(t);
                 }
@@ -889,8 +885,7 @@ impl Program {
     /// seems to start.
     fn listed_in_data(&self) -> BTreeSet<u64> {
         let image = &self.image;
-        // The tables of the program already have all its functions.
-        if !image.told.included.is_empty() {
+        if image.told.complete {
             return BTreeSet::new();
         }
         let word = image.abi.word() as usize;

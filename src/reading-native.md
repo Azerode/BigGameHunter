@@ -21,6 +21,13 @@
 | `shape->Area(value)` | A Go method called through an interface. An interface is two values: the table of the methods, and the value they work on. `ptr_main_Square_as_main_Shape` is the table of `*main.Square` for `main.Shape` |
 | `type_main_Square` | The description of a Go type, which the program gives to the functions that make a value of this type |
 | `outer->X0` | A variable that a Go function without a name, or started with `go` or `defer`, uses from the function around it |
+| `shop_Square_area(this)` | A Rust function: the crate, the type and its method. The comment above has the full name, `<shop::Square as shop::Shape>::area`. `drop_Vec_Item` gives back what a `Vec<Item>` holds |
+| `shop_1b4a0`, `// shop.rs, around line 88.` | A Rust function in a program without names: the file, the address, and the first line where an error can stop the program |
+| `core_panicking_panic_bounds_check(a1, 3, at_shop_88)` | Rust stops the program, here because `a1` is not a position in a list of 3. `at_shop_88` is the place in the source: `shop.rs`, line 88 |
+| `find(list, count, &result2)` in Rust | A function with two results. An `Option` is often one that says if there is something, and the thing in `result2` |
+| `std_io_stdio__print("total {}\n", array1)` | `println!("total {n}")`. The array has the address of each value, and the function that writes it |
+| `rust_main` | The `main` of the author in a Rust program without names. The `main` of C only starts the library |
+| `bgh_signs(low, high)` | One bit for each of 16 bytes, set when the byte is negative. Tables such as `HashMap` look at 16 places at once this way |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 
 Types are deductions. A `long` can be a pointer, and an `int` can be a yes or no.

@@ -89,6 +89,49 @@ pub fn prepare(cx: &Context, bodies: &[Body]) -> Prepared {
     Prepared { typed, shared, globals, prototypes: Default::default() }
 }
 
+/// Byte `n` of an expression of 8 bytes, when it is negative.
+fn negative_byte(e: &Expr, n: u64) -> Option<&Expr> {
+    let Expr::Cast(Cast::Zext, 1, 2 | 4, e) = e else { return None };
+    let Expr::Bin(Bin::SLt, 1, byte, zero) = &**e else { return None };
+    let Expr::Cast(Cast::Trunc, 8, 1, whole) = &**byte else { return None };
+    match &**whole {
+        _ if !zero.is_const(0) => None,
+        x if n == 0 => Some(x),
+        Expr::Bin(Bin::Shr, 8, x, by) if by.is_const(8 * n) => Some(x),
+        _ => None,
+    }
+}
+
+/// The two halves of a vector, when an expression gathers the sign of each of
+/// its 16 bytes.
+fn sign_bits(e: &Expr) -> Option<(&Expr, &Expr)> {
+    const BYTES: u64 = 16;
+    let mut rest = e;
+    let mut halves: [Option<&Expr>; 2] = [None; 2];
+    for n in (0..BYTES).rev() {
+        let bit = match rest {
+            Expr::Bin(Bin::Or, _, before, bit) if n > 0 => {
+                rest = before;
+                &**bit
+            }
+            _ if n == 0 => rest,
+            _ => return None,
+        };
+        let byte = match bit {
+            Expr::Bin(Bin::Shl, _, byte, by) if by.is_const(n) => byte,
+            _ if n == 0 => bit,
+            _ => return None,
+        };
+        let half = &mut halves[(n / 8) as usize];
+        let found = negative_byte(byte, n % 8)?;
+        if half.is_some_and(|h| h != found) {
+            return None;
+        }
+        *half = Some(found);
+    }
+    halves[0].zip(halves[1])
+}
+
 /// A result without what other code left in the high part of its register.
 fn known_bits(e: &Expr) -> std::borrow::Cow<'_, Expr> {
     use std::borrow::Cow;
@@ -105,7 +148,7 @@ fn known_bits(e: &Expr) -> std::borrow::Cow<'_, Expr> {
 
 /// The text stored at an address, when it looks like a string.
 pub fn string_at(image: &Image, addr: u64) -> Option<String> {
-    if let Some(text) = image.texts.get(&addr) {
+    if let Some(text) = image.texts.get(&addr).or_else(|| image.told.written.get(&addr)) {
         return Some(text.clone());
     }
     let section = image.section_at(addr)?;
@@ -213,6 +256,7 @@ const HELPERS: &[(&str, &str)] = &[
     ("bgh_ctz64", "static inline int bgh_ctz64(uint64_t x) { return x ? __builtin_ctzll(x) : 64; }"),
     ("bgh_reverse_bits32", "static inline uint32_t bgh_reverse_bits32(uint32_t x) { uint32_t y = 0; for (int i = 0; i < 32; i++) y |= (x >> i & 1) << (31 - i); return y; }"),
     ("bgh_reverse_bits64", "static inline uint64_t bgh_reverse_bits64(uint64_t x) { uint64_t y = 0; for (int i = 0; i < 64; i++) y |= (x >> i & 1) << (63 - i); return y; }"),
+    ("bgh_signs", "static inline int bgh_signs(uint64_t low, uint64_t high) { int n = 0; for (int i = 0; i < 8; i++) n |= (low >> (8 * i + 7) & 1) << i | (high >> (8 * i + 7) & 1) << (i + 8); return n; }"),
     ("bgh_float_bits", "static inline uint32_t bgh_float_bits(float x) { uint32_t n; memcpy(&n, &x, 4); return n; }"),
     ("bgh_double_bits", "static inline uint64_t bgh_double_bits(double x) { uint64_t n; memcpy(&n, &x, 8); return n; }"),
     ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
@@ -1110,6 +1154,11 @@ impl Printer<'_> {
 
     fn operation(&self, e: &Expr, op: Bin, size: u8, a: &Expr, b: &Expr) -> Text {
         let truth = int(4, true);
+        if let Some((low, high)) = (op == Bin::Or && matches!(size, 2 | 4)).then(|| sign_bits(e)).flatten() {
+            let [low, high] = [low, high].map(|x| self.typed_int(x, 8, false).at(TERNARY));
+            let signs = Text::new(format!("{}({low}, {high})", self.files.helper("bgh_signs")), POSTFIX, truth);
+            return if size == 4 { signs } else { Text::new(format!("(int16_t){}", signs.s), UNARY, int(2, true)) };
+        }
         if matches!(op, Bin::Add | Bin::Sub) && size == self.word() {
             if let Some(t) = self.address(e) {
                 return t;
@@ -1544,7 +1593,7 @@ impl Printer<'_> {
         let registers: Vec<usize> = match &known {
             Some(more) => more.iter().map(|e| e.register).collect(),
             // Only those that the code uses are known.
-            None => super::signature::result_registers(self.files.cx.program.image.abi),
+            None => super::signature::result_registers(&self.files.cx.program.image),
         };
         let mut out = Vec::new();
         for register in registers {
@@ -1560,7 +1609,7 @@ impl Printer<'_> {
             }
         }
         // What a library returns and nobody reads only takes room.
-        if !matches!(c.callee, Callee::Address(a) if self.files.cx.signatures.contains_key(&a)) {
+        if !matches!(c.callee, Callee::Address(a) if self.files.cx.program.functions.get(&a).is_some_and(|f| !f.library)) {
             let used = out.iter().rposition(|o| o != "NULL").map_or(0, |n| n + 1);
             out.truncate(used);
         }
@@ -1815,6 +1864,7 @@ impl Printer<'_> {
                 Node::Goto(b) => {
                     let _ = writeln!(out, "{pad}goto {};", self.label(*b));
                 }
+                Node::Stop => {}
                 Node::Label(b) => {
                     let _ = writeln!(out, "{}{}:;", "    ".repeat(depth.saturating_sub(1)), self.label(*b));
                 }

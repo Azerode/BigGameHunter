@@ -129,3 +129,52 @@ int64_t main_describe(struct main_Shape_methods *a1, struct main_Square *a2, int
 - **In the core.** Types that a program describes, functions that make a value of a type given to them, and tables of functions whose results are known. None names a language.
 - **C and C++.** No function became incomplete in 19 real programs.
 - **Damaged files.** 950 damaged programs, without a crash.
+
+## Part 3 in detail: Rust functions
+
+### Goal
+
+```rust
+pub fn find(names: &[String], wanted: &str) -> Option<usize>
+```
+
+```c
+// before
+int64_t _ZN4shop5store4find17h73dbd2ca009bd5fcE(int64_t *a1, int64_t a2)
+
+// after
+// shop::store::find
+int shop_store_find(int64_t *a1, int64_t *a2, int64_t *result2)
+```
+
+### Steps
+
+1. **Recognise Rust.** The errors of the library keep the path of its source, `/rustc/` and the number of the version. Names and functions of the runtime confirm it.
+2. **Names.** Both forms are read: the older one, and the one that newer versions use, which has the types. The short name keeps the crate, the type and the function. The full one is in the comment above.
+3. **Places.** Each error that can stop the program has a file, a line and a column, even without symbols. They name the functions that have no name, and tell whose code it is: the library, another crate, or the author.
+4. **Texts.** As for Go, the length is next to the address. What `println!` and `format!` write is kept in a short form, which is turned back into the text of the author.
+5. **Two results.** Rust returns two values in two registers. The second one becomes a parameter at the end, as for Go.
+6. **Library.** With names, the crate decides. Without them, the linker puts the library after the author's code, and the library never calls the author by an address: the limit is where the fewest calls go back.
+7. **Calls through a table.** Rust calls its library through the table of addresses of the program. These calls become direct.
+8. **Tests.** A program built for Linux and Windows, x64, ARM64 and x86, with and without names, with several versions of Rust, and damaged programs.
+
+### Limits accepted in this part
+
+- Texts, slices and lists are still numbers. Part 4 joins them.
+- The generic functions of the library are compiled again for each program, next to the author's code. Without names, those that contain no error of their own cannot be told apart.
+
+### Results of part 3
+
+- **Test program.** With its names, the C has the author's 12 functions, instead of 632, and 623 lines instead of 66,469. Without names there are 53 functions on x64 and 71 on ARM64, because of the generic functions. It was read with Rust 1.70, 1.80, 1.95 and 1.97.
+- **Whose code it is.** Two real programs were read with their names, then without them:
+
+| Program | Functions of the author | Kept without names | Functions of the library still written |
+| --- | --- | --- | --- |
+| `ripgrep` | 3,577 | 3,575 | 2,669 |
+| `just` | 2,236 | 2,175 | 1,928 |
+
+- **Complete functions.** Of `ripgrep`, 228 of 3,577 are incomplete. Of `typos` for Windows, 190 of 3,109, where 407 of 2,819 were at first. What remains is mostly AVX instructions, and values that the code leaves out on purpose.
+- **Found on the way.** Programs that stop at the first error (`panic=abort`) leave small functions out of the table that lists them. They are found by their address in the code and in the data.
+- **In the core.** A second result in the registers of the system, texts kept in another form, calls through the table of addresses, and calls that never return: what comes after them is no longer inside an `else`. The last one helps every language. None names a language.
+- **C, C++ and Go.** No function became incomplete in 15 real programs, and the `go` command has the same results as before.
+- **Damaged files.** 900 damaged versions of three builds, without a crash.

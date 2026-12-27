@@ -5,6 +5,7 @@ mod c;
 mod cpp;
 mod csharp;
 mod go;
+mod rust;
 mod vb6;
 
 use crate::classes::Class;
@@ -318,7 +319,7 @@ pub fn manifests() -> Vec<Manifest> {
     PACKS.iter().map(|p| p.manifest()).chain(MANAGED.iter().map(|p| p.manifest())).collect()
 }
 
-static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack, &cpp::CppPack, &go::GoPack];
+static PACKS: &[&dyn LanguagePack] = &[&c::CPack, &vb6::Vb6Pack, &rust::RustPack, &cpp::CppPack, &go::GoPack];
 
 pub fn all() -> &'static [&'static dyn LanguagePack] {
     PACKS

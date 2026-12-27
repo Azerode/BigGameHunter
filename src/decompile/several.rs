@@ -8,7 +8,7 @@ use crate::model::Function;
 use super::signature::*;
 use super::{optimize, Body, Context, Facts};
 use crate::ctype::CType;
-use crate::image::{Made, Returned, Told};
+use crate::image::{Image, Made, Returned, Told};
 use crate::symbols::Variable;
 use crate::x64::{Insn, RSP};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Position of the first of these registers in what a function returns, after
 /// the two that every convention has.
 const FIRST: usize = 2;
+
+/// Position of the second result of the languages that have at most two.
+pub const SECOND: usize = FIRST + 1;
 
 /// What a function leaves in a register for results.
 pub struct Prepared {
@@ -87,8 +90,8 @@ pub fn left(lifter: &mut Lifter, results: &[Returned]) -> Vec<Expr> {
 }
 
 /// The values of all the registers that can hold a result.
-pub fn registers(abi: crate::image::Abi) -> impl Iterator<Item = Expr> {
-    result_registers(abi).into_iter().map(Expr::Var)
+pub fn registers(image: &Image) -> impl Iterator<Item = Expr> {
+    result_registers(image).into_iter().map(Expr::Var)
 }
 
 /// Instructions to look at after a call.
@@ -99,7 +102,7 @@ const AFTER: usize = 60;
 /// that the call has only overwritten.
 pub fn asked(cx: &Context) -> BTreeMap<u64, BTreeSet<usize>> {
     let program = cx.program;
-    let registers = result_registers(program.image.abi);
+    let registers = result_registers(&program.image);
     if registers.is_empty() {
         return BTreeMap::new();
     }
@@ -119,17 +122,26 @@ pub fn asked(cx: &Context) -> BTreeMap<u64, BTreeSet<usize>> {
 
 /// Which of the registers the code reads from a place, before it writes them.
 fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -> BTreeSet<usize> {
+    /// Marks a register that holds no result.
+    const OTHER: usize = usize::MAX;
     let mut func = Func::new(from, cx.program.image.abi.word());
     let mut out = BTreeSet::new();
+    let mut start: BTreeMap<VarId, usize> = registers.iter().enumerate().map(|(i, r)| (*r, i)).collect();
+    if cx.program.image.second_result().is_some() {
+        int_registers(cx.program.image.abi).iter().for_each(|r| _ = start.entry(*r).or_insert(OTHER));
+    }
     let mut seen: BTreeSet<u64> = BTreeSet::new();
     // Places to go on from, with the registers that nothing has written yet.
-    let mut queue: Vec<(u64, BTreeMap<VarId, usize>)> = vec![(from, registers.iter().enumerate().map(|(i, r)| (*r, i)).collect())];
+    let mut queue: Vec<(u64, BTreeMap<VarId, usize>)> = vec![(from, start)];
     while let Some((at, mut waiting)) = queue.pop() {
-        let Some(i) = source.code.get(&at).filter(|_| !waiting.is_empty() && seen.len() < AFTER && seen.insert(at)) else { continue };
+        let Some(i) = source.code.get(&at).filter(|_| waiting.values().any(|n| *n != OTHER) && seen.len() < AFTER && seen.insert(at)) else { continue };
         if i.name == "call" {
             // Results can go straight to another function.
             let passed = i.target().and_then(|t| cx.told(t)).map_or(Vec::new(), |s| s.params);
-            out.extend(passed.iter().filter_map(|p| if let Place::Register(r) = p.place { waiting.get(&r) } else { None }));
+            let passed = passed.iter().filter_map(|p| if let Place::Register(r) = p.place { waiting.get(&r).copied() } else { None });
+            // What nothing has set shows that these parameters are a wrong guess.
+            let passed: Vec<usize> = passed.collect();
+            out.extend(passed.iter().filter(|_| !passed.contains(&OTHER)));
             continue;
         }
         let mut lifter = Lifter::new(&mut func);
@@ -138,7 +150,7 @@ fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -
             // Writing a part of a register keeps the rest of it.
             let own = if let Stmt::Assign(v, ..) = s { Some(*v) } else { None };
             let mut look = |e: &Expr| e.visit(&mut |e| if let Expr::Var(v) = e {
-                out.extend(waiting.get(v).filter(|_| own != Some(*v)));
+                out.extend(waiting.get(v).filter(|n| own != Some(*v) && **n != OTHER));
             });
             s.exprs().into_iter().for_each(&mut look);
             own.map(|v| waiting.remove(&v));
@@ -160,7 +172,7 @@ fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -
 /// in registers.
 fn declared(cx: &Context, addr: u64) -> Option<Vec<Extra>> {
     let outputs = cx.program.described(addr)?.outputs.as_ref()?;
-    let registers = result_registers(cx.program.image.abi);
+    let registers = result_registers(&cx.program.image);
     let word = cx.program.image.abi.word();
     let (floats, ints): (Vec<usize>, Vec<usize>) = registers.iter().partition(|r| **r >= VECTOR);
     let (mut floats, mut ints) = (floats.into_iter(), ints.into_iter());
@@ -181,7 +193,7 @@ pub fn of_library(cx: &Context, addr: u64) -> Option<Vec<Extra>> {
         return Some(places.into_iter().skip(1).collect());
     }
     let read = cx.asked.get(&addr)?;
-    let registers = result_registers(cx.program.image.abi);
+    let registers = result_registers(&cx.program.image);
     let general = registers.iter().filter(|r| **r < VECTOR).count();
     let last = |range: std::ops::Range<usize>| read.range(range).next_back().map(|n| n + 1);
     let places = (0..last(0..general).unwrap_or(0)).chain(general..last(general..registers.len()).unwrap_or(general));
@@ -191,7 +203,7 @@ pub fn of_library(cx: &Context, addr: u64) -> Option<Vec<Extra>> {
 /// Looks at what each `return` finds in the registers, before anything is
 /// simplified.
 pub fn prepared(cx: &Context, func: &Func, entries: &BTreeMap<usize, VarId>) -> Vec<Prepared> {
-    let registers = result_registers(cx.program.image.abi);
+    let registers = result_registers(&cx.program.image);
     if registers.is_empty() {
         return Vec::new();
     }
@@ -231,6 +243,7 @@ pub fn prepared(cx: &Context, func: &Func, entries: &BTreeMap<usize, VarId>) -> 
             }
         }
     }
+    let pair = cx.program.image.second_result().is_some();
     let look = |(i, &register): (usize, &usize)| {
         let mut out = Prepared { register, size: None, calls: Vec::new(), unset: false, lost: false };
         let mut queue: Vec<&Expr> = returned.iter().filter_map(|r| r.get(FIRST + i)).collect();
@@ -256,15 +269,18 @@ pub fn prepared(cx: &Context, func: &Func, entries: &BTreeMap<usize, VarId>) -> 
             let source = if let Expr::Var(x) = inner { definition.get(x) } else { None };
             let library = |t: &u64| cx.program.functions.get(t).is_some_and(|f| f.library);
             let from_library = matches!(source, Some(Expr::Call(c)) if targets.get(&c.site).is_some_and(|t| t.iter().any(library)));
+            let asks = |t: &u64| cx.asked.get(t).is_some_and(|a| !pair || a.contains(&i));
             match source {
                 // What nobody ever reads after such a call is not a result.
-                Some(Expr::Call(c)) if from_library => match targets.get(&c.site).is_some_and(|t| t.iter().any(|t| cx.asked.contains_key(t))) {
+                Some(Expr::Call(c)) if from_library => match targets.get(&c.site).is_some_and(|t| t.iter().any(asks)) {
                     true => out.size = out.size.max(Some(8)),
                     false => out.lost = true,
                 },
                 Some(Expr::Call(c)) => out.calls.extend(targets.get(&c.site).into_iter().flatten()),
                 _ if matches!(inner, Expr::Unknown(..)) => out.lost = true,
                 _ if used.contains(v) => {}
+                // A division leaves both of its results.
+                _ if pair && matches!(inner, Expr::Bin(Bin::URem | Bin::SRem, ..)) => {}
                 _ => out.size = out.size.max(size.or(Some(func.vars[*v].size))),
             }
         }
@@ -351,7 +367,7 @@ fn count(e: &Evidence) -> usize {
 
 /// Decides which results each function has. `returns` receives the first ones.
 pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut BTreeMap<u64, Returns>) -> BTreeMap<u64, Vec<Extra>> {
-    let registers = result_registers(cx.program.image.abi);
+    let registers = result_registers(&cx.program.image);
     if registers.is_empty() {
         return BTreeMap::new();
     }
@@ -448,6 +464,14 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
             out.insert(*addr, Vec::new());
             continue;
         }
+        if let Some(second) = cx.program.image.second_result() {
+            // The first one is decided as for the other functions.
+            if known.contains_key(&1) {
+                returns.entry(*addr).and_modify(|r| if !matches!(r, Returns::Int(_)) { *r = Returns::Int(word) });
+            }
+            out.insert(*addr, known.get(&1).map(|_| Extra { register: second, size: word }).into_iter().collect());
+            continue;
+        }
         // They follow each other, among numbers and among floating point numbers.
         let last = |range: std::ops::Range<usize>| known.range(range).next_back().map(|k| *k.0);
         let ints = 0..count(&Evidence {
@@ -476,8 +500,8 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
 
 /// The values that a function returns after the first one, in the order of
 /// `more`.
-pub fn returned(values: &[Expr], more: &[Extra], abi: crate::image::Abi) -> Vec<Expr> {
-    let registers = result_registers(abi);
+pub fn returned(values: &[Expr], more: &[Extra], image: &Image) -> Vec<Expr> {
+    let registers = result_registers(image);
     let value = |e: &Extra| {
         let place = registers.iter().position(|r| *r == e.register)?;
         let bits = Expr::cast(Cast::Trunc, 8, e.size, values.get(FIRST + place)?.clone());
@@ -488,7 +512,7 @@ pub fn returned(values: &[Expr], more: &[Extra], abi: crate::image::Abi) -> Vec<
 
 /// Writes the results after the first one where the caller wants them, and gives
 /// the function a parameter for each.
-pub fn write(body: &mut Body, more: &[Extra], image: &crate::image::Image) {
+pub fn write(body: &mut Body, more: &[Extra], image: &Image) {
     if more.is_empty() {
         return;
     }
