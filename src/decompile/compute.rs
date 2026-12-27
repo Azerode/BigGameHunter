@@ -127,7 +127,7 @@ impl<'a> Computer<'a> {
                 }
             }
             at = match &block.term {
-                Term::Jump(t) => *t,
+                Term::Jump(t) | Term::Try(t, _) | Term::Covered { body: t, .. } => *t,
                 Term::Branch(c, yes, no) => if self.value(c, func, &vars)?.ok_or(Stopped)? != 0 { *yes } else { *no },
                 Term::Switch(e, cases, default) => {
                     let value = self.value(e, func, &vars)?.ok_or(Stopped)?;

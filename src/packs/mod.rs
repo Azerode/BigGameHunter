@@ -12,6 +12,7 @@ use crate::decompile::Output;
 use crate::dotnet::needs::Selection;
 use crate::dotnet::signature::Type;
 use crate::dotnet::Assembly;
+use crate::exceptions::{Exceptions, Step};
 use crate::image::Image;
 use crate::model::Program;
 use crate::objects::Meaning;
@@ -242,6 +243,37 @@ pub trait LanguagePack: Sync {
     /// Whether abstract methods are zeros in the tables.
     fn abstract_as_zero(&self, _image: &Image) -> bool {
         false
+    }
+
+    /// Where the program goes when something is thrown, by address.
+    fn exceptions(&self, _image: &Image) -> Exceptions {
+        Exceptions::default()
+    }
+
+    /// What a function of the runtime does about exceptions.
+    fn step(&self, _name: &str) -> Option<Step> {
+        None
+    }
+
+    /// The type of what a `catch` receives: the address of an object, or an
+    /// address that was thrown.
+    fn caught(&self, _what: &str, _image: &Image) -> Option<CType> {
+        None
+    }
+
+    /// The type that a description given to the function that throws is for.
+    fn thrown(&self, _image: &Image, _description: u64) -> Option<String> {
+        None
+    }
+
+    /// The method at a position in the table of a class of the library.
+    fn method_of(&self, _class: &str, _position: u64, _image: &Image) -> Option<String> {
+        None
+    }
+
+    /// The class that a constructor makes, by its symbol: a name for C.
+    fn made_by(&self, _symbol: &str) -> Option<String> {
+        None
     }
 
     /// What the program says about its own source, when the language keeps it.

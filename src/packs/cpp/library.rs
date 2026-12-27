@@ -175,6 +175,13 @@ pub fn structures(symbol: &str, image: &Image) -> Vec<Structure> {
     r.found.into_inner()
 }
 
+/// The type of what a `catch` receives.
+pub fn caught(what: &str, image: &Image) -> Option<CType> {
+    let d = Decoded::default();
+    let t = Reading::new(if image.format == Format::Pe { "?" } else { "" }, &d, image).ty(what)?;
+    Some(if t.is_pointer() { t } else { t.pointer() })
+}
+
 /// The type of a variable of the library.
 pub fn variable(symbol: &str, image: &Image) -> Option<CType> {
     let d = decoded(symbol)?;

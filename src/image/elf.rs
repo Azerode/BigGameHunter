@@ -144,6 +144,8 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         exports: Vec::new(),
         libraries: Vec::new(),
         unwind: Vec::new(),
+        protected: Vec::new(),
+        pushed: BTreeMap::new(),
         pieces: Vec::new(),
         got: None,
         pointers: BTreeSet::new(),
@@ -174,7 +176,11 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     if let Some(dynamic) = dynamic {
         load_dynamic(&elf, &mut image, &dynamic);
     }
-    image.unwind = eh_frame(&image);
+    for f in super::frames::read(&image) {
+        image.unwind.push((f.start, f.end));
+        image.protected.extend(f.handler);
+        image.pushed.extend(f.pushed);
+    }
     if let Some(note) = image.sections.iter().find(|s| s.name == ".note.gnu.build-id") {
         image.build = note.data.get(16..).unwrap_or(&[]).to_vec();
     }
@@ -336,56 +342,4 @@ fn patch(image: &mut Image, addr: u64, value: u64) {
             slot.copy_from_slice(&value.to_le_bytes()[..word]);
         }
     }
-}
-
-/// Reads function ranges from `.eh_frame`, which survives symbol stripping.
-fn eh_frame(image: &Image) -> Vec<(u64, u64)> {
-    let mut out = Vec::new();
-    let Some(section) = image.sections.iter().find(|s| s.name == ".eh_frame") else { return out };
-    let r = Reader(&section.data);
-    let mut at = 0u64;
-    while let Ok(len) = r.u32(at) {
-        if len == 0 || len == u32::MAX {
-            break;
-        }
-        let id_at = at + 4;
-        let next = id_at + u64::from(len);
-        let Ok(id) = r.u32(id_at) else { break };
-        if id != 0 {
-            // Only the encoding used by every x64 toolchain: 4 bytes, relative to the field.
-            if pointer_encoding(&r, id_at.wrapping_sub(u64::from(id))) == Some(0x1b) {
-                let field = id_at + 4;
-                if let (Ok(start), Ok(size)) = (r.u32(field), r.u32(field + 4)) {
-                    let start = section.addr.wrapping_add(field).wrapping_add(start as i32 as u64);
-                    if image.is_code(start) {
-                        out.push((start, start.saturating_add(u64::from(size))));
-                    }
-                }
-            }
-        }
-        at = next;
-    }
-    out
-}
-
-fn pointer_encoding(r: &Reader, cie: u64) -> Option<u8> {
-    let augmentation_at = cie.checked_add(9)?;
-    let augmentation = r.name(augmentation_at);
-    let mut at = augmentation_at + augmentation.len() as u64 + 1;
-    // Skip code alignment, data alignment, return register and augmentation length.
-    for _ in 0..4 {
-        while r.uint(at, 1).ok()? & 0x80 != 0 {
-            at += 1;
-        }
-        at += 1;
-    }
-    for c in augmentation.chars().skip(1) {
-        match c {
-            'R' => return r.uint(at, 1).ok().map(|b| b as u8),
-            'L' => at += 1,
-            'P' => at += 1 + if r.uint(at, 1).ok()? & 7 == 4 { 8 } else { 4 },
-            _ => {}
-        }
-    }
-    None
 }

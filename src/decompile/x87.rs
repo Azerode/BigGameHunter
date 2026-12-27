@@ -101,6 +101,7 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
             } else if i.name == "ret" {
                 out.returns |= depth > 0;
             }
+            queue.extend(source.ways.get(&at).into_iter().flatten().map(|w| (w.start, 0)));
             if let Some(table) = source.switches.get(&i.addr) {
                 queue.extend(table.targets.iter().map(|&t| (t, depth)));
             }

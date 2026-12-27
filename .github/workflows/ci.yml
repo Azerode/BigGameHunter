@@ -15,6 +15,8 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    # Stops a test that never ends.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # `gcc-multilib` itself refuses to be installed next to the ARM64 compiler.
@@ -37,6 +39,8 @@ jobs:
   linux-window:
     # An older system, so that the result runs on more of them.
     runs-on: ubuntu-22.04
+    # Stops a test that never ends.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release
@@ -67,6 +71,8 @@ jobs:
 
   windows:
     runs-on: windows-2022
+    # Stops a test that never ends.
+    timeout-minutes: 60
     env:
       # The executable needs no Visual C++ runtime.
       RUSTFLAGS: -C target-feature=+crt-static

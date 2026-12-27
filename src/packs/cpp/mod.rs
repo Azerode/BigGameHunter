@@ -1,6 +1,7 @@
 //! C++. Its machine code is shown as C, so what concerns the libraries of C is
 //! the same.
 
+mod caught;
 mod gnu;
 mod itanium;
 mod library;
@@ -12,6 +13,7 @@ use super::c::CPack;
 use super::{DeclaredTypes, Detection, LanguagePack, Manifest, Structure, CONTRACT};
 use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
 use crate::ctype::{CType, Prototype};
+use crate::exceptions::{Exceptions, Step};
 use crate::image::{Format, Image};
 use crate::model::Program;
 use crate::symbols::LibraryType;
@@ -154,6 +156,39 @@ impl LanguagePack for CppPack {
         CPack.is_invisible(name)
     }
 
+    fn exceptions(&self, image: &Image) -> Exceptions {
+        caught::read(image)
+    }
+
+    fn caught(&self, what: &str, image: &Image) -> Option<CType> {
+        library::caught(what, image)
+    }
+
+    fn thrown(&self, image: &Image, description: u64) -> Option<String> {
+        caught::thrown(image, description)
+    }
+
+    fn method_of(&self, class: &str, position: u64, image: &Image) -> Option<String> {
+        caught::method_of(class, position, image)
+    }
+
+    fn made_by(&self, symbol: &str) -> Option<String> {
+        let d = decode(symbol).filter(|d| d.role == Role::Constructor)?;
+        d.identifier().strip_suffix("_constructor").map(str::to_string)
+    }
+
+    fn step(&self, name: &str) -> Option<Step> {
+        Some(match name {
+            "__cxa_begin_catch" | "__cxa_get_exception_ptr" => Step::Begin,
+            "__cxa_end_catch" => Step::End,
+            "__cxa_allocate_exception" => Step::Prepare,
+            "__cxa_throw" | "_CxxThrowException" => Step::Throw,
+            "__cxa_rethrow" => Step::Again,
+            "_Unwind_Resume" | "__cxa_end_cleanup" => Step::Resume,
+            _ => return None,
+        })
+    }
+
     fn structures(&self, symbol: &str, image: &Image) -> Vec<Structure> {
         library::structures(symbol, image)
     }
@@ -206,6 +241,18 @@ fn memory(name: &str, image: &Image) -> Option<Prototype> {
             false => vec![object.clone(), object.clone(), object.clone(), number],
         };
         return Some(Prototype { name: name.to_string(), result: object, params, variadic: false });
+    }
+    let any = CType::Void.pointer();
+    let (result, params) = match name {
+        "__cxa_throw" => (CType::Void, vec![any.clone(), any.clone(), any]),
+        "_CxxThrowException" => (CType::Void, vec![any.clone(), any]),
+        "__cxa_allocate_exception" => (any, vec![CType::Int(image.abi.word(), false)]),
+        "__cxa_free_exception" => (CType::Void, vec![any]),
+        "__cxa_rethrow" => (CType::Void, Vec::new()),
+        _ => (CType::Void, Vec::new()),
+    };
+    if name.contains("exception") || name.starts_with("__cxa_") && name.ends_with("throw") || name == "_CxxThrowException" {
+        return CppPack.step(name).or_else(|| (name == "__cxa_free_exception").then_some(Step::End)).map(|_| Prototype { name: name.to_string(), result, params, variadic: false });
     }
     if !["_Zn", "_Zd", "__Zn", "__Zd", "??2@", "??3@", "??_U@", "??_V@"].iter().any(|start| name.starts_with(start)) {
         return None;

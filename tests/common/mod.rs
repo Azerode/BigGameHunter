@@ -264,8 +264,8 @@ pub fn compile_visual([cpu, machine]: [&str; 2], flags: &[&str], source: &Path, 
         _ => ("main", ""),
     };
     write(&file("s"), &format!("{library}.{word} {handler}\n{guard}{start}"))?;
-    write(&file("def"), "LIBRARY msvcrt.dll\nEXPORTS\n__CxxFrameHandler3\nfree\nmalloc\nprintf\nputchar\nputs\n")?;
-    run(Command::new("clang++").arg(target).args(flags).args(["-w", "-fno-exceptions", "-c", "-o"]).args([&file("o"), source]))?;
+    write(&file("def"), "LIBRARY msvcrt.dll\nEXPORTS\n_CxxThrowException\n__CxxFrameHandler3\n__std_terminate\nfree\nmalloc\nprintf\nputchar\nputs\n")?;
+    run(Command::new("clang++").arg(target).arg("-fno-exceptions").args(flags).args(["-w", "-c", "-o"]).args([&file("o"), source]))?;
     run(Command::new("clang").args([target, "-c", "-o"]).args([file("start.o"), file("s")]))?;
     run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("def")).arg("-l").arg(file("lib")))?;
     // The program takes the rest from the library of Visual C++.

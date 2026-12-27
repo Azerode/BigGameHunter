@@ -156,3 +156,60 @@ ptr2 = std_operator_shift_left(ptr1, ';');
 - **Damaged files.** 600 damaged versions of six C++ programs were read without a crash.
 - **Time.** About a third longer for `assistant.exe` (20 seconds instead of 14, in a test build), and 48 seconds for `Qt6Core.dll`.
 - **Not tried** with a program made by Visual C++ that uses its library for texts and streams, nor on a real Windows computer, except by the automatic tests.
+
+## Part 4 in detail: exceptions
+
+### Goal
+
+The code that catches is in the file, but nothing in the normal code leads to it: only a table that the program reads when something is thrown. This part reads these tables, and writes what the author wrote:
+
+```c
+try {
+    load(&text1);
+} catch (struct std_exception *ptr1) {
+    puts(std_exception_what(ptr1));
+}
+```
+
+### Steps
+
+1. **Tables of GCC and Clang.** For each call, where the program goes when it throws, and which types are caught there. The code at this place first destroys the objects of the function, then compares the type. It is followed for each type until the start of the `catch`.
+2. **Tables of Visual C++.** Each call has a state, and each `try` covers some states. The body of a `catch` is a small function that uses the variables of the one around it. Its code goes back into this function. There are two formats, the older one and the compressed one of Visual C++ 2019 and later.
+3. **Values.** A call that can throw has several ways out. The values that a `catch` reads are those at the time of the call, so they are followed through each of these ways.
+4. **`try` around the right code.** The calls that lead to the same `catch` are put in one `try`, which starts just before the first one and ends after the last one.
+5. **`throw`.** The object that is prepared and thrown becomes `throw std_runtime_error("bad size")`, or `throw 42`.
+6. **Cleaning.** The code that only destroys objects before the exception goes on is what the compiler adds. It is no longer shown as separate functions.
+7. **Tests.** A program with several `catch`, nested `try`, `try` in a loop, `throw` again, and values changed before the exception, with the compilers of the other parts. Each `catch` must be there with its type and its code.
+
+### Choices
+
+- C has no exceptions. `program.h` defines `try`, `catch` and `throw` so that a C compiler accepts them, without catching anything. This is only for reading: a program where an exception is thrown does not work after being compiled again.
+
+### Limits accepted in this part
+
+- Where a `try` starts and ends is only known by its calls. An assignment just before or after may have been inside.
+- Objects destroyed by an exception are not shown. They follow the same rules as at the end of the block.
+- 32-bit programs made by Visual C++ keep the state of each call in memory instead of in a table. They stay as before.
+- Programs that contain the C++ library and have no symbols do not tell which functions start a `catch`.
+
+### Results of part 4
+
+- **Test program.** Built in ten ways: GCC and Clang for Linux x64, GCC for ARM64, MinGW for Windows x64 and x86, with and without optimisation. GCC for Linux x86 was tried too. Each `catch` has its type and its code, the calls are in the right `try`, and the values that a `catch` reads are those of the source. The C compiles, except for MinGW, where it was not checked.
+- **Format of Visual C++.** A small program on x64 and ARM64, compiled by Clang, gives the same. The functions of the `catch` go back into the one around them, with its variables. The compressed tables were read in real libraries of Qt only.
+- **Real programs.** Functions that have a value or an instruction not recovered, before and after. The pieces of code that only cleaned up are no longer functions, which is most of the difference:
+
+| Program | Incomplete before | Incomplete after | `try` found |
+| --- | --- | --- | --- |
+| `libvips-cpp` | 359 of 914 | 1 of 491 | 6 |
+| `libjsoncpp` | 114 of 515 | 8 of 381 | 22 |
+| `libfreehand` | 111 of 380 | 49 of 305 | 20 |
+| `libmspub` | 75 of 359 | 19 of 277 | 48 |
+| `libwpg` | 48 of 179 | 5 of 133 | 14 |
+| `libboost_thread` | 31 of 248 | 8 of 209 | 9 |
+| `assistant.exe` (Qt) | 633 of 3,068 | 620 of 2,936 | 4 |
+| `linguist.exe` (Qt) | 30 of 1,551 | 20 of 1,549 | 2 |
+| `Qt6Core.dll` | 727 of 13,626 | 727 of 12,819 | 22 |
+
+  No function of the 15 programs that were compared became incomplete.
+- **Found on the way.** `switch` whose table is reached by the comparison itself, as Clang writes some, are now read.
+- **Damaged files.** 600 damaged versions of six builds were read without a crash.

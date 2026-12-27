@@ -43,7 +43,7 @@ pub fn decode(name: &str) -> Option<Decoded> {
 /// Decodes the name of a type, as the description of a class has it:
 /// `.?AVCircle@@`.
 pub fn decode_type(name: &str) -> Option<Decoded> {
-    let mut p = Parser::new(name.strip_prefix(".?A")?);
+    let mut p = Parser::new(name.strip_prefix(".?A").or_else(|| name.strip_prefix('.'))?);
     let node = p.ty()?;
     (p.at == p.text.len()).then(|| Decoded { full: node.text(), path: node.path, ..Decoded::default() })
 }

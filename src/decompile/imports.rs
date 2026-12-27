@@ -544,6 +544,7 @@ pub fn through_pointers(cx: &Context, source: &Function) -> Calls {
             }
             let elsewhere = source.detours.get(&at).or_else(|| source.handlers.get(&at));
             queue.extend(elsewhere.map(|&t| (t, state.clone())));
+            queue.extend(source.ways.get(&at).into_iter().flatten().map(|w| (w.start, state.clone())));
             if matches!(i.name, "j" | "jmp") {
                 queue.extend(i.target().map(|t| (t, state.clone())));
             }

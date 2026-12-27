@@ -116,6 +116,36 @@ fn damaged_classes_never_crash() {
     try_damaged(&dir, originals.len(), 1000, &|i, r| Image::load(&damage(&originals[i], &areas[i], r)).ok().map(|i| (i, Project::default())));
 }
 
+/// The tables of exceptions are lists that can lead anywhere, even back to
+/// themselves.
+#[test]
+fn damaged_exceptions_never_crash() {
+    let dir = common::scratch("damaged-exceptions");
+    let source = |name| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name);
+    let mut files = Vec::new();
+    for compiler in ["g++", "x86_64-w64-mingw32-g++", "i686-w64-mingw32-g++"].into_iter().filter(|c| common::installed(c)) {
+        files.push(dir.join(format!("{compiler}.exe")));
+        common::compile(compiler, &["-O1"], &source("classes/shapes.cpp"), files.last().unwrap()).unwrap();
+    }
+    if common::makes_visual() {
+        files.push(dir.join("visual.exe"));
+        common::compile_visual(["x86_64", "i386:x86-64"], &["-fexceptions", "-fcxx-exceptions", "-O1"], &source("exceptions/visual.cpp"), files.last().unwrap()).unwrap();
+    }
+    if files.is_empty() {
+        return;
+    }
+    let originals: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    let areas: Vec<Vec<(usize, usize)>> = originals
+        .iter()
+        .map(|bytes| {
+            let image = Image::load(bytes).unwrap();
+            let tables = image.sections.iter().filter(|s| [".eh_fram", ".gcc_exc", ".xdata", ".rdata"].iter().any(|n| s.name.starts_with(n)) && s.data.len() > 64);
+            tables.filter_map(|s| bytes.windows(64).position(|w| w == &s.data[..64]).map(|at| (at, at + s.data.len()))).collect()
+        })
+        .collect();
+    try_damaged(&dir, originals.len(), 1000, &|i, r| Image::load(&damage(&originals[i], &areas[i], r)).ok().map(|i| (i, Project::default())));
+}
+
 #[test]
 fn damaged_symbols_never_crash() {
     let Some(cc) = common::compiler() else { return };

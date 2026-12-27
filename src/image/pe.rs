@@ -17,6 +17,11 @@ impl Pe<'_> {
         }
         err(format!("address 0x{rva:x} is not stored in the file"))
     }
+
+    /// The opposite: the address of a place in the file.
+    fn address(&self, place: u64) -> Option<u64> {
+        self.map.iter().find(|m| place >= m.2 && place - m.2 < m.3).map(|m| m.0 + (place - m.2))
+    }
 }
 
 pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
@@ -106,6 +111,8 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         exports: Vec::new(),
         libraries: Vec::new(),
         unwind: Vec::new(),
+        protected: Vec::new(),
+        pushed: BTreeMap::new(),
         pieces: Vec::new(),
         got: None,
         pointers: BTreeSet::new(),
@@ -138,6 +145,13 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         let _ = load_unwind(&pe, &mut image, directory(3));
     } else if arch == Arch::Arm64 {
         let _ = load_unwind_arm64(&pe, &mut image, directory(3));
+    } else {
+        // Programs made with MinGW.
+        for f in super::frames::read(&image) {
+            image.unwind.push((f.start, f.end));
+            image.protected.extend(f.handler);
+            image.pushed.extend(f.pushed);
+        }
     }
     Ok(image)
 }
@@ -311,10 +325,43 @@ fn load_unwind(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> Result<
         let chained = pe.r.uint(info, 1)? >> 3 & 4 != 0;
         if start < end {
             let list = if chained { &mut image.pieces } else { &mut image.unwind };
-            list.push((pe.base.wrapping_add(start), pe.base.wrapping_add(end)));
+            let (start, end) = (pe.base.wrapping_add(start), pe.base.wrapping_add(end));
+            list.push((start, end));
+            image.protected.extend(protected(pe, info, start, end));
         }
     }
     Ok(())
+}
+
+/// The part of an unwind record of x64 that waits for exceptions.
+fn protected(pe: &Pe, info: u64, start: u64, end: u64) -> Option<Protected> {
+    let byte = |i: u64| pe.r.uint(info + i, 1).ok();
+    if byte(0)? >> 3 & 3 == 0 {
+        return None;
+    }
+    let at = info + 4 + byte(2)?.next_multiple_of(2) * 2;
+    let frame = byte(3)?;
+    let place = |at: u64| pe.address(at).map(|a| pe.base.wrapping_add(a));
+    let handler = pe.base.wrapping_add(pe.r.u32(at).ok()?.into());
+    Some(Protected { start, end, handler, data: place(at + 4)?, frame: (frame & 15 != 0).then_some((frame as u8 & 15, (frame as u32 >> 4) * 16)) })
+}
+
+/// The same for ARM64, whose records start with sizes.
+fn protected_arm64(pe: &Pe, info: u64, start: u64, end: u64) -> Option<Protected> {
+    let head = pe.r.u32(info).ok()?;
+    if head >> 20 & 1 == 0 {
+        return None;
+    }
+    let (mut at, mut ends, mut codes) = (info + 4, head >> 22 & 31, head >> 27);
+    if ends == 0 && codes == 0 {
+        let more = pe.r.u32(at).ok()?;
+        (at, ends, codes) = (at + 4, more & 0xffff, more >> 16 & 0xff);
+    }
+    // With this mark, the first number is not the size of a list.
+    let ends = if head >> 21 & 1 == 0 { ends } else { 0 };
+    let at = at + u64::from(ends + codes) * 4;
+    let handler = pe.base.wrapping_add(pe.r.u32(at).ok()?.into());
+    Some(Protected { start, end, handler, data: pe.base.wrapping_add(pe.address(at + 4)?), frame: None })
 }
 
 /// Entries hold the start of a function, and either its length or the address
@@ -325,7 +372,13 @@ fn load_unwind_arm64(pe: &Pe, image: &mut Image, (table, size): (u64, u64)) -> R
         let start = u64::from(pe.r.u32(at)?);
         let info = pe.r.u32(at + 4)?;
         let words = match info & 3 {
-            0 => pe.r.u32(pe.offset(info.into())?)? & 0x3ffff,
+            0 => {
+                let info = pe.offset(info.into())?;
+                let words = pe.r.u32(info)? & 0x3ffff;
+                let first = pe.base.wrapping_add(start);
+                image.protected.extend(protected_arm64(pe, info, first, first.saturating_add(u64::from(words) * 4)));
+                words
+            }
             1 => info >> 2 & 0x7ff,
             // A part of another function.
             _ => continue,

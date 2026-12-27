@@ -131,7 +131,7 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Flow {
     let descriptions = classes.list.iter().enumerate().filter_map(|(i, c)| Some((c.described?, i))).collect();
     let read = traces.iter().filter(|_| program.image.abi == Abi::X86).map(|(a, t)| (*a, t.read)).collect();
     let f = Follower { program, classes, ancestors, descriptions, tables: classes.tables(), reached: families(classes), read };
-    let (fixed, members) = f.fixed(traces);
+    let (fixed, members, plain) = f.fixed(traces);
     let mut known = fixed.clone();
     // Each round takes what is known one call further.
     for _ in 0..8 {
@@ -140,7 +140,7 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Flow {
             f.look(*addr, t, &known, &mut guesses);
         }
         let mut next = fixed.clone();
-        for (place, g) in guesses {
+        for (place, g) in guesses.into_iter().filter(|g| !plain.contains(&g.0)) {
             if let Some(lead) = f.decide(g) {
                 next.entry(place).or_insert(lead);
             }
@@ -173,11 +173,13 @@ pub fn families(classes: &Classes) -> BTreeMap<Family, Vec<u64>> {
 }
 
 impl Follower<'_> {
-    /// What methods receive, which nothing changes.
-    fn fixed(&self, traces: &[(u64, Trace)]) -> (Known, BTreeSet<u64>) {
+    /// What methods receive, which nothing changes. Then the methods that no
+    /// table has, and the parameters that are numbers.
+    fn fixed(&self, traces: &[(u64, Trace)]) -> (Known, BTreeSet<u64>, BTreeSet<Place>) {
         let own = own_position(self.program);
         let mut out = Known::new();
         let mut members = BTreeSet::new();
+        let mut plain = BTreeSet::new();
         for (addr, m) in &self.classes.methods {
             if m.kind == Kind::Step {
                 continue;
@@ -187,6 +189,10 @@ impl Follower<'_> {
             out.insert(Place::Param(*addr, own), Lead { depth: 1, class: m.class, offset });
         }
         let names: HashMap<&str, usize> = self.classes.list.iter().enumerate().rev().map(|(i, c)| (c.name.as_str(), i)).collect();
+        for w in self.program.functions.values().flat_map(|f| f.ways.values().flatten()) {
+            let class = w.catch.what.as_deref().and_then(|w| names.get(w.trim_end_matches(['*', ' ']).trim_end_matches(" const")));
+            out.extend(class.map(|c| (Place::Result(w.start), Lead::to(*c))));
+        }
         for (addr, t) in traces {
             let Some(d) = self.program.typed_name(*addr).and_then(|n| self.program.pack.declared_types(n)) else { continue };
             let class = d.class.as_deref().and_then(|c| names.get(c)).copied();
@@ -213,12 +219,15 @@ impl Follower<'_> {
                 if depth == 0 && !is_whole(name) {
                     break;
                 }
+                if depth == 0 {
+                    plain.insert(Place::Param(*addr, first + i as u8));
+                }
                 if let Some(class) = names.get(name.trim_end_matches(" const")).filter(|_| (1..4).contains(&depth)) {
                     out.entry(Place::Param(*addr, first + i as u8)).or_insert(Lead { depth, ..Lead::to(*class) });
                 }
             }
         }
-        (out, members)
+        (out, members, plain)
     }
 
     /// Where a value leads, from what is known.

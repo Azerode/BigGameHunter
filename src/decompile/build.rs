@@ -8,6 +8,7 @@ use super::stackargs::{self, Outgoing};
 use super::{lifetimes, objects, pairs, Context, x87};
 use crate::arm64::{self, Addresses, Op};
 use crate::ctype::CType;
+use crate::exceptions::{Start, Step, Way};
 use crate::image::{Abi, Format};
 use crate::model::{Function, Program, IMPORTED};
 use crate::objects::{variant, Meaning, VARIANT_SIZE};
@@ -42,7 +43,7 @@ pub struct Built {
 }
 
 pub fn build(source: &Function, cx: &Context) -> Built {
-    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some(), methods: source.code.keys().copied().filter(|a| cx.family(*a).is_some()).collect() };
+    let mut func = Func { addr: source.addr, word: cx.program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: cx.objects().is_some(), methods: source.code.keys().copied().filter(|a| cx.family(*a).is_some()).collect(), caught: Vec::new() };
     for n in 0..LOCATIONS {
         let size = match n {
             FLAGS => 1,
@@ -70,6 +71,7 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         kept = lifetimes::separate(cx, &mut func, &handlers);
     }
     remove_dead_assignments(&mut func);
+    drop_unread_saves(&mut func);
     if func.word == 4 {
         stackargs::drop_unread_addresses(&mut func, cx.program.image.got);
     }
@@ -187,6 +189,29 @@ fn start_at_arrays(func: &mut Func, locals: &[NamedSlot]) {
                 *e = Expr::bin(Bin::Add, word, Expr::Var(x), Expr::Stack(start));
             }
         }
+    }
+}
+
+/// The functions of a `catch` save registers too, in their own frame. What they
+/// give back is known, so that nothing reads them there.
+fn drop_unread_saves(func: &mut Func) {
+    let apart = |e: &Expr| if let Expr::Stack(k) = e { Some(*k).filter(|k| *k < -APART / 2) } else { None };
+    let mut used = BTreeSet::new();
+    let mut look = |e: &Expr| e.visit(&mut |e| used.extend(apart(e)));
+    for b in &func.blocks {
+        for s in &b.stmts {
+            match s {
+                Stmt::Store { addr, value, .. } if apart(addr).is_some() => look(value),
+                s => s.exprs().into_iter().for_each(&mut look),
+            }
+        }
+        b.term.exprs().into_iter().for_each(&mut look);
+    }
+    for b in &mut func.blocks {
+        b.stmts.retain(|s| match s {
+            Stmt::Store { addr, size, value, .. } => value.has_call() || apart(addr).is_none_or(|k| used.range(k - 7..k + i64::from(*size)).next().is_some()),
+            _ => true,
+        });
     }
 }
 
@@ -452,7 +477,7 @@ pub fn changed_registers(program: &Program, functions: &[u64]) -> BTreeMap<u64, 
     let known: BTreeSet<u64> = functions.iter().copied().collect();
     for &addr in functions {
         let source = &program.functions[&addr];
-        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new() };
+        let mut func = Func { addr, word: program.image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new(), caught: Vec::new() };
         (0..LOCATIONS).for_each(|n| {
             func.new_var(func.word, Origin::Register(n as u8));
         });
@@ -568,9 +593,15 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let first_tail = starts.len();
     starts.extend(tails.iter().map(|i| i.addr));
 
+    let mut exits = Exits { first: starts.len(), list: Vec::new() };
+    let apart = source.ways.values().flatten().any(|w| matches!(w.catch.place, Start::Apart { .. }));
+    let kept = apart.then(|| Kept::new(func, cx, source));
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
         let mut lifter = Lifter::new(func).with_image(&cx.program.image);
+        if let Some(k) = kept.as_ref().filter(|_| id == 0) {
+            lifter.stmts.push(Stmt::Assign(k.entry, Expr::Var(RSP.into()), Origins::default()));
+        }
         // First statement of each instruction.
         let mut origins: Vec<(usize, u64)> = Vec::new();
         lifter.depth = depths.before.get(&start).copied().unwrap_or(0);
@@ -613,7 +644,8 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 // the calls before leave them alone.
                 let passed = signature.as_ref().map_or(&[][..], |s| &s.params);
                 written.retain(|&r| changes & 1 << r == 0 && passed.iter().all(|p| p.place != Place::Register(r)));
-                if name.as_ref().is_some_and(|n| cx.program.pack.is_invisible(n)) {
+                let ends = |n: &String| cx.program.pack.step(n) == Some(Step::End);
+                if name.as_ref().is_some_and(|n| cx.program.pack.is_invisible(n) || ends(n)) {
                     // Stack probes keep every register, and so does the rest in practice.
                     // The one of Microsoft compilers for x86 also reserves the memory.
                     if abi == Abi::X86 && name.as_ref().is_some_and(|n| cx.program.pack.reserves_stack(n)) {
@@ -713,7 +745,13 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 }
                 Flow::Call(target, pointer) => {
                     call(&mut lifter, target, pointer, false);
-                    if !source.code.contains_key(&next) || !returns(cx, insn, target) {
+                    let goes_on = source.code.contains_key(&next) && returns(cx, insn, target);
+                    if let Some(ways) = source.ways.get(&at) {
+                        let after = block_of(next).filter(|_| goes_on);
+                        term = Term::Try(after.unwrap_or(NOWHERE), exits.add(insn, ways));
+                        break;
+                    }
+                    if !goes_on {
                         break;
                     }
                     // Goes on now, and comes back here when an error happens.
@@ -723,7 +761,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     }
                 }
                 Flow::Return if source.detours.get(&at).is_some_and(|t| index.contains_key(t)) => {
-                    lifter.move_stack(4);
+                    // The function of a `catch` goes back to the one around it.
+                    match &kept {
+                        Some(k) => k.registers.iter().for_each(|(register, value)| lifter.set(*register, Expr::Var(*value))),
+                        None => lifter.move_stack(4),
+                    }
                     term = Term::Jump(index[&source.detours[&at]]);
                     break;
                 }
@@ -781,7 +823,138 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
         let from = last.map(Origins::at).unwrap_or_default();
         func.blocks.push(Block { addr: start, phis: Vec::new(), stmts, term, from });
     }
+    exits.write(source, kept.as_ref(), cx, func, &index);
     pending
+}
+
+/// Stands for the block after a call that never returns.
+const NOWHERE: BlockId = usize::MAX;
+
+/// Distance between the stack of a function and what the functions of its
+/// `catch` put there.
+const APART: i64 = 0x10_0000;
+
+/// What the functions of the `catch` need from the function around them, which
+/// has the same registers when it goes on.
+struct Kept {
+    /// The stack at the start of the function.
+    entry: VarId,
+    /// The stack and the frame, with the variables that keep them.
+    registers: [(VarId, VarId); 2],
+    /// The code of the `catch`, which has its own frame.
+    parts: Vec<(u64, u64)>,
+}
+
+impl Kept {
+    fn new(func: &mut Func, cx: &Context, source: &Function) -> Kept {
+        let word = func.word;
+        // Places of the stack that no code uses.
+        let mut keep = |n| func.new_var(word, Origin::StackSlot(i64::MIN + n));
+        let frame = if cx.program.image.abi.is_arm64() { 29 } else { RBP.into() };
+        let parts = source.ways.values().flatten().filter_map(|w| cx.program.part_at(w.start)).collect();
+        Kept { entry: keep(0), registers: [(RSP.into(), keep(1)), (frame, keep(2))], parts }
+    }
+
+    fn of(&self, register: VarId) -> VarId {
+        self.registers.iter().find(|r| r.0 == register).map_or(register, |r| r.1)
+    }
+}
+
+/// The ways out of calls that throw. Their blocks come after all the others.
+struct Exits<'a> {
+    first: BlockId,
+    list: Vec<(&'a Insn, &'a Way)>,
+}
+
+impl<'a> Exits<'a> {
+    fn add(&mut self, call: &'a Insn, ways: &'a [Way]) -> Vec<BlockId> {
+        let start = self.first + self.list.len();
+        self.list.extend(ways.iter().map(|w| (call, w)));
+        (start..self.first + self.list.len()).collect()
+    }
+
+    /// Each call has its own block for each `catch`, which says what changed on
+    /// the way. Then comes the start of the `catch`, which they share.
+    fn write(self, source: &Function, kept: Option<&Kept>, cx: &Context, func: &mut Func, index: &BTreeMap<u64, BlockId>) {
+        if self.list.is_empty() {
+            return;
+        }
+        let image = &cx.program.image;
+        let mut kinds: Vec<(&Way, BlockId)> = Vec::new();
+        for (_, w) in &self.list {
+            if !kinds.iter().any(|k| k.0.start == w.start && k.0.catch.what == w.catch.what) {
+                kinds.push((w, self.first + self.list.len() + kinds.len()));
+            }
+        }
+        for (call, w) in &self.list {
+            let mut lifter = Lifter::new(func).with_image(image);
+            lifter.move_stack(image.pushed.range(..=call.end() - 1).next_back().map_or(0, |p| i64::from(*p.1)));
+            if let Start::Shared { number, .. } = w.catch.place {
+                lifter.set(super::caught::received(image.abi).1, Expr::int(number, image.abi.word()));
+            }
+            for insn in w.path.iter().filter_map(|a| cx.program.decode(*a)) {
+                lifter.insn(&insn);
+            }
+            if let (Start::Apart { .. }, Some(kept)) = (&w.catch.place, kept) {
+                // The code that throws can itself be in a `catch`.
+                if !kept.parts.iter().any(|p| (p.0..p.1).contains(&call.addr)) {
+                    lifter.stmts.extend(kept.registers.iter().map(|(register, value)| Stmt::Assign(*value, Expr::Var(*register), Origins::default())));
+                }
+                let frame = image.protected.iter().find(|p| p.start == source.addr).and_then(|p| p.frame);
+                let (register, before) = frame.unwrap_or((RSP, 0));
+                let (second, start) = if image.abi.is_arm64() {
+                    (1, Expr::Var(kept.entry))
+                } else {
+                    (RDX.into(), Expr::bin(Bin::Sub, 8, Expr::Var(kept.of(register.into())), Expr::int(before.into(), 8)))
+                };
+                lifter.set(second, start.clone());
+                lifter.set(RSP.into(), start);
+                lifter.move_stack(-APART);
+            }
+            // Memory only changes where objects are destroyed.
+            let mut stmts = std::mem::take(&mut lifter.stmts);
+            stmts.retain(|s| matches!(s, Stmt::Assign(..)));
+            let to = kinds.iter().find(|k| k.0.start == w.start && k.0.catch.what == w.catch.what).map_or(0, |k| k.1);
+            func.blocks.push(Block { addr: w.start, phis: Vec::new(), stmts, term: Term::Jump(to), from: Origins::default() });
+        }
+        for (w, _) in &kinds {
+            let word = image.abi.word();
+            let number = func.caught.len();
+            func.caught.push(w.catch.what.clone());
+            let call = Call { site: w.start, callee: Callee::Caught(number), args: Vec::new(), types: Vec::new(), guessed_from: 0, size: word, float: false, result: w.catch.what.as_ref().and_then(|t| cx.caught(t)) };
+            let object = func.new_var(word, Origin::Temp);
+            let mut stmts = vec![Stmt::Assign(object, Expr::Call(Box::new(call)), Origins::default())];
+            let register = super::caught::received(image.abi).0;
+            match &w.catch.place {
+                Start::Shared { .. } => stmts.push(Stmt::Assign(register, Expr::Var(object), Origins::default())),
+                Start::Apart { object: Some(at), copied, .. } => {
+                    let second = Expr::Var(if image.abi.is_arm64() { 1 } else { RDX.into() });
+                    let addr = Expr::bin(Bin::Add, word, second, Expr::int(*at as u64, word));
+                    // Only numbers and addresses are known here with their size.
+                    let known = w.catch.what.as_ref().and_then(|t| cx.caught(t));
+                    let size = match known {
+                        Some(CType::Pointer(t)) if *copied && t.size(word) > 0 => t.size(word),
+                        _ => word,
+                    };
+                    let value = if *copied { Expr::load(Expr::Var(object), size) } else { Expr::Var(object) };
+                    stmts.push(Stmt::Store { addr, size, float: false, value, from: Origins::default() });
+                }
+                Start::Apart { .. } => {}
+            }
+            func.blocks.push(Block { addr: w.start, phis: Vec::new(), stmts, term: index.get(&w.start).map_or(Term::Stop, |b| Term::Jump(*b)), from: Origins::default() });
+        }
+        // Calls that never return still need a block to go to.
+        let end = func.blocks.len();
+        let mut used = false;
+        for b in &mut func.blocks {
+            for t in b.term.targets_mut().into_iter().filter(|t| **t == NOWHERE) {
+                (*t, used) = (end, true);
+            }
+        }
+        if used {
+            func.blocks.push(Block { addr: source.addr, phis: Vec::new(), stmts: Vec::new(), term: Term::Stop, from: Origins::default() });
+        }
+    }
 }
 
 /// The import a call reaches, directly or through a copy of its pointer.
@@ -986,6 +1159,8 @@ fn known_values(func: &Func, abi: Abi, limit: i64, got: Option<u64>, guard: Guar
     inputs[0] = Some(entry);
     let mut queue = vec![0];
     let mut budget = func.blocks.len() * 60 + 100;
+    // Registers, and what `Kept` has.
+    let lasting = LOCATIONS + func.vars.iter().skip(LOCATIONS).take_while(|v| matches!(v.origin, Origin::StackSlot(_))).count();
     while let Some(b) = queue.pop() {
         budget = budget.saturating_sub(1);
         if budget == 0 {
@@ -994,7 +1169,7 @@ fn known_values(func: &Func, abi: Abi, limit: i64, got: Option<u64>, guard: Guar
         let Some(mut output) = inputs[b].clone() else { continue };
         output.vars.resize(func.vars.len(), None);
         func.blocks[b].stmts.iter().for_each(|s| output.apply(s, func.word));
-        output.vars.truncate(LOCATIONS);
+        output.vars.truncate(lasting);
         for t in func.blocks[b].term.targets() {
             let changed = match &mut inputs[t] {
                 Some(old) => old.merge(&output),
