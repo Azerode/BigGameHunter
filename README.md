@@ -31,6 +31,10 @@ Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, 
 | Interface | Window and command line | |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 
+## Download
+
+The [releases](https://github.com/Azerode/BigGameHunter/releases) have an archive for Windows and two for Linux. Extract it anywhere and open `bgh.exe` or `./bgh`: nothing has to be installed. The archive whose name ends with `command-line` has no window, and runs on any Linux.
+
 ## Use
 
 Start `bgh` without arguments, or drop a program on it. The window lists the functions on the left, with the C of the chosen one in the middle and its machine code on the right. For a .NET program, it shows C# and the intermediate code.
@@ -118,6 +122,12 @@ cargo test
 ```
 
 The result is `target/release/bgh`. On Windows it is a single file that needs nothing else. On Linux, the window needs a desktop with OpenGL, and a system at least as recent as the one that built it. For a Linux server, `cargo build --release --no-default-features --target x86_64-unknown-linux-musl` gives a version without window that runs on any distribution. The tests compile small C programs, so they need GCC or Clang. Those for 32-bit programs need the 32-bit libraries (`gcc-multilib`, or `gcc-13-multilib` next to the ARM64 compiler), those for Windows need MinGW and Wine, and those for ARM64 need its GCC (`gcc-aarch64-linux-gnu`), QEMU and LLD. Those for .NET programs need the .NET kit (version 8 or later), and use the compiler of Mono too when it is there (`mono-mcs`). Those for PDB files need Clang, LLD and `llvm-dlltool`. Those for Go programs need Go 1.21 or later. Tests whose tools are missing are skipped.
+
+### Make a release
+
+1. Change the version in `Cargo.toml`, and write what is new in `docs/releases/VERSION.md`.
+2. Once this is on `main`, start the `Release` workflow on GitHub. It makes the archives, tries them, and puts them in a draft.
+3. Try the files of the draft, then publish it.
 
 ## Add a language
 
