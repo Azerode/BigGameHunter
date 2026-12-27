@@ -313,7 +313,7 @@ impl Module {
         let next = self.word(image, at + 1)?;
         // Go 1.27 has a size in between, and the tables of methods at the end of
         // the same place: they are worth reading.
-        let end = if next > start { next } else { self.word(image, at + 2)?.min(start.checked_add(self.word(image, at + 3)?)?) };
+        let end = if next > start { last_type(image, start, next)? } else { self.word(image, at + 2)?.min(start.checked_add(self.word(image, at + 3)?)?) };
         if end <= start {
             return None;
         }
@@ -328,6 +328,45 @@ impl Module {
     }
 }
 
+/// The end of the last description of a type. Before Go 1.27, the texts and other
+/// constants come after it, and the program does not say where they start.
+fn last_type(image: &Image, start: u64, end: u64) -> Option<u64> {
+    let word = u64::from(image.abi.word());
+    let start = start.next_multiple_of(word);
+    let last = (0..end.checked_sub(start)? / word).rev().map(|n| start + n * word).find(|a| is_type(image, start, *a))?;
+    Some(last + 4 * word + 16)
+}
+
+/// Whether the description of a type starts there: its size, the part of it with
+/// addresses, a number, marks, how it is aligned twice, its kind, two
+/// addresses, and the place of its name.
+fn is_type(image: &Image, types: u64, a: u64) -> bool {
+    /// The kinds of types, and the marks next to them.
+    const KINDS: std::ops::RangeInclusive<u8> = 1..=26;
+    const KIND: u8 = 0x1f;
+    let word = u64::from(image.abi.word());
+    let bytes = image.bytes_at(a);
+    let read = |at: u64, size: u64| uint(bytes, at, size);
+    let (Some(size), Some(with_addresses), Some(marks)) = (read(0, word), read(word, word), bytes.get(2 * word as usize + 4..2 * word as usize + 8)) else {
+        return false;
+    };
+    let aligned = marks[1] == marks[2] && matches!(marks[1], 1 | 2 | 4 | 8);
+    if with_addresses > size || !aligned || !KINDS.contains(&(marks[3] & KIND)) || size % u64::from(marks[1]) != 0 {
+        return false;
+    }
+    // How to compare two values, and which parts of one are addresses.
+    let nothing_or_data = |at: u64, needed: bool| read(at, word).is_some_and(|p| if p == 0 { !needed } else { image.section_at(p).is_some_and(|s| !s.exec) });
+    if !nothing_or_data(2 * word + 8, false) || !nothing_or_data(3 * word + 8, with_addresses > 0) {
+        return false;
+    }
+    let Some(name) = read(4 * word + 8, 4).filter(|n| *n > 0).and_then(|n| types.checked_add(n)) else { return false };
+    // Some marks, then the length on one byte or more. It had two before Go 1.17.
+    let name = image.bytes_at(name);
+    let length = |at: usize| name.get(at).map(|n| usize::from(*n)).filter(|n| *n > 0);
+    let is_name = |at: usize, n: usize| name.get(at..at + n).is_some_and(|t| t.iter().all(|b| matches!(b, b' '..=b'~')));
+    name.first().is_some_and(|m| *m < 16) && [1, 2].iter().any(|at| length(*at).is_some_and(|n| is_name(at + 1, n.min(100))))
+}
+
 /// Where the descriptions of the types are.
 pub fn types(image: &Image) -> Option<(u64, u64)> {
     let found = header(image)?;
@@ -340,7 +379,12 @@ pub fn constants(image: &Image) -> Option<u64> {
     // The types and what goes with functions come after, in their own sections or
     // in this one.
     let starts = |a: &u64| image.sections.iter().any(|s| s.addr == *a && !s.exec && !s.write);
-    (module.code + 14..module.code + 24).filter_map(|n| module.word(image, n)).filter(starts).min()
+    let first = (module.code + 14..module.code + 24).filter_map(|n| module.word(image, n)).filter(starts).min();
+    // The types come before them in the same place, before Go 1.27.
+    match types(image) {
+        Some((start, end)) if first == Some(start) => Some(end),
+        _ => first,
+    }
 }
 
 #[cfg(test)]

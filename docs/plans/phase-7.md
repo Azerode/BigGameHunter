@@ -68,8 +68,8 @@ int64_t main_total(int64_t *a1, int64_t a2, int64_t a3, int64_t *result2, int64_
 
 ### Results of part 1
 
-- **Test program.** Built for Linux and Windows on x64, ARM64 and x86, with Go 1.27, and by hand with Go 1.13 and 1.16. Without symbols, only the author's functions are written, none is incomplete, and the source goes from 8,454 lines to 257.
-- **Real programs.** The author's code of `gofmt` is 98 functions, all complete. The one of the `go` command is 2,691 functions, 9 of them incomplete.
+- **Test program.** Built for Linux and Windows on x64, ARM64 and x86, with Go 1.21 to 1.25 and 1.27, and by hand with Go 1.13 and 1.16. Before 1.27, texts and descriptions of types share the same place, whose limit the program does not give: it is found by reading the descriptions. Without symbols, only the author's functions are written, none is incomplete, and the source goes from 8,454 lines to 257.
+- **Real programs.** The author's code of `gofmt` is 98 functions, all complete. The one of the `go` command is 2,691 functions, 9 of them incomplete. Those of Go 1.21 and 1.24 are similar: 6 incomplete of 2,420, and 7 of 2,435.
 - **Compared with the truth.** The same `go` command, with its symbols for debuggers, says what each function receives and returns. Without these symbols:
 
 | `go` command, without symbols | Functions compared | Right |

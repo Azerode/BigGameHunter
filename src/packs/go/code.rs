@@ -46,7 +46,7 @@ pub struct Shown {
     /// The registers of the parameters, when the function saves them, by the
     /// distance from the first argument to where it does.
     pub saved: Option<BTreeMap<u64, Received>>,
-    /// Uses vector registers.
+    /// Reads a vector register before anything else writes it: it is a parameter.
     pub vectors: bool,
 }
 
@@ -90,7 +90,7 @@ impl Code<'_> {
     /// Reads a whole function. `helpers` are functions of the runtime.
     pub fn look(&self, f: &Entry, helpers: &BTreeMap<u64, Helper>, constants: &mut Constants) -> Shown {
         let code = self.instructions(f.start, f.end);
-        let mut out = Shown { vectors: code.iter().any(|i| self.uses_vectors(i)), ..Shown::default() };
+        let mut out = Shown { vectors: self.receives_vectors(&code), ..Shown::default() };
         for (n, i) in code.iter().enumerate().filter(|(_, i)| i.name == "j") {
             let Some(target) = i.target().filter(|t| (f.start..f.end).contains(t)) else { continue };
             if n < START && self.reaches(target, SAVES, helpers) == Some(Helper::Stack) {
@@ -194,15 +194,29 @@ impl Code<'_> {
         }
     }
 
-    fn uses_vectors(&self, i: &Insn) -> bool {
-        if i.word != 0 {
-            return match arm64::decode(i.word, i.addr) {
-                Op::Access(a) => a.vector,
-                op => i.name == "op" && format!("{op:?}").starts_with("Float"),
-            };
-        }
-        // The last one is always zero, and only clears memory.
-        i.operands.iter().any(|o| matches!(o, Operand::Reg(r) if r.class == RegClass::Vector && usize::from(r.num) < self.floats))
+    fn receives_vectors(&self, code: &[Insn]) -> bool {
+        let mut written: BTreeSet<usize> = BTreeSet::new();
+        code.iter().any(|i| {
+            if i.word != 0 {
+                return match arm64::decode(i.word, i.addr) {
+                    Op::Access(a) if a.vector => {
+                        let registers = [Some(a.t), a.second].into_iter().flatten().map(usize::from);
+                        if a.load {
+                            written.extend(registers);
+                            return false;
+                        }
+                        registers.into_iter().any(|r| !written.contains(&r))
+                    }
+                    op => i.name == "op" && format!("{op:?}").starts_with("Float"),
+                };
+            }
+            // The last one is always zero, and only clears memory.
+            let vector = |o: &Operand| if let Operand::Reg(r) = o { Some(usize::from(r.num)).filter(|n| r.class == RegClass::Vector && *n < self.floats) } else { None };
+            let own = i.operands.first().and_then(vector).filter(|_| i.name.starts_with("mov"));
+            let reads = i.operands.iter().skip(own.is_some().into()).filter_map(vector).any(|r| !written.contains(&r));
+            written.extend(own);
+            reads
+        })
     }
 
     /// Whether an address can be the one of a constant.

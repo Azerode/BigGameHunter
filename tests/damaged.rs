@@ -160,7 +160,7 @@ fn damaged_go_programs_never_crash() {
         }
         let bytes = std::fs::read(file).unwrap();
         // The start of the table, then the place that leads to all the others.
-        let header = |b: &[u8]| b[1..6] == [0xff, 0xff, 0xff, 0, 0] && b[0] >= 0xf0 && matches!(b[7], 4 | 8);
+        let header = |b: &[u8]| b[1..6] == [0xff, 0xff, 0xff, 0, 0] && b[0] == 0xf1 && matches!(b[6..8], [1 | 4, 4 | 8]);
         let table = bytes.windows(8).position(header).unwrap();
         let image = Image::load(&bytes).unwrap();
         let home = image.sections.iter().find(|s| s.data.windows(8).any(|w| header(w) && w == &bytes[table..table + 8])).unwrap();

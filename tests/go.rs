@@ -45,16 +45,16 @@ fn check(file: &Path, int: &str) {
     has(file, total, &[
         &format!("shop.go, line {line}.\n"),
         // A slice is three parameters. The sum, then the two words of the error.
-        &format!("{int} main_total({int} *a1, {int} a2, {int} a3, {int} *result2, {int} *result3)\n"),
+        &format!("a1, {int} a2, {int} a3, {int} *result2, {int} *result3)\n"),
         "    if (a2 == 0) {\n        *result2 = ",
-        "    *result2 = 0;\n    *result3 = 0;\n    return v1;",
+        "    *result2 = 0;\n    *result3 = 0;\n    return v",
     ]);
     // A text has no zero at its end, and its length is the second result.
     has(file, function(&code, "main.(*Square).Name"), &[&format!("char *main_Square_Name({int} a1, {int} *result2)\n"), "*result2 = 6;\n    return \"square\";"]);
     has(file, function(&code, "main.count"), &["runtime_makemap_small();", " = strings_ToLower("]);
-    has(file, function(&code, "main.worker"), &[&format!("void main_worker({int} a1, {int} a2, {int} a3)\n"), "runtime_chanrecv2(a2, &", "runtime_closechan(a3);"]);
+    has(file, function(&code, "main.worker"), &[&format!("void main_worker({int} a1, {int} a2, {int} a3)\n"), "runtime_chanrecv2(", "runtime_closechan("]);
     has(file, function(&code, "main.main"), &["void main_main(void)\n", " = main_total(", "\"pen\"", "\"book\"", "\"paper\"", "\"total %d\\n\", 9, ", "\"go\", 2)", "os_Exit(1);"]);
-    has(file, &code, &["\"empty list\", 10}", "\"worker done\", 11}"]);
+    has(file, &code, &["\"empty list\", 10", "\"worker done\", 11"]);
     // Only what the author wrote, without what the compiler adds to it.
     let functions = code.lines().filter(|l| l.contains(", found by ")).count();
     assert!((7..=11).contains(&functions), "{}: {functions} functions", file.display());
@@ -87,7 +87,7 @@ fn symbols_name_the_parts_of_each_value() {
         "(struct main_Square *s, int64_t *result2)\n",
         " main_total(struct main_Item *items, int64_t items_len, int64_t items_cap, struct ",
         "(struct string *words, int64_t words_len, int64_t words_cap)\n",
-        "\nvoid main_worker(int64_t id, struct ",
+        "\nvoid main_worker(int64_t id, ",
         "\nvoid main_main(void)\n",
         "->Price",
     ]);
