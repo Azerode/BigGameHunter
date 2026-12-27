@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 27 December 2026, with the guide for language packs.
+Last update: 27 December 2026, with the first version to download.
 
 ## Reading programs
 
@@ -156,7 +156,8 @@ The project, the forms, the events and the code are read. What is left:
 - [ ] Projects: a local variable is known by the name that this version gives it, such as `v1`, and another version can number them differently
 - [ ] Calls through a pointer in the list of who calls what, and search with patterns
 - [ ] Source written as several files, by feature or module. Everything is in one `program.c` for now
-- [ ] Published version to download
+- [ ] Signature of the Windows program, so that Windows does not warn before the first start, and an icon
+- [ ] Downloads for ARM64, and a check for new versions
 
 ## Finding features
 

@@ -1,0 +1,127 @@
+# Makes the files that people download, and tries each one as they would. Started
+# by hand, it also puts them in a draft on the page of the releases, which only
+# the owner of the repository sees. Publishing the draft is up to them.
+name: Release
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml, tools/package.py, Cargo.toml, Cargo.lock]
+
+permissions:
+  contents: read
+
+env:
+  # This repository uses SHA-256 object names; the checkout creates SHA-1 ones by default.
+  GIT_DEFAULT_HASH: sha256
+
+jobs:
+  linux:
+    # An older system, so that the result runs on more of them.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-unknown-linux-musl
+      - name: Install a virtual screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xdotool libgl1 libgl1-mesa-dri \
+            libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+      - run: cargo build --release --locked
+      # A static program cannot open a window, so this one is for the command line.
+      - run: cargo build --release --locked --no-default-features --target x86_64-unknown-linux-musl
+      - name: Make the archives
+        run: |
+          python3 tools/package.py target/release/bgh x86_64-unknown-linux-gnu dist
+          python3 tools/package.py target/x86_64-unknown-linux-musl/release/bgh x86_64-unknown-linux-musl dist --no-window
+      - name: Try the archives
+        run: |
+          mkdir try
+          for archive in dist/*; do tar -xf "$archive" -C try; done
+          window=$(echo "$PWD"/try/*-linux-x64)
+          command=$(echo "$PWD"/try/*-command-line)
+          reads='./bgh --version && ./bgh decompile /bin/ls --out /tmp/ls && test -s /tmp/ls/program.c'
+          docker run --rm -v "$window:/app:ro" -w /app debian:12 sh -c "$reads"
+          docker run --rm -v "$command:/app:ro" -w /app debian:9 sh -c "$reads"
+          docker run --rm -v "$command:/app:ro" -w /app alpine:3 sh -c "$(echo "$reads" | sed s,/bin/ls,/bin/busybox,)"
+          cat > open.sh <<END
+          "$window/bgh" /bin/ls &
+          timeout 120 xdotool search --sync --name '^ls - BigGameHunter$' || exit 1
+          kill \$!
+          END
+          xvfb-run -s '-screen 0 1280x800x24' bash open.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      # The executable needs no Visual C++ runtime.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - run: python tools/package.py target/release/bgh.exe x86_64-pc-windows-msvc dist
+      - name: Try the archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Expand-Archive (Get-Item dist\*.zip) try
+          $bgh = (Get-Item try\*\bgh.exe).FullName
+          & $bgh --version
+          & $bgh decompile C:\Windows\System32\where.exe --out try\where
+          if (-not (Get-Item try\where\program.c).Length) { throw 'nothing was written' }
+          # The title of the window has the name of the program once it is shown.
+          $window = Start-Process $bgh -ArgumentList C:\Windows\System32\where.exe -PassThru
+          $end = (Get-Date).AddSeconds(120)
+          do {
+            Start-Sleep 1
+            $window.Refresh()
+            if ($window.HasExited) { throw "the window closed with code $($window.ExitCode)" }
+          } until ($window.MainWindowTitle -eq 'where.exe - BigGameHunter' -or (Get-Date) -gt $end)
+          $title = $window.MainWindowTitle
+          Stop-Process $window
+          if ($title -ne 'where.exe - BigGameHunter') { throw "the program was not shown: '$title'" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    needs: [linux, windows]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Put the files in a draft
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          notes=docs/releases/$version.md
+          (cd dist && sha256sum BigGameHunter-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # What was published does not change: another version needs another number.
+          state=$(gh release view "v$version" --json isDraft --jq .isDraft 2> /dev/null || echo none)
+          case $state in
+            none) gh release create "v$version" dist/* --draft --target "$GITHUB_SHA" --title "BigGameHunter $version" --notes-file "$notes" ;;
+            true)
+              gh release upload "v$version" dist/* --clobber
+              gh release edit "v$version" --draft --target "$GITHUB_SHA" --notes-file "$notes"
+              ;;
+            *) echo "version $version is already published" && exit 1 ;;
+          esac
