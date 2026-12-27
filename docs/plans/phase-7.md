@@ -270,7 +270,7 @@ Somebody who knows a language can add it by reading one page and one example, an
 1. **Answers by default.** Twelve methods of `LanguagePack` had no answer by default, and each pack repeated "as in C". Now only the manifest and the detection are required.
 2. **An example.** Free Pascal: a real language, not in the list of the specification, whose programs are made on any Linux. Its compiler leaves its version, encodes the names, writes the length of the texts, and puts its library in each program. It is close enough to C to stay small.
 3. **A pack that crashes.** The specification asks that the program continues as plain C. The user is told which pack failed.
-4. **A test for all packs.** Manifests, detection of its own language and of no other, names that C accepts, same result twice.
+4. **A test for all packs.** Manifests, detection of its own language before any other, names that C accepts, same result twice.
 5. **The guide.** [`docs/packs.md`](../packs.md), from the first look at a program to the tests.
 
 ### Limits accepted in this part

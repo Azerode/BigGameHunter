@@ -111,11 +111,14 @@ fn packs_read_their_own_language() {
             continue;
         };
         let image = Image::load(bytes).unwrap();
-        // The other packs see that it is not theirs.
-        for other in packs::all().iter().skip(1) {
+        // A program can have a part from another language, such as the functions
+        // of C++ that Rust uses on Windows. Its own pack is still the surest.
+        let own = packs::all().iter().find(|p| name(**p) == pack).unwrap().detect(&image).score;
+        assert!(own > PLAIN || pack == name(packs::all()[0]), "{pack} is not sure of its own program");
+        for other in packs::all().iter().filter(|p| name(**p) != pack) {
             let found = other.detect(&image);
             assert!(found.score <= 100 && (found.score > 0) != found.evidence.is_empty(), "{}: {:?}", name(*other), found.evidence);
-            assert_eq!(found.score > PLAIN, name(*other) == pack, "{} on a program in {pack}: {:?}", name(*other), found.evidence);
+            assert!(found.score < own, "{} on a program in {pack}: {:?}", name(*other), found.evidence);
         }
         let write = || {
             let program = Program::analyse(image.clone());

@@ -99,7 +99,7 @@ When a pack crashes all the same, the program is shown as plain C, with a warnin
 
 - the manifest is complete, and written for this version of the contract;
 - the pack claims neither a C program, nor an empty file, nor noise;
-- the program of each language is recognised by its own pack, and by no other;
+- the program of each language is recognised by its own pack, which is surer than all the others;
 - every function of the program is written, with names that C accepts;
 - two readings give the same C, to the letter.
 
