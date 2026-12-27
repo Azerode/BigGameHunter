@@ -45,7 +45,7 @@ pub struct Built {
 pub fn build(source: &Function, cx: &Context) -> Built {
     let mut func = Func::new(source.addr, cx.program.image.abi.word());
     func.loose = cx.objects().is_some();
-    func.methods = source.code.keys().copied().filter(|a| cx.family(*a).is_some()).collect();
+    func.methods = source.code.keys().copied().filter(|a| !cx.program.image.told.types.records.is_empty() || cx.family(*a).is_some()).collect();
     let mut stack_calls = make_blocks(source, cx, &mut func);
     if let Some(c) = cx.program.image.abi.own() {
         let zeros = c.zeros.iter().map(|r| (*r, Expr::int(0, func.vars[*r].size)));

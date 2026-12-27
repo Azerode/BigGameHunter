@@ -8,7 +8,7 @@ use crate::model::Function;
 use super::signature::*;
 use super::{optimize, Body, Context, Facts};
 use crate::ctype::CType;
-use crate::image::Returned;
+use crate::image::{Made, Returned, Told};
 use crate::symbols::Variable;
 use crate::x64::{Insn, RSP};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +49,28 @@ pub fn put(lifter: &mut Lifter, site: u64, results: &[Returned], first: VarId, t
         let addr = Expr::bin(Bin::Add, word, Expr::Var(RSP.into()), Expr::int(u64::from(r.at) + u64::from(back), word));
         lifter.stmts.push(Stmt::Store { addr, size: r.size, float: r.float, value: Expr::Var(v), from: Origins::default() });
     }
+}
+
+/// Gives their type to the results of the functions that receive the description
+/// of a type.
+pub fn describe(func: &mut Func, told: &Told) {
+    let look = &mut |e: &mut Expr| {
+        let Expr::Call(c) = e else { return };
+        let Callee::Address(callee) = c.callee else { return };
+        let Some(maker) = told.makers.get(&callee) else { return };
+        let Some(Expr::Addr(a) | Expr::Const(a, _)) = c.args.get(maker.argument) else { return };
+        let Some(t) = told.types.described.get(a) else { return };
+        c.result = Some(match maker.made {
+            Made::Value => t.clone(),
+            Made::Address => t.clone().pointer(),
+            Made::Element => {
+                c.types.resize(c.types.len().max(maker.argument + 2), CType::Void);
+                c.types[maker.argument + 1] = t.clone();
+                told.types.elements.get(a).cloned().unwrap_or(CType::Void).pointer()
+            }
+        });
+    };
+    func.for_each_expr_mut(&mut |e| e.visit_mut(look));
 }
 
 /// Reads the results that a function leaves on the stack, when it returns.
@@ -367,6 +389,10 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
                 asked.insert((*callee, 0));
             }
         }
+    }
+    // So does a function that surely returns it.
+    for addr in facts.keys() {
+        asked.extend(declared(cx, *addr).unwrap_or_default().iter().map(|e| (*addr, place(e.register))));
     }
     // What callers do with a result says that the functions behind it have it.
     let mut queue: Vec<u64> = facts.keys().copied().collect();

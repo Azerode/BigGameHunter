@@ -19,6 +19,8 @@ pub enum CType {
     Value(String),
     /// Pointer to a function.
     Function,
+    /// The address of a function that gives this, for a method that a table lists.
+    Method(Box<CType>),
     /// A structure or union described by the symbols of the program.
     Record(String),
     /// Elements and their number, inside a structure or as a variable.
@@ -36,14 +38,14 @@ impl CType {
             CType::Void => 0,
             CType::Int(s, _) | CType::Float(s) | CType::Truth(s) => *s,
             CType::Char => 1,
-            CType::Pointer(_) | CType::Function | CType::Value(_) => word,
+            CType::Pointer(_) | CType::Function | CType::Method(_) | CType::Value(_) => word,
             // `Symbols::size` knows these.
             CType::Named(_) | CType::Record(_) | CType::Array(..) => 0,
         }
     }
 
     pub fn is_pointer(&self) -> bool {
-        matches!(self, CType::Pointer(_) | CType::Function)
+        matches!(self, CType::Pointer(_) | CType::Function | CType::Method(_))
     }
 
     pub fn is_float(&self) -> bool {
@@ -68,6 +70,9 @@ impl CType {
         let (base, mut stars) = self.split();
         if matches!(self, CType::Function) {
             return format!("void (*{name})()");
+        }
+        if let CType::Method(result) = self {
+            return result.declare(&format!("(*{name})()"));
         }
         if !name.is_empty() || !stars.is_empty() {
             stars.insert(0, ' ');
@@ -97,7 +102,7 @@ impl CType {
             CType::Float(4) => simple("float"),
             CType::Float(_) => simple("double"),
             CType::Named(n) | CType::Value(n) | CType::Record(n) => simple(n),
-            CType::Function => simple("void *"),
+            CType::Function | CType::Method(_) => ("void".to_string(), "*".to_string()),
             CType::Array(t, _) => t.clone().pointer().split(),
             CType::Pointer(inner) => {
                 let (base, stars) = inner.split();

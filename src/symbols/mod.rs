@@ -157,7 +157,8 @@ impl Symbols {
                 let whole = list.iter().all(|v| parts(&self.records, v, 0, &mut out));
                 whole.then_some(out)
             };
-            f.outputs = parts(f.outputs.as_deref().unwrap_or_default());
+            // Results that cannot be cut, such as arrays, stay on the stack.
+            f.outputs = Some(f.outputs.iter().flatten().filter_map(|v| parts(std::slice::from_ref(v))).flatten().collect());
             f.result = f.outputs.as_ref().map(|o| o.first().map_or(CType::Void, |v| v.t.clone()));
             f.params = parts(&f.params).filter(|p| received.get(addr).is_some_and(|r| r.len() == p.len())).unwrap_or_default();
         }

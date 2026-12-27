@@ -88,3 +88,44 @@ int64_t main_total(int64_t *a1, int64_t a2, int64_t a3, int64_t *result2, int64_
 - Names of the types: the code gives the address of their description, which is shown as `g_55e6d0`.
 - Results too large for the registers, such as arrays and structures of more than nine words. They are on the stack and not shown.
 - Calls through an interface as `s->methods->Name(…)`. They are still addresses read from a table.
+
+## Part 2 in detail: Go types
+
+### Goal
+
+```c
+// before
+int64_t main_describe(int64_t *a1, int64_t a2, int64_t *result2)
+    v1 = ((int64_t (*)())a1[4])(a2);
+    ptr1 = runtime_mallocgcTinySC2(8, &g_55e6d0, 1);
+
+// after
+int64_t main_describe(struct main_Shape_methods *a1, struct main_Square *a2, int64_t result2)
+    str1 = a1->Name(a2, &v1);
+    ptr1 = runtime_mallocgcTinySC2(8, type_main_Square, 1);
+    ptr1->Side = 2.0;
+```
+
+### Steps
+
+1. **Descriptions.** A Go program describes its types for itself, even without symbols: names, sizes, fields, methods. They are read for Go 1.13 to 1.27, on 32 and 64 bits. Each one becomes a C type, and its address gets a name such as `type_main_Square`.
+2. **C forms.** A text is `{ text, length }`, a slice `{ array, length, capacity }`, an interface `{ methods, value }`. Maps and channels are named after what they hold, and their content is that of the library, so it is not shown.
+3. **Methods.** The description of a method gives its parameters and its results exactly. They replace the estimates of part 1, for the method and for what it calls.
+4. **Values made by the runtime.** `new`, `make`, `append` and maps receive the description of the type. What they return gets this type, and the fields their names.
+5. **Interfaces.** Each pair of a type and an interface has a table of methods. It is named, for instance `ptr_main_Square_as_main_Shape`, and a call through it has the name of the method.
+6. **Functions with variables.** What `go`, `defer` and functions without a name keep is a structure. The function receives it as `outer`, with the types of what it holds.
+7. **Tests.** The program of part 1 with the types of its source, on every processor and with every version, and damaged programs.
+
+### Limits accepted in this part
+
+- A text is one value inside a structure, but still an address and a length when it is a parameter, a result or a variable. This is how the program handles it. Joining them would hide the cases where the code uses only one of them.
+- `go` and `defer` are still calls to `runtime_newproc` and functions kept in an array. The compiler spreads `defer` over the whole function, and the C would be further from the program, not closer.
+- A type that only a function uses, and that is never made nor put in an interface, has no description: the linker leaves it out.
+
+### Results of part 2
+
+- **Test program.** Structures, methods, interfaces, maps, channels and kept variables have the names of the source on x64, ARM64 and x86, with Go 1.21 to 1.25 and 1.27, and by hand with Go 1.13 and 1.16.
+- **`go` command, without symbols.** 5 functions of 2,691 are incomplete, 9 before. The number of results is right for 1,607 functions of 1,812, or 89 %, against 75 % before. Of the others, 107 have too few and 98 too many. Parameters are all still right.
+- **In the core.** Types that a program describes, functions that make a value of a type given to them, and tables of functions whose results are known. None names a language.
+- **C and C++.** No function became incomplete in 19 real programs.
+- **Damaged files.** 950 damaged programs, without a crash.

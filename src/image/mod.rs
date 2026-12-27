@@ -10,6 +10,8 @@ pub mod resources;
 
 pub(crate) use pe::undecorated;
 
+use crate::ctype::CType;
+use crate::symbols::{FunctionSymbols, Record, Variable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -232,6 +234,9 @@ pub struct Told {
     /// Tests that the compiler added and that the source does not have: the
     /// address of each jump, and whether to follow it.
     pub decided: BTreeMap<u64, bool>,
+    /// The register where a function finds the variables that it keeps, in
+    /// programs that use the convention of the processor.
+    pub outer: Option<usize>,
     /// The parameters that functions receive.
     pub received: BTreeMap<u64, Vec<Received>>,
     /// The results of functions that leave them on the stack, after their
@@ -252,8 +257,44 @@ pub struct Told {
     pub internal: Vec<(u64, u64)>,
     /// The compiler clears every variable before the source sets it.
     pub clears: bool,
+    /// The types that the program describes.
+    pub types: Types,
+    /// Functions of the runtime that receive the description of a type, and give
+    /// something of this type.
+    pub makers: BTreeMap<u64, Maker>,
     /// Where functions come from: a file and a line, for the reader.
     pub origins: BTreeMap<u64, String>,
+}
+
+/// The types that the program describes, for languages that keep them.
+#[derive(Debug, Clone, Default)]
+pub struct Types {
+    /// By the address of their description.
+    pub described: BTreeMap<u64, CType>,
+    /// What the values of a map are, by the address of the type of the map.
+    pub elements: BTreeMap<u64, CType>,
+    pub records: BTreeMap<String, Record>,
+    pub functions: BTreeMap<u64, FunctionSymbols>,
+    pub variables: BTreeMap<u64, Variable>,
+}
+
+/// What a function makes from the description of a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Maker {
+    /// The argument with the address of the description.
+    pub argument: usize,
+    pub made: Made,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    /// A value of this type.
+    Value,
+    /// The address of one or more values of this type.
+    Address,
+    /// The address of a value inside a map of this type, which is the next
+    /// argument.
+    Element,
 }
 
 /// A parameter.
@@ -296,6 +337,11 @@ pub enum Held {
 }
 
 impl Image {
+    /// The register where a function finds the variables that it keeps.
+    pub fn outer(&self) -> Option<usize> {
+        self.abi.own().map(|c| c.outer).or(self.told.outer)
+    }
+
     /// Everything imported, once each: several places can have one address.
     pub fn imported(&self) -> Vec<&Import> {
         let mut seen = std::collections::HashSet::new();
