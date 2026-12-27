@@ -5,7 +5,7 @@ use super::lift::Lifter;
 use super::simplify::simplify;
 use crate::arm64::{self, Op, Source};
 use crate::image::{Abi, Image};
-use crate::model::{CaseMap, SwitchTable};
+use crate::model::{CaseMap, Function, SwitchTable};
 use crate::machine::RegClass;
 use crate::x64::{Insn, Operand, RSP};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +31,42 @@ enum Entry {
     Address,
 }
 
-pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<SwitchTable> {
+/// How many entries the check before a jump leaves. Its place is where the
+/// straight line that leads to the jump starts.
+fn checked(code: &BTreeMap<u64, Insn>, guard: &Insn, start: u64) -> (Vec<Insn>, Option<u64>) {
+    let leads = guard.target() == Some(start);
+    let mut before: Vec<Insn> = Vec::new();
+    let mut end = guard.addr;
+    for (_, insn) in code.range(..guard.addr).rev().take(8) {
+        if insn.end() != end || insn.stops() || matches!(insn.name, "j" | "call") {
+            break;
+        }
+        end = insn.addr;
+        before.push(insn.clone());
+        if insn.name == "cmp" {
+            break;
+        }
+    }
+    // Some compilers compare with a subtraction whose result is not used.
+    let compares = |(n, i): &(usize, &Insn)| i.name == "cmp" || i.name == "sub" && *n == 0 || i.word != 0 && compared(i).is_some();
+    let limit = before.iter().enumerate().find(compares).and_then(|(_, i)| compared(i));
+    let count = limit.zip(guard.cond).and_then(|(limit, cond)| match cond {
+        // The jump is taken for values above the limit: `ja`, or `jae`.
+        7 if !leads => Some(limit + 1),
+        3 if !leads => Some(limit),
+        // Or for the others: `jbe`, or `jb`.
+        6 if leads => Some(limit + 1),
+        2 if leads => Some(limit),
+        _ => None,
+    });
+    (before, count.filter(|c| (1..=MAX_CASES).contains(c)))
+}
+
+/// Finds the table of a jump. The compiler leaves out the check of the index
+/// when it knows that all its values are in the table: then `inside` tells what
+/// can be a target, and the table ends before something else starts.
+pub fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> bool) -> Option<SwitchTable> {
+    let code = &f.code;
     // Walk back over the instructions that lead here in a straight line, to
     // the comparison that limits the index.
     let mut window: Vec<&Insn> = Vec::new();
@@ -50,33 +85,10 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     }
     window.reverse();
     // Otherwise a jump leads there, for the values that are in the table.
-    let guard = guard.or_else(|| code.values().find(|i| i.name == "j" && i.target() == Some(end)))?;
-    let leads = guard.target() == Some(end);
-    let mut before = Vec::new();
-    end = guard.addr;
-    for (_, insn) in code.range(..guard.addr).rev().take(8) {
-        if insn.end() != end || insn.stops() || matches!(insn.name, "j" | "call") {
-            break;
-        }
-        end = insn.addr;
-        before.push(insn);
-        if insn.name == "cmp" {
-            break;
-        }
-    }
-    // Some compilers compare with a subtraction whose result is not used.
-    let subtracts = |i: &&&Insn| i.name == "sub" && std::ptr::eq(**i, before[0]);
-    let limit = before.iter().find(|i| i.name == "cmp" || subtracts(i) || i.word != 0 && compared(i).is_some()).and_then(|i| compared(i))?;
-    let count = match guard.cond? {
-        // The jump is taken for values above the limit: `ja`, or `jae`.
-        7 if !leads => limit + 1,
-        3 if !leads => limit,
-        // Or for the others: `jbe`, or `jb`.
-        6 if leads => limit + 1,
-        2 if leads => limit,
-        _ => return None,
-    };
-    if count == 0 || count > MAX_CASES {
+    let guard = guard.or_else(|| code.values().find(|i| i.name == "j" && i.target() == Some(end)));
+    let (before, count) = guard.map_or((Vec::new(), None), |g| checked(code, g, end));
+    let starts = &image.told.starts;
+    if count.is_none() && starts.is_empty() {
         return None;
     }
 
@@ -87,18 +99,23 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
         func.new_var(func.word, Origin::Temp);
     }
     let mut lifter = Lifter::new(&mut func);
-    for insn in before.iter().rev().copied().chain(window) {
+    // The address that x86 code computes from its own position is already known.
+    let position = position_base(image, code);
+    let computes = |i: &Insn| {
+        let register = position.as_ref().filter(|p| i.addr <= p.from).map(|p| p.register);
+        register.is_some_and(|p| matches!(i.operands.first(), Some(Operand::Reg(r)) if VarId::from(r.num) == p))
+    };
+    for insn in before.iter().rev().chain(window).filter(|i| !computes(i)) {
         lifter.insn(insn);
     }
     let super::lift::Flow::Jump(None, Some(mut target)) = lifter.insn(code.get(&at)?) else { return None };
     let stmts = std::mem::take(&mut lifter.stmts);
     let mut state: BTreeMap<VarId, Expr> = BTreeMap::new();
-    let position = position_base(image, code);
     let kept = position.as_ref().and_then(|p| p.kept.clone());
     if let Some(p) = &position {
         state.insert(p.register, Expr::Addr(p.value));
     }
-    state.extend(fixed_registers(image, code).into_iter().map(|(register, value)| (register, Expr::Addr(value))));
+    state.extend(fixed_registers(image, f, at).into_iter().map(|(register, value)| (register, Expr::Addr(value))));
     let resolve = |e: &mut Expr, state: &BTreeMap<VarId, Expr>| {
         e.visit_mut(&mut |e| {
             if let (Expr::Load { addr, .. }, Some(p)) = (&*e, &position) {
@@ -124,12 +141,23 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
     resolve(&mut target, &state);
     simplify(&mut target, &func);
 
+    // On this way, the code already knows the case.
+    if let Some(t) = known_value(image, &target).filter(|t| inside(*t) && !starts.is_empty()) {
+        return Some(SwitchTable { targets: vec![t], map: None });
+    }
     let (table, entry, index) = parts(&target)?;
     let map = first_table(&index).filter(|(t, _)| after_guard.contains(t)).and_then(|(addr, _)| {
-        let cases = image.bytes_at(addr).get(..count as usize)?.to_vec();
+        let cases = image.bytes_at(addr).get(..count? as usize)?.to_vec();
         Some(CaseMap { table, addr, cases })
     });
-    let count = map.as_ref().map_or(count, |m| m.cases.iter().max().map_or(0, |m| u64::from(*m) + 1));
+    // What starts after the table limits it better than a check, which can be for
+    // another value.
+    let limited = map.is_none() && !starts.is_empty() && !matches!(entry, Entry::Offset { size: 1 | 2, .. });
+    let count = count.filter(|_| !limited);
+    let sure = map.as_ref().map(|m| m.cases.iter().max().map_or(0, |m| u64::from(*m) + 1)).or(count);
+    let size = if let Entry::Offset { size, .. } = entry { size.into() } else { u64::from(image.abi.word()) };
+    let room = starts.range(table + 1..).next().map_or(MAX_CASES, |next| (next - table) / size);
+    let count = sure.unwrap_or_else(|| values(&index).min(room).min(MAX_CASES));
     let mut targets = Vec::new();
     for i in 0..count {
         let t = match entry {
@@ -143,12 +171,45 @@ pub fn find_table(image: &Image, code: &BTreeMap<u64, Insn>, at: u64) -> Option<
                 image.read_uint(table + i * word, word)?
             }
         };
+        if sure.is_none() && !inside(t) {
+            break;
+        }
         if !image.is_code(t) {
             return None;
         }
         targets.push(t);
     }
+    if targets.is_empty() {
+        return None;
+    }
     Some(SwitchTable { targets, map })
+}
+
+/// The value of an expression that only reads constants.
+fn known_value(image: &Image, e: &Expr) -> Option<u64> {
+    let cut = |v: u64, size: u8| v & mask(size);
+    match e {
+        Expr::Addr(a) => Some(*a),
+        Expr::Const(c, _) => Some(*c),
+        Expr::Load { addr, size, float: false } => {
+            let place = known_value(image, addr).filter(|a| image.is_kept(*a))?;
+            image.read_uint(place, (*size).into())
+        }
+        Expr::Bin(Bin::Add, size, a, b) => Some(cut(known_value(image, a)?.wrapping_add(known_value(image, b)?), *size)),
+        Expr::Cast(Cast::Sext, from, to, x) => Some(cut(sign_extend(known_value(image, x)?, *from) as u64, *to)),
+        Expr::Cast(Cast::Zext | Cast::Trunc, from, to, x) => Some(cut(known_value(image, x)?, (*from).min(*to))),
+        _ => None,
+    }
+}
+
+/// How many values an index can have, as far as it shows.
+fn values(index: &Expr) -> u64 {
+    match index {
+        Expr::Bin(Bin::And, _, _, bits) => bits.as_const().map_or(u64::MAX, |b| b.saturating_add(1)),
+        Expr::Cast(Cast::Zext, 1, ..) => 256,
+        Expr::Cast(Cast::Zext, _, _, x) => values(x),
+        _ => u64::MAX,
+    }
 }
 
 /// Address that x86 code computes from its own position.
@@ -157,25 +218,33 @@ struct Position {
     value: u64,
     /// Place in the stack frame where it is kept.
     kept: Option<Expr>,
+    /// The instruction that finishes to compute it.
+    from: u64,
 }
 
 fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<Position> {
     if image.abi != Abi::X86 {
         return None;
     }
+    /// Instructions of something else before the last one.
+    const BETWEEN: usize = 6;
     let next = |i: &Insn| code.get(&i.end());
+    let add_to = |after: u64, register: u8| {
+        let is_own = |i: &&Insn| matches!(i.operands.first(), Some(Operand::Reg(r)) if r.num == register);
+        std::iter::successors(code.get(&after), |i| next(i)).take(BETWEEN).take_while(|i| !matches!(i.name, "j" | "jmp" | "call")).find(is_own)
+    };
     code.values().filter(|i| i.name == "call").find_map(|call| {
         let target = call.target()?;
         let (register, add) = if target == call.end() {
             let pop = next(call).filter(|i| i.name == "pop")?;
             let Operand::Reg(r) = pop.operands.first()? else { return None };
-            (r.num, next(pop)?)
+            (r.num, add_to(pop.end(), r.num)?)
         } else {
             // mov reg, [esp]; ret
             let bytes = image.bytes_at(target);
             let bytes = bytes.strip_prefix(&[0xf3, 0x0f, 0x1e, 0xfb]).unwrap_or(bytes);
             let [0x8b, register, 0x24, 0xc3, ..] = bytes else { return None };
-            (register >> 3 & 7, next(call)?)
+            (register >> 3 & 7, add_to(call.end(), register >> 3 & 7)?)
         };
         match (add.name, &add.operands[..]) {
             ("add", [Operand::Reg(r), Operand::Imm(n)]) if r.num == register => {
@@ -187,16 +256,18 @@ fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<Position> 
                     _ => None,
                 });
                 let value = call.end().wrapping_add(*n as u64) & mask(4);
-                Some(Position { register: register as VarId, value, kept })
+                Some(Position { register: register as VarId, value, kept, from: add.addr })
             }
             _ => None,
         }
     })
 }
 
-/// Registers that have the same address in the whole function on x64, such as the
-/// start of the program for all the tables of a loop.
-fn fixed_registers(image: &Image, code: &BTreeMap<u64, Insn>) -> Vec<(VarId, u64)> {
+/// Registers that have an address since long before a jump on x64: the same one in
+/// the whole function, such as the start of the program for all the tables of a
+/// loop, or the one of the code that leads there.
+fn fixed_registers(image: &Image, f: &Function, at: u64) -> Vec<(VarId, u64)> {
+    let code = &f.code;
     let kept: &[u8] = match image.abi {
         Abi::Win64 => &[3, 5, 6, 7, 12, 13, 14, 15],
         Abi::SysV => &[3, 5, 12, 13, 14, 15],
@@ -218,7 +289,60 @@ fn fixed_registers(image: &Image, code: &BTreeMap<u64, Insn>) -> Vec<(VarId, u64
         let known = found.entry(r.num).or_insert(value);
         *known = known.filter(|v| Some(*v) == value);
     }
-    found.into_iter().filter_map(|(r, v)| Some((r.into(), v?))).collect()
+    let ways = ways_to(f);
+    let one = |r: u8| {
+        let everywhere = found.get(&r).copied().flatten();
+        Some((r.into(), everywhere.or_else(|| address_before(code, &ways, at, r, kept.contains(&r)))?))
+    };
+    (0..16).filter(|r| *r != RSP).filter_map(one).collect()
+}
+
+/// The jumps that lead to each place.
+fn ways_to(f: &Function) -> BTreeMap<u64, Vec<u64>> {
+    let mut out: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (at, table) in &f.switches {
+        table.targets.iter().for_each(|t| out.entry(*t).or_default().push(*at));
+    }
+    for i in f.code.values().filter(|i| i.name != "call") {
+        if let Some(t) = i.target() {
+            out.entry(t).or_default().push(i.addr);
+        }
+    }
+    out
+}
+
+/// The address that a register has at a place, when all the code before it that
+/// sets this register puts the same one there. Calls change it, unless it is
+/// `kept`.
+fn address_before(code: &BTreeMap<u64, Insn>, ways: &BTreeMap<u64, Vec<u64>>, at: u64, register: u8, kept: bool) -> Option<u64> {
+    let mut found = None;
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    let mut queue = vec![at];
+    while let Some(at) = queue.pop() {
+        let previous = code.range(..at).next_back().map(|p| p.1).filter(|i| i.end() == at && !i.stops());
+        let jumps = ways.get(&at).into_iter().flatten().filter_map(|a| code.get(a));
+        for i in previous.into_iter().chain(jumps) {
+            if i.name == "call" && !kept {
+                return None;
+            }
+            let sets = i.operands.iter().take(if i.name == "xchg" { 2 } else { 1 }).any(|o| matches!(o, Operand::Reg(r) if r.num == register && r.class == RegClass::Gp));
+            if !sets || matches!(i.name, "push" | "cmp" | "test" | "call" | "jmp") {
+                if seen.insert(i.addr) {
+                    queue.push(i.addr);
+                }
+                continue;
+            }
+            let value = match (i.name, i.operands.get(1)) {
+                ("lea", Some(Operand::Mem(m))) if m.rip => m.disp as u64,
+                _ => return None,
+            };
+            if found.is_some_and(|f| f != value) {
+                return None;
+            }
+            found = Some(value);
+        }
+    }
+    found
 }
 
 fn constant(e: &Expr) -> Option<u64> {

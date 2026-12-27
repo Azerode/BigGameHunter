@@ -184,12 +184,15 @@ pub fn read(image: &Image) -> Vec<Frame> {
     let Some(section) = image.sections.iter().find(|s| matches!(s.name.as_str(), ".eh_frame" | ".eh_fram")) else { return out };
     let mut known = std::collections::HashMap::new();
     let mut at = section.addr;
-    while let Some(length) = image.read_uint(at, 4).filter(|l| !matches!(l, 0 | 0xffff_ffff)) {
+    // Only what is in the file: a damaged size can add hundreds of megabytes of
+    // zeros after it.
+    let last = section.addr.saturating_add(section.data.len() as u64);
+    while let Some(length) = image.read_uint(at, 4).filter(|l| at < last && !matches!(l, 0 | 0xffff_ffff)) {
         let id_at = at + 4;
         let Some(id) = image.read_uint(id_at, 4) else { break };
         if id != 0 {
             let shared = known.entry(id_at.wrapping_sub(id)).or_insert_with_key(|k| common(image, *k));
-            let found = shared.as_ref().and_then(|c| frame(image, c, id_at + 4, id_at + length));
+            let found = shared.as_ref().and_then(|c| frame(image, c, id_at + 4, last.min(id_at + length)));
             out.extend(found.filter(|f| image.is_code(f.start)));
         }
         at = id_at + length;

@@ -183,13 +183,15 @@ fn damaged_go_programs_never_crash() {
 #[test]
 fn damaged_rust_programs_never_crash() {
     let dir = common::scratch("damaged-rust");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust/shop.rs");
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust");
     let mut originals: Vec<(Vec<u8>, Vec<(usize, usize)>)> = Vec::new();
     let named = &["-O", "-Csymbol-mangling-version=v0"][..];
-    let targets = [(None, named), (Some("i686-pc-windows-gnu"), &["-O", "-Cstrip=symbols"][..]), (Some("aarch64-unknown-linux-gnu"), &["-O", "-Cstrip=symbols"][..])];
-    for (n, (target, flags)) in targets.into_iter().enumerate() {
+    let stripped = &["-O", "-Cstrip=symbols"][..];
+    let (windows, arm) = (Some("i686-pc-windows-gnu"), Some("aarch64-unknown-linux-gnu"));
+    let builds = [("shop.rs", None, named), ("shop.rs", windows, stripped), ("shop.rs", arm, stripped), ("drawing.rs", None, named), ("drawing.rs", arm, stripped)];
+    for (n, (source, target, flags)) in builds.into_iter().enumerate() {
         let file = dir.join(format!("{n}.exe"));
-        if !common::compile_rust(target, flags, &source, &file) {
+        if !common::compile_rust(target, flags, &sources.join(source), &file) {
             continue;
         }
         let bytes = std::fs::read(file).unwrap();
@@ -497,4 +499,45 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
     drop(std::panic::take_hook());
     let failures = failures.into_inner().unwrap();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A frame whose rules go on in the memory that starts as zeros, for a gigabyte.
+/// Only what is in the file is read.
+#[test]
+#[cfg(target_os = "linux")]
+fn sizes_that_the_file_does_not_have_take_no_time() {
+    if !common::installed("g++") {
+        return;
+    }
+    const SIZE: u32 = 0x4000_0000;
+    let dir = common::scratch("damaged-sizes");
+    let file = dir.join("shapes");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/classes/shapes.cpp");
+    common::compile("g++", &["-O1"], &source, &file).unwrap();
+    let mut bytes = std::fs::read(file).unwrap();
+    let number = |bytes: &[u8], at: usize, size: usize| bytes[at..at + size].iter().rev().fold(0, |v, b| v << 8 | usize::from(*b));
+    let header = |n: usize| number(&bytes, 0x28, 8) + 64 * n;
+    let names = number(&bytes, header(number(&bytes, 0x3e, 2)) + 0x18, 8);
+    let section = |name: &[u8]| header((0..number(&bytes, 0x3c, 2)).find(|n| bytes[names + number(&bytes, header(*n), 4)..].starts_with(name)).unwrap());
+    let (frames, zeros) = (section(b".eh_frame\0"), section(b".bss\0"));
+    let [table, table_at, zeros_at] = [frames + 0x10, frames + 0x18, zeros + 0x10].map(|at| number(&bytes, at, 8));
+    // A function whose shared part has the place of what to do with exceptions.
+    let mut at = table_at;
+    loop {
+        let shared = at + 4 - number(&bytes, at + 4, 4);
+        if number(&bytes, at + 4, 4) != 0 && bytes[shared + 9..].starts_with(b"zPLR\0") {
+            break;
+        }
+        at += 4 + number(&bytes, at, 4);
+    }
+    // Its rules start after a length, which is written here with four bytes.
+    let length = at + 16;
+    let distance = zeros_at + 16 - (table + length + 4 - table_at);
+    let written = [0, 7, 14, 21].map(|shift| (distance >> shift) as u8 & 0x7f | if shift < 21 { 0x80 } else { 0 });
+    bytes[length..length + 4].copy_from_slice(&written);
+    bytes[at..at + 4].copy_from_slice(&(SIZE - 0x1_0000).to_le_bytes());
+    bytes[zeros + 0x20..zeros + 0x28].copy_from_slice(&u64::from(SIZE).to_le_bytes());
+    let start = Instant::now();
+    Image::load(&bytes).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
 }

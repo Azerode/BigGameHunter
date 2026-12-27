@@ -9,8 +9,9 @@ use std::process::Command;
 /// Without symbols, as most programs that are given to others.
 const STRIPPED: &[&str] = &["-O", "-Cstrip=symbols"];
 
-fn source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust/shop.rs")
+/// The source of a program of these tests.
+fn source(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust").join(name)
 }
 
 /// The C source of a program, whose report names Rust.
@@ -52,7 +53,7 @@ fn has_formats() -> bool {
 
 /// The line of the source that has a text.
 fn line(text: &str) -> usize {
-    1 + std::fs::read_to_string(source()).unwrap().lines().position(|l| l.contains(text)).unwrap()
+    1 + std::fs::read_to_string(source("shop.rs")).unwrap().lines().position(|l| l.contains(text)).unwrap()
 }
 
 /// Without names, the program still says where its errors come from, and its
@@ -76,10 +77,14 @@ fn check_stripped(file: &Path) {
 
 /// Makes the program for a system, or for this one, and looks at it.
 fn check_all(name: &str, targets: &[Option<&str>], flags: &[&str], check: &dyn Fn(&Path)) {
+    check_program("shop.rs", name, targets, flags, check);
+}
+
+fn check_program(program: &str, name: &str, targets: &[Option<&str>], flags: &[&str], check: &dyn Fn(&Path)) {
     let dir = scratch(name);
     for target in targets {
         let file = dir.join(format!("{}.exe", target.unwrap_or("here")));
-        if compile_rust(*target, flags, &source(), &file) {
+        if compile_rust(*target, flags, &source(program), &file) {
             check(&file);
         }
     }
@@ -138,4 +143,88 @@ fn symbols_name_the_functions() {
     check_all("rust-named-others", &["aarch64-unknown-linux-gnu", "x86_64-pc-windows-gnu"].map(Some), &["-O"], &check_named);
     // The older form of the names has no types.
     check_all("rust-named-newer", here, &["-O", "-Csymbol-mangling-version=v0"], &check_named);
+}
+
+/// The source of the header, which has the structures.
+fn header(file: &Path) -> String {
+    std::fs::read_to_string(file.with_extension("src").join("program.h")).unwrap()
+}
+
+/// What the types of the language become. x86 passes its parameters in other
+/// places, so some types are not known there.
+fn check_drawing(file: &Path) {
+    let code = decompiled(file);
+    let has = |part: &str, texts: &[&str]| has(file, part, texts);
+    let x86 = file.to_string_lossy().contains("i686");
+    // The method of a trait is called through an address, and gives a number
+    // with a fraction.
+    has(around(&code, "// drawing::width\n"), &["double drawing_width(", "a2", "(a1) * 72.0;"]);
+    // Texts are compared as numbers, up to 16 letters at once.
+    has(around(&code, "// drawing::price\n"), &["/* \"book\" */", "/* \"black an\" */", "/* \"d white.\" */", "/* \"photogra\" */", "/* \"phic pap\" */", "/* \"er\" */"]);
+    // The compiler does not check that there are only six orders.
+    let draw = around(&code, "// drawing::draw\n");
+    has(draw, &["\"again\"", "[2]"]);
+    // Older names do not tell the type behind this reference, so the method looks
+    // like one of the library.
+    let fmt = code.contains("\"the end\"").then(|| around(&code, "// <&drawing::Order as core::fmt::Display>::fmt\n"));
+    assert!(fmt.is_some() || !has_formats() || !code.contains("drawing::Order"), "{}: no method in\n{code}", file.display());
+    if let Some(fmt) = fmt {
+        check_method(file, fmt, x86);
+    }
+    let tables = header(file);
+    has(&tables, &["struct drawing_Canvas_methods {\n    void (*drop)();\n", " size;\n", " alignment;\n", "(*put)();\n", "(*scale)();\n"]);
+    if !x86 {
+        has(draw, &["\"clear\"", "\"stop\"", "(a1, \"again\", "]);
+    }
+    if has_formats() {
+        // The values follow the text, without the table that has them.
+        has(draw, &["\"move {} {}\", &local", "\"line {}\", &local"]);
+        let main = around(&code, "// drawing::main\n");
+        has(main, &["(\"price {}\\n\", ", "(\"too many words\", at_drawing_"]);
+        if !x86 {
+            has(main, &["(\"width {}\\n\", "]);
+        }
+    }
+}
+
+/// `Display` for the orders.
+fn check_method(file: &Path, code: &str, x86: bool) {
+    has(file, code, &["\"the end\", 7)"]);
+    if !x86 {
+        has(file, code, &["core_fmt_Formatter *f)", "bool drawing_Order_fmt("]);
+        has(file, &header(file), &["struct core_fmt_Formatter {", "fmt_Write_methods *methods;\n", "(*write_str)();\n", "(*write_char)();\n"]);
+    }
+    if has_formats() {
+        has(file, code, &["\"moves by {} and {}\", &local1, &local2)"]);
+        if !x86 {
+            has(file, code, &["f->methods->write_str(f->out, \"draws\", "]);
+        }
+    }
+}
+
+#[test]
+fn traits_and_formats_have_types() {
+    let here = if cfg!(windows) { &[][..] } else { &[None] };
+    check_program("drawing.rs", "rust-types", here, &["-O"], &check_drawing);
+    let others = ["aarch64-unknown-linux-gnu", "x86_64-pc-windows-gnu", "i686-unknown-linux-gnu"].map(Some);
+    check_program("drawing.rs", "rust-types-others", &others, &["-O"], &check_drawing);
+}
+
+/// Without names, the shapes are still there.
+fn check_drawing_stripped(file: &Path) {
+    let code = decompiled(file);
+    let has = |part: &str, texts: &[&str]| has(file, part, texts);
+    has(&code, &["(a1) * 72.0;", "\"again\"", "/* \"photogra\" */"]);
+    if !file.to_string_lossy().contains("i686") {
+        has(&code, &["\"the end\", 7)", "\"clear\"", "\"stop\""]);
+    }
+    if has_formats() {
+        has(&code, &["\"moves by {} and {}\", &local", "\"draws\", ", "\"move {} {}\", &local"]);
+    }
+}
+
+#[test]
+fn types_do_not_need_the_names() {
+    let targets = [None, Some("aarch64-unknown-linux-gnu"), Some("x86_64-pc-windows-gnu"), Some("i686-unknown-linux-gnu")];
+    check_program("drawing.rs", "rust-types-stripped", &targets, STRIPPED, &check_drawing_stripped);
 }

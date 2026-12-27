@@ -146,6 +146,11 @@ struct Dwarf<'a> {
     names: Names,
     /// Structures whose fields are still to be read.
     waiting: Vec<(String, u64)>,
+    /// Functions of the unit without any parameter, whose declaration does not say
+    /// that they have none.
+    bare: Vec<u64>,
+    /// The unit describes the parameters or the result of a function.
+    detailed: bool,
 }
 
 pub fn load(image: &Image, out: &mut Symbols) {
@@ -164,6 +169,8 @@ pub fn load(image: &Image, out: &mut Symbols) {
         types: HashMap::new(),
         names: Names::default(),
         waiting: Vec::new(),
+        bare: Vec::new(),
+        detailed: false,
     };
     d.find_units(section(".debug_abbrev"));
     for unit in 0..d.units.len() {
@@ -179,7 +186,14 @@ pub fn load(image: &Image, out: &mut Symbols) {
         if let Some(b) = base(at::RANGES_BASE) {
             d.units[unit].ranges = b;
         }
+        (d.bare, d.detailed) = (Vec::new(), false);
         d.scope(&root, "", out, 0);
+        // Some compilers only give the name and the lines of the functions.
+        if !d.detailed {
+            for a in &d.bare {
+                out.functions.entry(*a).and_modify(|f| f.changed = true);
+            }
+        }
         d.read_records(out);
     }
 }
@@ -513,6 +527,10 @@ impl<'a> Dwarf<'a> {
         let known = self.find(e, at::PROTOTYPED).is_some() || self.find(e, at::EXTERNAL).is_none();
         self.block(e, &mut f, base, out, 0);
         f.changed |= !known && f.params.is_empty();
+        self.detailed |= !f.params.is_empty() || f.result != Some(CType::Void);
+        if f.params.is_empty() && self.find(e, at::PROTOTYPED).is_none() {
+            self.bare.push(start);
+        }
         out.functions.entry(start).or_insert(f);
     }
 

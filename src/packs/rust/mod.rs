@@ -3,14 +3,16 @@
 
 mod code;
 mod format;
+mod known;
 mod library;
 mod names;
 mod places;
+mod tables;
 
 use super::c::CPack;
 use super::{Detection, LanguagePack, Manifest, CONTRACT};
 use crate::ctype::{CType, Prototype};
-use crate::image::{Image, Symbol, SymbolKind};
+use crate::image::{Format, Image, Symbol, SymbolKind};
 use crate::model::Program;
 use crate::symbols::LibraryType;
 use code::{Constants, Function};
@@ -92,6 +94,10 @@ impl LanguagePack for RustPack {
     fn prepare(&self, image: &mut Image) {
         // Numbers that the compiler gives to constants, not names.
         image.symbols.retain(|s| !s.name.starts_with("anon."));
+        // Values without any content are at the address of something else.
+        if image.format == Format::Elf {
+            image.symbols.retain(|s| s.kind == SymbolKind::Function || s.size > 0);
+        }
         let places = places::read(image);
         let mut constants = Constants::default();
         let all = code::read(image, &mut constants);
@@ -139,10 +145,11 @@ impl LanguagePack for RustPack {
             image.symbols.push(Symbol { name, addr: *addr, size: 2 * u64::from(image.abi.word()) + 8, kind: SymbolKind::Object });
         }
         told.included.extend(library.into_iter().map(|a| (a, LIBRARY)));
-        told.lengths = constants.texts(image);
+        (told.written, told.lengths) = constants.texts(image);
         told.starts = constants.starts();
-        let others = told.starts.iter().filter(|a| !told.lengths.contains_key(a));
-        told.written = others.filter_map(|a| Some((*a, format::read(image.bytes_at(*a))?))).collect();
+        told.types = tables::find(image, &constants.tables, &named);
+        known::describe(image, &all, &named, &mut told.types);
+        known::describe_forwards(image, &all, &constants.receivers(&told.lengths), &mut told.types);
         told.complete = !image.unwind.is_empty();
         if told.complete {
             image.unwind.extend(code::unlisted(image, &all));

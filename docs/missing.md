@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 27 December 2026, with the functions of Rust.
+Last update: 27 December 2026, with the types of Rust.
 
 ## Reading programs
 
@@ -73,14 +73,18 @@ Functions have their name, file, line, parameters and results, constant texts en
 
 ## Rust programs
 
-Functions have readable names when the program has symbols. Without them, the places of the errors give the file and the line. Constant texts end where they should, `println!` and `format!` show what the author wrote, and most of the library is left out. What is left, in the order of the [plan](plans/phase-7.md):
+Functions have readable names when the program has symbols. Without them, the places of the errors give the file and the line. Constant texts end where they should, `println!` and `format!` show what the author wrote with their values, calls to the methods of a trait have a name, and most of the library is left out. What is left:
 
-- [ ] Texts and slices: they are still an address and a length, and a list (`Vec`) is three numbers
-- [ ] Structures, enumerations such as `Option` and `Result`, and calls to the methods of a trait: they appear as numbers, tests of a number, and addresses read from a table
-- [ ] Without symbols, the types of the author have no name: Rust does not describe them in the program
+- [ ] Texts and slices: they are still an address and a length, and a list (`Vec`) or a `String` is three numbers
+- [ ] Structures, and enumerations such as `Option` and `Result`: they appear as offsets and tests of a number. The program does not keep the names of the fields and of the cases
+- [ ] Without symbols, the types and the traits of the author have no name: a method is `ptr1->method2(…)`, by its position in the table
+- [ ] When a method of a trait is read from its table before the call, or received as a parameter, the call has no name: `((int64_t (*)())a2)(a1)`. There are 691 such calls in `ripgrep`
+- [ ] About 7 functions in 100 of `ripgrep` are incomplete, 15 in 100 of `typos` and 17 in 100 of `just`: they often have one value that could not be determined
+- [ ] A text of a program whose names have the older form, inside `<&T as Display>::fmt`, can be left out with the library: this name does not tell the type
+- [ ] On 32-bit Linux and Windows: the `Formatter` has no type, parameters that several branches push before one call are not shown, and results with a fraction are lost
 - [ ] Without symbols, generic functions of the library made for the types of the author cannot be told from the author's. `ripgrep` then has 6,244 functions instead of 3,577
 - [ ] Without symbols, a few functions of the author can be taken for the library: 2 of 3,577 in `ripgrep`, 61 of 2,236 in `just`
-- [ ] Before Rust 1.93, `println!` keeps the pieces between the values, which appear as a table of texts
+- [ ] Before Rust 1.93, `println!` keeps the pieces between the values, which appear as a table of texts, without the values in the call
 - [ ] About 1 function in 100 has a second result that nothing sets
 - [ ] What gives back the memory at the end of each function (`rust_dealloc`) is still there, although the author did not write it
 - [ ] Programs made for the Microsoft tools: their names are in a PDB file. Only programs without it were tried

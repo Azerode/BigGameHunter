@@ -667,7 +667,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             lifter.compares = abi == Abi::X86 && insn.name == "sbb" && compares_next(source, insn);
             let flow = match tail {
                 Some(jump) => Flow::Jump(jump.target(), None),
-                None => lifter.insn(insn),
+                None => match lifter.insn(insn) {
+                    Flow::Call(None, pointer) => Flow::Call(cx.reached(insn), pointer),
+                    Flow::Jump(None, pointer) if !source.switches.contains_key(&at) => Flow::Jump(cx.reached(insn), pointer),
+                    flow => flow,
+                },
             };
             for s in &lifter.stmts[first..] {
                 if let Stmt::Assign(v, _, _) = s {
@@ -684,7 +688,9 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     // The register that has the address of a check does not count either.
                     let check = source.guarded.get(&insn.addr).map_or(&[][..], |g| &g.written.operands);
                     let used = |r: usize| insn.operands.iter().chain(check).any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
-                    int_registers(abi).iter().take_while(|r| written.contains(r) && !used(**r)).count().max(cx.program.classes.flow.objects.contains(&insn.addr).into())
+                    // Some can still be there since the start.
+                    let stays = |r: usize| told.pairs && cx.receives(source.addr, r);
+                    int_registers(abi).iter().take_while(|r| (written.contains(r) || stays(**r)) && !used(**r)).count().max(cx.program.classes.flow.objects.contains(&insn.addr).into())
                 } else {
                     0
                 };
@@ -885,7 +891,8 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                             .collect();
                         lifter.func.maps.extend(table.map.clone());
                         if let Some(&(_, last)) = cases.last() {
-                            term = Term::Switch(e, cases, last);
+                            let one = cases.iter().all(|c| c.1 == last);
+                            term = if one { Term::Jump(last) } else { Term::Switch(e, cases, last) };
                         }
                         break;
                     }

@@ -10,7 +10,7 @@ use super::{optimize, Body, Context, Facts};
 use crate::ctype::CType;
 use crate::image::{Image, Made, Returned, Told};
 use crate::symbols::Variable;
-use crate::x64::{Insn, RSP};
+use crate::x64::{Insn, Operand, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Position of the first of these registers in what a function returns, after
@@ -110,7 +110,7 @@ pub fn asked(cx: &Context) -> BTreeMap<u64, BTreeSet<usize>> {
     let one = |addr: u64| {
         let source = &program.functions[&addr];
         let calls = source.instructions().filter(|i| i.name == "call");
-        let look = |i: &Insn| Some((i.target()?, read_after(cx, source, i.end(), &registers)));
+        let look = |i: &Insn| Some((cx.reached(i)?, read_after(cx, source, i.end(), &registers)));
         calls.filter_map(look).collect::<Vec<_>>()
     };
     let mut out: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
@@ -136,8 +136,18 @@ fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -
     while let Some((at, mut waiting)) = queue.pop() {
         let Some(i) = source.code.get(&at).filter(|_| waiting.values().any(|n| *n != OTHER) && seen.len() < AFTER && seen.insert(at)) else { continue };
         if i.name == "call" {
+            // The function itself can come from a result, as a method does.
+            for o in &i.operands {
+                let through = match o {
+                    Operand::Reg(r) => [Some(r.num), None],
+                    Operand::Mem(m) => [m.base, m.index],
+                    _ => [None, None],
+                };
+                let read = through.into_iter().flatten().filter_map(|r| waiting.get(&VarId::from(r)));
+                out.extend(read.filter(|n| **n != OTHER));
+            }
             // Results can go straight to another function.
-            let passed = i.target().and_then(|t| cx.told(t)).map_or(Vec::new(), |s| s.params);
+            let passed = cx.reached(&i).and_then(|t| cx.told(t)).map_or(Vec::new(), |s| s.params);
             let passed = passed.iter().filter_map(|p| if let Place::Register(r) = p.place { waiting.get(&r).copied() } else { None });
             // What nothing has set shows that these parameters are a wrong guess.
             let passed: Vec<usize> = passed.collect();
@@ -419,6 +429,7 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
     }
     // Places that one way to return does not set, there or in a function behind.
     let mut missing: BTreeSet<(u64, usize)> = BTreeSet::new();
+    let pair = cx.program.image.second_result().is_some();
     let all = || facts.iter().flat_map(|(addr, f)| f.prepared.iter().map(move |p| (*addr, p)));
     loop {
         let before = missing.len();
@@ -428,7 +439,9 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
             let first = if p.register < VECTOR { 0 } else { registers.len() - registers.iter().filter(|r| **r >= VECTOR).count() };
             // They follow each other.
             let after = n > first && missing.contains(&(addr, n - 1));
-            if p.unset || !asked.contains(&(addr, n)) && (p.lost || behind || after) {
+            // In a pair, the second one can have no sense: `None` has no value.
+            let wanted = pair && n == 1 && asked.contains(&(addr, n));
+            if p.unset && !wanted || !asked.contains(&(addr, n)) && (p.lost || behind || after) {
                 missing.insert((addr, n));
             }
         }

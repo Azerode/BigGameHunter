@@ -83,7 +83,7 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
             out.before.insert(at, depth);
             let (_, change) = effect(i);
             depth = depth.saturating_add_signed(change).min(8);
-            let target = i.target();
+            let target = cx.reached(i);
             let leaves = i.name == "jmp" && !target.is_some_and(|t| source.code.contains_key(&t));
             if i.name == "call" || leaves && !source.switches.contains_key(&i.addr) {
                 if cx.takes_float(i, target) {

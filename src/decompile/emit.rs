@@ -421,6 +421,14 @@ fn literal(v: u64, size: u8, signed: bool) -> Text {
     Text { s, precedence, t: int(size, signed), exact: true, constant: Some(v & mask(size)) }
 }
 
+/// The text that a number is, when code handles several letters at once.
+fn letters(v: u64, size: u8) -> Option<String> {
+    let bytes = v.to_le_bytes();
+    let text = std::str::from_utf8(&bytes[..size.into()]).ok()?;
+    let usual = |c: char| c.is_ascii_alphanumeric() || " _-./:,=".contains(c);
+    (size > 1 && text.chars().all(usual) && text.chars().any(|c| c.is_ascii_alphabetic())).then(|| quote(text))
+}
+
 struct Printer<'a> {
     files: &'a Files<'a>,
     body: &'a Body,
@@ -1001,7 +1009,7 @@ impl Printer<'_> {
     fn expr(&self, e: &Expr) -> Text {
         match e {
             Expr::Const(v, 4) if self.body.func.loose && self.files.cx.program.image.texts.contains_key(v) => self.program_address(*v),
-            Expr::Const(v, s) => literal(*v, *s, true),
+            Expr::Const(v, s) => self.with_letters(literal(*v, *s, true), if *s < 4 { 1 } else { *s }),
             Expr::Float(v, s) => {
                 let text = self.files.float(*v, *s);
                 let precedence = if text.starts_with('-') { UNARY } else { ATOM };
@@ -1152,6 +1160,16 @@ impl Printer<'_> {
         }
     }
 
+    /// Texts that have no zero at the end are often compared and copied as
+    /// numbers.
+    fn with_letters(&self, t: Text, size: u8) -> Text {
+        let text = t.constant.filter(|_| !self.files.cx.program.image.told.lengths.is_empty()).and_then(|v| letters(v, size));
+        match text {
+            Some(text) => Text { s: format!("{} /* {text} */", t.s), ..t },
+            None => t,
+        }
+    }
+
     fn operation(&self, e: &Expr, op: Bin, size: u8, a: &Expr, b: &Expr) -> Text {
         let truth = int(4, true);
         if let Some((low, high)) = (op == Bin::Or && matches!(size, 2 | 4)).then(|| sign_bits(e)).flatten() {
@@ -1288,7 +1306,7 @@ impl Printer<'_> {
                     if x.t.size(self.word()) != size || x.t.is_pointer() {
                         x = self.to_int(x, size, signed);
                     }
-                    y = literal(c, size, signed);
+                    y = self.with_letters(literal(c, size, signed), size);
                 } else {
                     // Values smaller than `int` compare after sign extension.
                     let signed = x.t.is_signed() || size >= 4;
@@ -1515,10 +1533,14 @@ impl Printer<'_> {
             Callee::Pointer(p) => {
                 let target = self.exact(p);
                 match &target.t {
+                    CType::Method(result) if c.float && !result.is_float() => (target.at(POSTFIX), CType::Float(c.size), 0),
                     CType::Method(result) if **result != CType::Void || c.size == 0 => {
                         (target.at(POSTFIX), (**result).clone(), 0)
                     }
-                    _ => (format!("(({} (*)()){})", self.address_int().name(), target.at(UNARY)), self.address_int(), 0),
+                    _ => {
+                        let result = if c.float { CType::Float(c.size) } else { self.address_int() };
+                        (format!("(({} (*)()){})", result.name(), target.at(UNARY)), result, 0)
+                    }
                 }
             }
         };
@@ -1875,11 +1897,13 @@ impl Printer<'_> {
     fn throw(&self, c: &Call, what: Option<&str>, maker: Option<&str>) -> Text {
         self.files.helper("throw");
         let Some(what) = what else { return Text::new("throw", ATOM, CType::Void) };
+        // Damage can hide what the call receives.
+        let given = c.args.first().unwrap_or(&Expr::Unknown(self.files.cx.program.image.abi.word(), 0)).clone();
         let value = match maker {
             // The object is somewhere in memory.
             Some("") => {
                 let t = self.files.cx.caught(what).map_or(CType::Void.pointer(), |t| if what.ends_with('*') { t.pointer() } else { t });
-                let object = self.assigned(&c.args[0], &t);
+                let object = self.assigned(&given, &t);
                 if matches!(&object.t, CType::Pointer(t) if **t != CType::Void) { format!("*{}", object.at(UNARY)) } else { object.s }
             }
             Some(name) => {
@@ -1894,7 +1918,7 @@ impl Printer<'_> {
                     Some(t) => t,
                     None => self.address_int(),
                 };
-                self.assigned(&c.args[0], &t).s
+                self.assigned(&given, &t).s
             }
         };
         Text::new(format!("throw {value}"), 0, CType::Void)
