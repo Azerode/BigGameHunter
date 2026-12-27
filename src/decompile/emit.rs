@@ -1897,11 +1897,13 @@ impl Printer<'_> {
     fn throw(&self, c: &Call, what: Option<&str>, maker: Option<&str>) -> Text {
         self.files.helper("throw");
         let Some(what) = what else { return Text::new("throw", ATOM, CType::Void) };
+        // Damage can hide what the call receives.
+        let given = c.args.first().unwrap_or(&Expr::Unknown(self.files.cx.program.image.abi.word(), 0)).clone();
         let value = match maker {
             // The object is somewhere in memory.
             Some("") => {
                 let t = self.files.cx.caught(what).map_or(CType::Void.pointer(), |t| if what.ends_with('*') { t.pointer() } else { t });
-                let object = self.assigned(&c.args[0], &t);
+                let object = self.assigned(&given, &t);
                 if matches!(&object.t, CType::Pointer(t) if **t != CType::Void) { format!("*{}", object.at(UNARY)) } else { object.s }
             }
             Some(name) => {
@@ -1916,7 +1918,7 @@ impl Printer<'_> {
                     Some(t) => t,
                     None => self.address_int(),
                 };
-                self.assigned(&c.args[0], &t).s
+                self.assigned(&given, &t).s
             }
         };
         Text::new(format!("throw {value}"), 0, CType::Void)

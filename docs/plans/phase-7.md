@@ -246,4 +246,5 @@ match self {
 - **Test programs.** Read with Rust 1.70, 1.80, 1.95, 1.97 and 1.101.
 - **In the core.** Values of formatted texts, tables of methods recognised by their use, tables of jumps without a check, comparisons of 16 bytes, functions called through a register that always holds the same address, and calls through an address that give a number with a fraction. None names a language.
 - **C, C++ and Go.** No function became incomplete in 15 real programs, and a few became complete: 12 of 570 in Qt's `assistant.exe`, 3 of 395 in `Qt6Core.dll`. The `go` command has the same results as before.
-- **Damaged files.** 600 damaged versions of five builds, without a crash.
+- **Damaged files.** 600 damaged versions of five builds, without a crash. 20,000 damaged C++ programs showed one fault, older than this part: a table of frames that goes on past the file took 16 seconds, and now takes no time.
+- **Symbols that only have names and lines.** Programs made with the Microsoft tools have such a PDB for the library of Rust. It no longer says that its functions receive nothing.

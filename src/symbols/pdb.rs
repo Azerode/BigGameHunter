@@ -394,7 +394,15 @@ impl<'a> Pdb<'a> {
         for (stream, bytes) in module_streams(&modules) {
             let Some(mut data) = streams.get(stream) else { continue };
             data.truncate(bytes as usize);
-            self.module(&records(&data, 4), &place, &mut found);
+            let mut own = Found::default();
+            self.module(&records(&data, 4), &place, &mut own);
+            let detailed = |f: &FunctionSymbols| !f.params.is_empty() || !matches!(f.result, None | Some(CType::Void));
+            // Some files only have names and lines: then nothing says that their
+            // functions receive nothing.
+            if !own.functions.values().any(detailed) {
+                own.functions.values_mut().for_each(|f| f.changed = true);
+            }
+            found.add(own);
         }
         self.module(&shared, &place, &mut found);
         out.functions.extend(found.functions);
@@ -862,6 +870,19 @@ struct Found {
     functions: std::collections::BTreeMap<u64, FunctionSymbols>,
     variables: std::collections::BTreeMap<u64, Variable>,
     publics: Vec<(u64, String, bool)>,
+}
+
+impl Found {
+    /// Adds what another file has. The first one that describes a place is right.
+    fn add(&mut self, other: Found) {
+        for (addr, f) in other.functions {
+            self.functions.entry(addr).or_insert(f);
+        }
+        for (addr, v) in other.variables {
+            self.variables.entry(addr).or_insert(v);
+        }
+        self.publics.extend(other.publics);
+    }
 }
 
 /// The name in the source, without what Microsoft tools add to it.
