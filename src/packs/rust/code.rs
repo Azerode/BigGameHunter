@@ -136,6 +136,9 @@ fn one(image: &Image, start: u64, end: u64, constants: &mut Constants) -> Functi
     let mut f = Function { start, end, ..Function::default() };
     let mut known = Addresses::default();
     let mut addresses: Vec<(usize, u64)> = Vec::new();
+    // A program that can be anywhere has no address in its instructions: they
+    // are only numbers.
+    let fixed = image.arch == Arch::X86 && image.sections.iter().all(|s| s.addr >= 0x1_0000);
     let mut numbers: Vec<(usize, u64)> = Vec::new();
     let mut at = start;
     let mut count = 0;
@@ -160,7 +163,7 @@ fn one(image: &Image, start: u64, end: u64, constants: &mut Constants) -> Functi
                 match o {
                     Operand::Imm(v) => {
                         numbers.push((count, *v as u64));
-                        addresses.extend(Some((count, *v as u64 & 0xffff_ffff)).filter(|_| image.arch == Arch::X86));
+                        addresses.extend(Some((count, *v as u64 & 0xffff_ffff)).filter(|_| fixed));
                     }
                     Operand::Mem(m) if m.base.is_none() && m.index.is_none() => addresses.push((count, m.disp as u64)),
                     _ => {}
@@ -221,7 +224,12 @@ impl Constants {
         for s in image.sections.iter().filter(|s| !s.exec) {
             let value = |b: &[u8]| b.iter().rev().fold(0, |v, b| v << 8 | u64::from(*b));
             let mut words = s.data.chunks_exact(word).map(value).peekable();
-            while let Some(a) = words.next() {
+            for at in (s.addr..).step_by(word) {
+                let Some(a) = words.next() else { break };
+                // A program that can be anywhere lists its addresses.
+                if !image.pointers.is_empty() && !image.pointers.contains(&at) {
+                    continue;
+                }
                 if words.peek().is_some_and(|n| (1..LONGEST).contains(n)) && is_constant(image, a) {
                     self.sure.entry(a).or_default().extend(words.peek().copied());
                 }

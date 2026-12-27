@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 /// Crates that the library has its own copies of.
 pub const INSIDE: &[&str] = &["addr2line", "adler2", "adler", "cfg_if", "gimli", "libc", "memchr", "miniz_oxide", "object", "rustc_demangle"];
 
+/// Another one, whose code is copied in the crates that use it.
+const COPIED: &str = "hashbrown";
+
 /// Longest path of a file.
 const LONGEST: u64 = 600;
 
@@ -57,11 +60,11 @@ impl Place {
     pub fn owner(&self) -> Owner {
         let f = self.file.as_str();
         // `/rustc/HASH/library/…`, and the crates that only the library uses.
-        if f.starts_with("/rustc/") || f.contains("/lib/rustlib/src/rust/") || self.is_dependency() || self.is_relative() {
+        if f.starts_with("/rustc/") || f.contains("/lib/rustlib/src/rust/") || self.dependency().is_some() || self.is_relative() {
             return Owner::Library;
         }
-        let crates = f.split_once("/registry/src/").and_then(|p| p.1.split_once('/')).or_else(|| f.split_once("/git/checkouts/"));
-        match crates.and_then(|c| c.1.split('/').next()) {
+        let crates = self.in_registry().or_else(|| f.split_once("/git/checkouts/").map(|c| c.1));
+        match crates.and_then(|c| c.split('/').next()) {
             Some(name) => Owner::Crate(without_version(name).replace('-', "_")),
             None => Owner::Author,
         }
@@ -74,19 +77,28 @@ impl Place {
         self.file.strip_prefix("library/").is_some_and(|f| PARTS.iter().any(|p| f.starts_with(p)))
     }
 
-    /// Whether the file is from a crate that only the library uses. Older versions
-    /// give the place where the makers of Rust had it.
-    fn is_dependency(&self) -> bool {
-        let old = self.file.starts_with("/cargo/registry/src/").then(|| self.file.split('/').nth(5)).flatten();
-        self.file.starts_with("/rust/deps/") || old.is_some_and(|c| INSIDE.contains(&without_version(c).replace('-', "_").as_str()))
+    /// The path from the name of the crate, for those that `cargo` downloaded:
+    /// `…/registry/src/INDEX/NAME-VERSION/…`, or without `src`.
+    fn in_registry(&self) -> Option<&str> {
+        let inside = self.file.split_once("/registry/")?.1;
+        Some(inside.strip_prefix("src/").unwrap_or(inside).split_once('/')?.1)
+    }
+
+    /// The crate that only the library uses and that the file is from. Some
+    /// versions give the place where the makers of Rust had it.
+    fn dependency(&self) -> Option<String> {
+        let makers = || self.in_registry().filter(|_| self.file.starts_with("/cargo/registry/"));
+        let name = |path: &str| without_version(path.split('/').next().unwrap_or_default()).replace('-', "_");
+        let listed = |c: &String| INSIDE.contains(&c.as_str()) || c == COPIED;
+        self.file.strip_prefix("/rust/deps/").map(name).or_else(|| makers().map(name).filter(listed))
     }
 
     /// Whether the code of the file is only compiled inside the library: the rest
     /// can be copied in the crates that use it.
     pub fn is_inside(&self) -> bool {
         const FILES: &[&str] = &["/library/std/src/sys/", "/library/std/src/panicking.rs", "/library/std/src/rt.rs", "/library/std/src/thread/current", "/library/std/src/../../backtrace/", "/library/std/src/backtrace"];
-        const COPIED: &[&str] = &["/sys/sync/", "/sys/thread_local/", "/sys/pal/unix/sync/"];
-        self.is_dependency() || self.is_relative() || FILES.iter().any(|i| self.file.contains(i)) && !COPIED.iter().any(|c| self.file.contains(c))
+        const SHARED: &[&str] = &["/sys/sync/", "/sys/thread_local/", "/sys/pal/unix/sync/"];
+        self.dependency().is_some_and(|c| c != COPIED) || self.is_relative() || FILES.iter().any(|i| self.file.contains(i)) && !SHARED.iter().any(|c| self.file.contains(c))
     }
 
     /// Whether the code of the file of the library stays in functions of its own,
@@ -99,7 +111,7 @@ impl Place {
     /// The path without what depends on the computer of the author.
     pub fn short(&self) -> &str {
         let f = self.file.as_str();
-        if let Some((_, path)) = f.split_once("/registry/src/").and_then(|p| p.1.split_once('/')) {
+        if let Some(path) = self.in_registry() {
             return path;
         }
         if let Some((_, path)) = f.split_once("/library/") {
@@ -139,6 +151,9 @@ mod tests {
         assert!(!library.is_inside() && at("/rust/deps/addr2line-0.25.1/src/unit.rs").is_inside());
         // Older versions.
         let old = at("/cargo/registry/src/index.crates.io-6f17d22bba15001f/gimli-0.26.2/src/read/line.rs");
+        let new = at("/cargo/registry/25cdd57fae9f0462/gimli-0.34.0/src/read/line.rs");
+        assert!(new.owner() == Owner::Library && new.is_inside() && new.module() == "gimli_read_line");
+        assert!(!at("/cargo/registry/25cdd57fae9f0462/hashbrown-0.17.1/src/raw.rs").is_inside());
         assert!(old.owner() == Owner::Library && old.is_inside() && at("library/std/src/rt.rs").is_inside());
         assert_eq!(at("library/shapes/src/lib.rs").owner(), Owner::Author);
         let used = at("/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/regex-automata-0.4.9/src/util/pool.rs");

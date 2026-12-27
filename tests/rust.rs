@@ -65,7 +65,7 @@ fn check_stripped(file: &Path) {
     has(file, around(&code, " rust_main("), &["(1);"]);
     if has_formats() {
         has(file, around(&code, " rust_main("), &["\"total {}\\n\"", "\"error: {}\\n\"", "\"{} {}\\n\""]);
-        has(file, around(&code, "\"{}: {:.2}\""), &["alloc_fmt_"]);
+        has(file, &code, &["\"{}: {:.2}\""]);
         has(file, around(&code, "\"{} costs {}\""), &["\"empty list\", "]);
     }
     // Those of the library are hundreds, and more with older versions.

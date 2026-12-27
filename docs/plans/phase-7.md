@@ -165,15 +165,15 @@ int shop_store_find(int64_t *a1, int64_t *a2, int64_t *result2)
 
 ### Results of part 3
 
-- **Test program.** With its names, the C has the author's 12 functions, instead of 632, and 623 lines instead of 66,469. Without names there are 53 functions on x64 and 71 on ARM64, because of the generic functions. It was read with Rust 1.70, 1.80, 1.95 and 1.97.
+- **Test program.** With its names, the C has the author's 12 functions, instead of 632, and 623 lines instead of 66,469. Without names there are 53 functions on x64 and 71 on ARM64, because of the generic functions. It was read with Rust 1.70, 1.80, 1.95, 1.97 and 1.101. Version 1.101 gives its library other paths, so newer versions may need a look.
 - **Whose code it is.** Two real programs were read with their names, then without them:
 
 | Program | Functions of the author | Kept without names | Functions of the library still written |
 | --- | --- | --- | --- |
 | `ripgrep` | 3,577 | 3,575 | 2,669 |
-| `just` | 2,236 | 2,175 | 1,928 |
+| `just` | 2,236 | 2,175 | 1,970 |
 
-- **Complete functions.** Of `ripgrep`, 228 of 3,577 are incomplete. Of `typos` for Windows, 190 of 3,109, where 407 of 2,819 were at first. What remains is mostly AVX instructions, and values that the code leaves out on purpose.
+- **Complete functions.** Of `ripgrep`, 228 of 3,577 are incomplete. Of `typos` for Windows, 189 of 3,052, where 407 of 2,819 were at first. What remains is mostly AVX instructions, and values that the code leaves out on purpose.
 - **Found on the way.** Programs that stop at the first error (`panic=abort`) leave small functions out of the table that lists them. They are found by their address in the code and in the data.
 - **In the core.** A second result in the registers of the system, texts kept in another form, calls through the table of addresses, and calls that never return: what comes after them is no longer inside an `else`. The last one helps every language. None names a language.
 - **C, C++ and Go.** No function became incomplete in 15 real programs, and the `go` command has the same results as before.
