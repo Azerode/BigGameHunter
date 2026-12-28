@@ -20,6 +20,7 @@ pub fn optimize(func: &mut Func, image: &Image) {
         clean(func, image);
     }
     drop_leftovers(func);
+    super::bits::forget_unread(func);
     clean(func, image);
     narrow(func);
     clean(func, image);

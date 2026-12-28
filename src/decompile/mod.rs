@@ -9,6 +9,7 @@
 
 mod arm64;
 mod arm64_vector;
+mod bits;
 mod build;
 mod caught;
 mod creation;
@@ -43,6 +44,7 @@ pub mod switch;
 mod tables;
 mod tries;
 mod types;
+mod unread;
 mod vector;
 mod whole;
 mod x87;
@@ -343,6 +345,7 @@ struct Facts {
     read: Vec<several::Read>,
     /// Calls whose result is used, with its kind.
     used_results: Vec<(u64, Returns)>,
+    flow: unread::Flow,
 }
 
 /// Where the value in a result register comes from when a function returns.
@@ -353,6 +356,8 @@ struct Leaves {
     left: bool,
     /// Set when the value was computed only to be returned.
     size: Option<u8>,
+    /// The value is the result of a computation with floating point numbers.
+    computed: bool,
     calls: Vec<u64>,
 }
 
@@ -412,8 +417,12 @@ impl<'a> Decompiler<'a> {
                 facts.insert(addr, f);
             }
         }
+        let mut leftovers: BTreeSet<u64> = BTreeSet::new();
         for round in 0..2 {
             let mut returns = decide_returns(program, &facts);
+            for addr in &leftovers {
+                returns.insert(*addr, facts[addr].int_result.size.map_or(Returns::Nothing, Returns::Int));
+            }
             for (addr, s) in cx.signatures.iter().filter(|s| s.1.prototype.is_some()) {
                 returns.insert(*addr, s.returns.unwrap_or(Returns::Nothing));
             }
@@ -444,6 +453,7 @@ impl<'a> Decompiler<'a> {
                     }
                     facts.insert(*addr, f);
                 }
+                leftovers = unread::drop_unread(&mut cx, &facts);
             }
         }
         let own: Vec<u64> = order.iter().copied().filter(|a| !program.functions[a].library).collect();
@@ -982,6 +992,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         prepared,
         read: if known.is_none() { several::read(cx, &func) } else { Vec::new() },
         used_results,
+        flow: if known.is_none() { unread::follow(cx, &func, &params, &param_vars, returns) } else { unread::Flow::default() },
     };
     let mut body = Body {
         addr: source.addr,
@@ -1129,6 +1140,7 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
             _ => 8,
         };
         out.size = out.size.max(Some(size));
+        out.computed |= value.any(&mut |e| matches!(e, Expr::Cast(Cast::FloatToBits, ..)));
     }
     // `edx` often holds something unrelated: every path must set it.
     if which == 2 && !certain {
