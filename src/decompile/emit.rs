@@ -1847,6 +1847,9 @@ impl Printer<'_> {
                 return quote(&text);
             }
         }
+        if matches!(values, [Expr::Const(1, _), Expr::Const(0, _)]) {
+            return "\"\"".into();
+        }
         if values.iter().all(|e| zero(e)) {
             self.files.header("stddef.h");
             return if values.len() == 2 { "\"\"".into() } else { "NULL".into() };
@@ -2573,6 +2576,8 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
         header.push_str("\n// Operations without a C operator.\n");
         for (name, text) in HELPERS {
             if helpers.contains(name) {
+                let types = &cx.program.image.told.types;
+                let text = types.text.as_ref().map_or(text.to_string(), |t| text.replace("struct string", &t.name()));
                 let _ = writeln!(header, "{text}");
             }
         }

@@ -11,6 +11,7 @@ mod tables;
 
 use super::c::CPack;
 use super::{Detection, LanguagePack, Manifest, CONTRACT};
+use crate::ctype::CType;
 use crate::image::{Format, Image, Symbol, SymbolKind};
 use code::{Constants, Function};
 use places::{Owner, Place};
@@ -20,6 +21,9 @@ pub struct RustPack;
 
 /// What the functions of the library are called in the list of libraries.
 const LIBRARY: &str = "Rust standard library";
+
+/// The structure of a text.
+const TEXT: &str = "str";
 
 /// Symbols that every program has, when it keeps some.
 const RUNTIME: &[&str] = &["rust_eh_personality", "rust_begin_unwind", "rust_panic", "__rust_alloc"];
@@ -147,6 +151,8 @@ impl LanguagePack for RustPack {
         told.starts = constants.starts();
         told.types = tables::find(image, &constants.tables, &named);
         known::describe(image, &all, &named, &mut told.types);
+        told.types.text = Some(CType::Record(TEXT.into()));
+        told.types.add_whole(image.abi.word());
         known::describe_forwards(image, &all, &constants.receivers(&told.lengths), &mut told.types);
         told.complete = !image.unwind.is_empty();
         if told.complete {
@@ -173,6 +179,7 @@ impl LanguagePack for RustPack {
 
     fn introduction(&self) -> &'static str {
         "This is C with the functions of Rust: it is made to be read, not to be\n\
-         compiled. A text or a slice is an address and a length."
+         compiled. A text is a `str`: an address and a length. So is a slice, which\n\
+         is still in two parts here."
     }
 }

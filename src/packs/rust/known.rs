@@ -7,7 +7,7 @@ use crate::arm64::{self, Address, Op};
 use crate::ctype::CType;
 use crate::image::{Abi, Image, Types};
 use crate::machine::{Insn, Operand};
-use crate::symbols::{Field, FunctionSymbols, Record, Variable};
+use crate::symbols::{Field, FunctionSymbols, Group, Groups, Record, Variable};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The structure that the methods write to.
@@ -119,7 +119,9 @@ pub fn describe_forwards(image: &Image, all: &[Function], receivers: &BTreeSet<u
         }
         let length = CType::Int(image.abi.word(), false);
         let params = vec![variable("self", CType::Void), variable("text", CType::Char.pointer()), variable("length", length)];
-        types.functions.insert(f.start, FunctionSymbols { params, result: Some(CType::Truth(1)), ..FunctionSymbols::default() });
+        let whole = types.text.iter().map(|t| Group { first: 1, count: 2, t: t.clone() }).collect();
+        let groups = Groups { params: whole, ..Groups::default() };
+        types.functions.insert(f.start, FunctionSymbols { params, result: Some(CType::Truth(1)), groups, ..FunctionSymbols::default() });
     }
 }
 

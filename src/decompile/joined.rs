@@ -165,6 +165,33 @@ fn is_other(t: &CType) -> bool {
     matches!(t, CType::Pointer(t) if matches!(&**t, CType::Record(n) if n.ends_with("_methods")))
 }
 
+/// Functions of the library, which are not read: their parameters are enough to
+/// know what callers give them.
+fn unread(cx: &Context, f: u64) -> Facts {
+    Facts { addr: f, calls: Vec::new(), returns: Vec::new(), params: possible(cx, f), results: 0 }
+}
+
+/// Parameters that can be a text, when no table says which ones belong together.
+fn possible(cx: &Context, f: u64) -> Vec<(usize, usize)> {
+    let word = cx.program.image.abi.word();
+    let fits = |p: &super::signature::Param| !p.float && p.size == word && !matches!(p.place, Place::Result(_));
+    let Some(s) = cx.signatures.get(&f) else { return Vec::new() };
+    (1..s.params.len()).filter(|i| fits(&s.params[*i - 1]) && fits(&s.params[*i])).map(|i| (i - 1, TEXT)).collect()
+}
+
+/// Whether two values are surely not a text.
+fn never_text(cx: &Context, items: &[Item]) -> bool {
+    match items {
+        // A text without any character starts at 1, and one that is not there at 0.
+        [Item::Const(a), Item::Const(n)] => *a > 1 || *n > 0,
+        [Item::Const(a), _] => *a > 1,
+        [Item::Text(a), Item::Const(n)] => super::emit::text_of(&cx.program.image, *a, *n).is_none(),
+        [Item::Text(a), _] => cx.program.functions.contains_key(a) || cx.program.image.section_at(*a).is_none_or(|s| s.write),
+        [_, Item::Text(_)] => true,
+        _ => false,
+    }
+}
+
 struct Finder<'a> {
     cx: &'a Context<'a>,
     shared: &'a Shared,
@@ -324,14 +351,33 @@ impl Joined {
             whole(records, &t).filter(|w| w.len() == LIST).map(|_| (r.fields[0].t.clone(), t))
         };
         let lists = records.iter().filter_map(list).collect();
-        let all: BTreeMap<u64, Facts> = bodies.iter().map(|b| (b.addr, facts(cx, b))).collect();
+        let mut all: BTreeMap<u64, Facts> = bodies.iter().map(|b| (b.addr, facts(cx, b))).collect();
+        if told.joined.is_empty() {
+            let called: BTreeSet<u64> = all.values().flat_map(|f| f.calls.iter().map(|c| c.0)).collect();
+            for f in called {
+                all.entry(f).or_insert_with(|| unread(cx, f));
+            }
+            let mut wrong: BTreeSet<(u64, usize)> = BTreeSet::new();
+            for (callee, args) in all.values().flat_map(|f| &f.calls) {
+                wrong.extend(args.windows(TEXT).enumerate().filter(|(_, w)| never_text(cx, w)).map(|(i, _)| (*callee, i)));
+            }
+            for f in all.values_mut() {
+                if f.params.is_empty() {
+                    f.params = possible(cx, f.addr);
+                }
+                f.params.retain(|p| !wrong.contains(&(f.addr, p.0)));
+            }
+        }
         for f in all.values() {
             if let Some(known) = functions.get_mut(&f.addr) {
                 known.results.retain(|g| g.first + g.count <= f.results);
             }
         }
         let mut finder = Finder { cx, shared, out: Joined { functions }, lists, changed: true };
-        all.values().for_each(|f| finder.start(f));
+        // Without a table, the type of an address says nothing of what follows it.
+        if !told.joined.is_empty() {
+            all.values().for_each(|f| finder.start(f));
+        }
         // Each step goes from a function to those that it calls.
         const STEPS: usize = 10;
         for _ in 0..STEPS {
