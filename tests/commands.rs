@@ -241,3 +241,21 @@ fn compilers_and_packed_programs_are_told() {
         assert!(ok && text.contains("\"packed\": true"), "{text}");
     }
 }
+
+#[test]
+fn functions_of_windows_have_their_parameters() {
+    let dir = common::scratch("windows-functions");
+    let source = dir.join("disk.c");
+    let text = "#include <windows.h>\n__attribute__((noinline)) int room(const wchar_t *disk) {\n    DWORD serial = 0, longest, flags; wchar_t name[64];\n    \
+        if (!GetVolumeInformationW(disk, name, 64, &serial, &longest, &flags, NULL, 0)) return 0;\n    SetConsoleTitleW(name);\n    return (int)serial;\n}\n\
+        int main(void) { return room(L\"C:\\\\\"); }\n";
+    std::fs::write(&source, text).unwrap();
+    for cc in ["x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc"].into_iter().filter(|c| common::installed(c)) {
+        let file = dir.join("disk.exe");
+        common::compile(cc, &["-O1", "-s"], &source, &file).unwrap();
+        let (ok, text, _) = bgh(&["decompile", file.to_str().unwrap()]);
+        let call = text.lines().find(|l| l.contains("GetVolumeInformationW(")).unwrap_or_else(|| panic!("{cc}: {text}"));
+        assert!(ok && call.contains(", NULL, 0)") && call.matches('&').count() >= 3 && call.contains(", 64, "), "{cc}: {call}");
+        assert!(text.contains("SetConsoleTitleW(") && text.contains("#include <windows.h>"), "{cc}: {text}");
+    }
+}

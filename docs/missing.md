@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
+Last update: 28 December 2026, with the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -18,12 +18,12 @@ Priorities:
 ### Reading programs
 
 - [ ] **P1** Structures of programs without symbols: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`, until a project describes them
-- [ ] **P1** Types of the parameters of most Windows functions. About 240 are declared; the others show their name, and sometimes lose arguments
 - [ ] **P2** Recognition of other versions of the C library than those included (GNU 2.27, 2.31, 2.35 and 2.39, musl, MinGW), and of libraries compiled with other options
 - [ ] **P2** Names of the local variables that an optimised program keeps in registers. Symbols give the others
 - [ ] **P2** Enumerations by name: symbols describe them, but they appear as integers
 - [ ] **P2** Parameters of functions called through a pointer: `func1(a, b)` works, but the pointer is declared without them
 - [ ] **P2** Named constants, such as `GENERIC_READ` instead of `0x80000000`
+- [ ] **P2** Functions of Windows: about 6,800 are declared, but their structures are `void *`, such as the `RECT` of `GetWindowRect`, and their constants are numbers. The 80 that receive a structure by value, and those that the headers of MinGW do not have, only show their name
 - [ ] **P3** Compiler: read from what the tools wrote in the file. Programs whose author removed it show nothing, the version of the linker of MinGW and of old compilers is not told, and nothing checks that the texts are true
 - [ ] **P3** Packed and scrambled files: UPX was tried with real files, the others only by the names that they are known to leave. Tools that hide their name are noticed when the code looks encrypted and the program imports 40 functions or fewer
 - [ ] **P3** Recognition of the static runtime of Microsoft compilers: its files are not public. Anybody with Visual Studio can make the signatures with `bgh signatures`

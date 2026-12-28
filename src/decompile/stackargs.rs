@@ -68,7 +68,7 @@ pub fn stack_change(i: &Insn) -> Option<i64> {
 const WINDOWS: &str = include_str!("stdcall.txt");
 
 /// Bytes a function of the Windows libraries removes from the stack.
-fn windows_function(name: &str) -> Option<i64> {
+pub(crate) fn windows_function(name: &str) -> Option<i64> {
     static TABLE: OnceLock<HashMap<&'static str, i64>> = OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let mut table = HashMap::new();

@@ -119,6 +119,11 @@ pub trait LanguagePack: Sync {
         c::CPack.header(name)
     }
 
+    /// The same, with the functions of the system that the program is made for.
+    fn system_header(&self, name: &str, image: &Image) -> Option<&'static str> {
+        c::CPack.system_header(name, image)
+    }
+
     /// Header and type of a variable defined by the standard library.
     fn library_object(&self, name: &str) -> Option<(&'static str, CType)> {
         c::CPack.library_object(name)

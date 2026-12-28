@@ -33,7 +33,7 @@ mod signature;
 mod simplify;
 mod split;
 mod ssa;
-mod stackargs;
+pub(crate) mod stackargs;
 mod structure;
 pub mod switch;
 mod tables;

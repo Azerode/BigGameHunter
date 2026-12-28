@@ -15,24 +15,36 @@ pub struct CPack;
 /// Standard library and system functions, grouped by header.
 const LIBRARY: &str = include_str!("library.txt");
 
-/// Declaration and header of each library function, by name.
-fn library() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
-    static TABLE: OnceLock<HashMap<&'static str, (&'static str, &'static str)>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut out = HashMap::new();
-        let mut header = "";
-        for line in LIBRARY.lines().filter(|l| !l.is_empty()) {
-            if let Some(name) = line.strip_prefix("# ") {
-                header = name;
-                continue;
-            }
-            let head = line.split('(').next().unwrap_or_default();
-            if let Some(name) = head.rsplit([' ', '*']).next() {
-                out.insert(name, (header, line));
-            }
+/// The other functions of Windows, written by `tools/windows.py`.
+const WINDOWS: &str = include_str!("windows.txt");
+
+/// Header and declaration of functions, by name.
+type Declarations = HashMap<&'static str, (&'static str, &'static str)>;
+
+fn library() -> &'static Declarations {
+    static TABLE: OnceLock<Declarations> = OnceLock::new();
+    TABLE.get_or_init(|| declarations(LIBRARY))
+}
+
+fn windows() -> &'static Declarations {
+    static TABLE: OnceLock<Declarations> = OnceLock::new();
+    TABLE.get_or_init(|| declarations(WINDOWS))
+}
+
+fn declarations(text: &'static str) -> Declarations {
+    let mut out = HashMap::new();
+    let mut header = "";
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        if let Some(name) = line.strip_prefix("# ") {
+            header = name;
+            continue;
         }
-        out
-    })
+        let head = line.split('(').next().unwrap_or_default();
+        if let Some(name) = head.rsplit([' ', '*']).next() {
+            out.insert(name, (header, line));
+        }
+    }
+    out
 }
 
 const NEVER_RETURN: &[&str] = &[
@@ -281,6 +293,11 @@ impl CPack {
     fn declaration(&self, name: &str) -> Option<(&'static str, &'static str)> {
         library().get(name).copied()
     }
+
+    /// The same, with the functions that only the system of the program has.
+    fn system_declaration(&self, name: &str, image: &Image) -> Option<(&'static str, &'static str)> {
+        self.declaration(name).or_else(|| windows().get(name).copied().filter(|_| image.format == Format::Pe))
+    }
 }
 
 /// Structures of `windows.h` that often appear in symbols.
@@ -379,7 +396,7 @@ impl LanguagePack for CPack {
             return parse_prototype(hardened, image.abi);
         }
         let plain = self.unchecked(plain).map_or(plain, |u| u.0);
-        let (_, text) = self.declaration(plain)?;
+        let (_, text) = self.system_declaration(plain, image)?;
         // Characters of 32-bit Windows programs have two bytes, unlike those of Linux.
         let short = image.format == Format::Pe && image.abi == Abi::X86;
         let text = if short { text.replace("wchar_t", "unsigned short") } else { text.to_string() };
@@ -455,6 +472,10 @@ impl LanguagePack for CPack {
 
     fn header(&self, name: &str) -> Option<&'static str> {
         self.declaration(name).map(|d| d.0)
+    }
+
+    fn system_header(&self, name: &str, image: &Image) -> Option<&'static str> {
+        self.system_declaration(name, image).map(|d| d.0)
     }
 
     fn library_object(&self, name: &str) -> Option<(&'static str, CType)> {
@@ -589,12 +610,27 @@ impl LanguagePack for CPack {
 
 #[cfg(test)]
 mod tests {
-    use super::LIBRARY;
+    use super::{declarations, windows, LIBRARY, WINDOWS};
+    use crate::ctype::{parse_prototype, CType};
+    use crate::decompile::stackargs::windows_function;
+    use crate::image::Abi;
 
     #[test]
     fn each_section_of_the_library_is_one_header() {
-        for name in LIBRARY.lines().filter_map(|l| l.strip_prefix("# ")) {
+        for name in LIBRARY.lines().chain(WINDOWS.lines()).filter_map(|l| l.strip_prefix("# ")) {
             assert!(name.ends_with(".h") && !name.contains([' ', ',']), "{name}");
+        }
+    }
+
+    #[test]
+    fn declarations_of_windows_can_be_read() {
+        let written = declarations(LIBRARY);
+        for (name, (_, text)) in windows() {
+            let p = parse_prototype(text, Abi::X86).unwrap_or_else(|| panic!("{text}"));
+            assert!(!written.contains_key(name), "{name} is written twice");
+            assert!(p.params.iter().chain([&p.result]).all(|t| !matches!(t, CType::Named(_))), "{text}");
+            let bytes: i64 = p.params.iter().map(|t| i64::from(t.size(4).max(4))).sum();
+            assert_eq!(windows_function(name), Some(bytes), "{text}");
         }
     }
 }

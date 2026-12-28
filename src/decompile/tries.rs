@@ -196,8 +196,8 @@ fn calls_more(cx: &Context, block: &Block) -> bool {
         s.exprs().into_iter().any(|e| {
             e.any(&mut |e| match e {
                 Expr::Call(c) => match &c.callee {
-                    Callee::Address(a) => cx.program.functions.get(a).is_none_or(|f| f.forwards.as_ref().is_none_or(|n| pack.header(n).is_none())),
-                    Callee::Import(n) => !n.starts_with("bgh_") && pack.header(n).is_none(),
+                    Callee::Address(a) => cx.program.functions.get(a).is_none_or(|f| f.forwards.as_ref().is_none_or(|n| pack.system_header(n, &cx.program.image).is_none())),
+                    Callee::Import(n) => !n.starts_with("bgh_") && pack.system_header(n, &cx.program.image).is_none(),
                     Callee::Pointer(_) => true,
                     _ => false,
                 },

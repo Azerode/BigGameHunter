@@ -304,7 +304,7 @@ impl Files<'_> {
 
     /// Makes sure that a function of a library is declared.
     fn mention_library(&self, name: &str) {
-        match self.cx.program.pack.header(name) {
+        match self.cx.program.pack.system_header(name, &self.cx.program.image) {
             Some(h) => self.header(h),
             None => {
                 self.unknown.borrow_mut().insert(name.to_string());
@@ -2152,6 +2152,8 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     let place = |h: &&'static str| match *h {
         "sys/socket.h" if windows => (0, "winsock2.h"),
         "netdb.h" | "arpa/inet.h" if windows => (1, "ws2tcpip.h"),
+        "winsock2.h" => (0, "winsock2.h"),
+        "ws2tcpip.h" => (1, "ws2tcpip.h"),
         "windows.h" => (2, "windows.h"),
         h => (3, h),
     };
