@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 )
 
 type Item struct {
@@ -61,6 +62,42 @@ func worker(id int, in <-chan int, out chan<- int) {
 	close(out)
 }
 
+type Till struct {
+	lock  sync.Mutex
+	sales map[string]int
+}
+
+//go:noinline
+func (t *Till) sell(name string, price int) int {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	if price < 0 {
+		return -1
+	}
+	t.sales[name] += price
+	return t.sales[name]
+}
+
+//go:noinline
+func clean(files []*os.File, loud bool) {
+	for _, f := range files {
+		defer f.Close()
+	}
+	if loud {
+		defer total(nil)
+	}
+	fmt.Println(len(files))
+}
+
+//go:noinline
+func size(path string, loud bool) int {
+	defer count(nil)
+	if loud {
+		defer total(nil)
+	}
+	return len(strings.ToLower(path))
+}
+
 func main() {
 	items := []Item{{"pen", 3, nil}, {"book", 12, []string{"paper"}}}
 	n, err := total(items)
@@ -75,4 +112,7 @@ func main() {
 	in <- 7
 	fmt.Println(<-out)
 	close(in)
+	till := &Till{sales: map[string]int{}}
+	fmt.Println(till.sell("pen", 3), size("shop.go", len(os.Args) > 1))
+	clean([]*os.File{os.Stdin}, len(os.Args) > 1)
 }

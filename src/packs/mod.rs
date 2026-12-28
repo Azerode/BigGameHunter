@@ -94,6 +94,21 @@ pub enum Memory {
     Give,
 }
 
+/// What a function of the runtime does with a call that the source writes with
+/// `go` or `defer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Postpone {
+    /// Starts it, and goes on. The first argument leads to its code.
+    Start,
+    /// Keeps it for the end of the function, in the same way.
+    End,
+    /// Keeps it too, with a description of it made by the caller: its code is
+    /// behind the fourth word.
+    Kept,
+    /// Makes those that were kept.
+    Return,
+}
+
 pub trait LanguagePack: Sync {
     fn manifest(&self) -> Manifest;
 
@@ -364,6 +379,11 @@ pub trait LanguagePack: Sync {
     /// Whether a function takes or gives back the memory of one object, for
     /// languages where a word of the source does it.
     fn memory(&self, _symbol: &str) -> Option<Memory> {
+        None
+    }
+
+    /// Whether a function starts a call, or keeps it for later.
+    fn postpones(&self, _symbol: &str) -> Option<Postpone> {
         None
     }
 

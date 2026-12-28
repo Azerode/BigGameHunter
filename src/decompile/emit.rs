@@ -1509,6 +1509,8 @@ impl Printer<'_> {
                 self.files.helper("delete");
                 return Text::new(format!("delete {}", self.exact(&c.args[0]).at(UNARY)), 0, CType::Void);
             }
+            Callee::Start => return Text::new(format!("go {}", self.exact(&c.args[0]).s), 0, CType::Void),
+            Callee::Later => return Text::new(format!("defer {}", self.exact(&c.args[0]).s), 0, CType::Void),
             // The call itself says where it goes.
             Callee::Result(_) => return Text::new("0 /* result of the call */", UNARY, self.address_int()),
             Callee::Caught(_) => return Text::new("0 /* what was caught */", UNARY, c.result.clone().unwrap_or(self.address_int())),
@@ -1579,6 +1581,9 @@ impl Printer<'_> {
         };
         // A result read with another size than declared.
         let natural = result.size(self.word());
+        if c.size == 0 {
+            return text;
+        }
         if c.size < natural && natural <= 8 && !result.is_float() && !result.is_pointer() {
             return Text { t: int(c.size, result.is_signed()), exact: false, ..text };
         }
@@ -1713,7 +1718,7 @@ impl Printer<'_> {
             }
         }
         // What a library returns and nobody reads only takes room.
-        if !matches!(c.callee, Callee::Address(a) if self.files.cx.program.functions.get(&a).is_some_and(|f| !f.library)) {
+        if c.size == 0 || !matches!(c.callee, Callee::Address(a) if self.files.cx.program.functions.get(&a).is_some_and(|f| !f.library)) {
             let used = out.iter().rposition(|o| o != "NULL").map_or(0, |n| n + 1);
             out.truncate(used);
         }
@@ -2543,7 +2548,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                 Callee::Import(name) => {
                     taken.insert(crate::model::shown(files.cx.program.pack, name));
                 }
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete => {}
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => {}
             },
             _ => {}
         })

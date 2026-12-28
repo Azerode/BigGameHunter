@@ -9,7 +9,7 @@ mod table;
 mod types;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, Owner, CONTRACT};
+use super::{Detection, LanguagePack, Manifest, Owner, Postpone, CONTRACT};
 use crate::ctype::Prototype;
 use crate::decompile::ir::VECTOR;
 use crate::image::{Abi, Arch, Convention, Held, Image, Received, Symbol, SymbolKind};
@@ -140,8 +140,10 @@ impl LanguagePack for GoPack {
     }
 
     fn prepare(&self, image: &mut Image) {
-        let Some(table) = Table::read(image) else { return };
+        let Some(mut table) = Table::read(image) else { return };
         let version = table.version;
+        let minor = made_with(image).and_then(|v| v.strip_prefix("go1.")?.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
+        table.counted = minor.is_some_and(|m| m < 22);
         let entries = table.entries(image);
         let helpers: BTreeMap<u64, Helper> = entries.iter().filter_map(|f| Some((f.start, helper(&f.name)?))).collect();
         let mut c = convention(image, version);
@@ -177,6 +179,10 @@ impl LanguagePack for GoPack {
                 told.given.extend(code.given(f));
             }
             told.makers.extend(names::maker(&f.name).map(|m| (f.start, m)));
+            told.postponed.extend(f.postponed.map(|p| (f.start, p)));
+            if names::is_wrapper(&f.name) {
+                told.wrappers.insert(f.start);
+            }
             if names::is_silent(&f.name) {
                 told.silent.insert(f.start);
             }
@@ -223,6 +229,16 @@ impl LanguagePack for GoPack {
         names::owner(symbol)
     }
 
+    fn postpones(&self, symbol: &str) -> Option<Postpone> {
+        match symbol {
+            "runtime.newproc" => Some(Postpone::Start),
+            "runtime.deferproc" => Some(Postpone::End),
+            "runtime.deferprocStack" => Some(Postpone::Kept),
+            "runtime.deferreturn" => Some(Postpone::Return),
+            _ => None,
+        }
+    }
+
     fn never_returns(&self, name: &str) -> bool {
         /// Functions that stop the program or the goroutine.
         const STOPPING: &[&str] = &[
@@ -255,6 +271,7 @@ impl LanguagePack for GoPack {
         "This is C with the functions of Go: it is made to be read, not to be\n\
          compiled. Functions with several results give the first one, and write\n\
          the others at the addresses that come last. A text is an address and a\n\
-         length, a slice is an address, a length and a capacity."
+         length, a slice is an address, a length and a capacity. `go f(x)` does not\n\
+         wait for the call, and `defer f(x)` makes it when the function returns."
     }
 }

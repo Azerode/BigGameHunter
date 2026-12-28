@@ -262,6 +262,10 @@ pub struct Told {
     /// Nothing but its code tells what the functions of the included library
     /// receive and return.
     pub silent_library: bool,
+    /// Where some functions keep the calls that they make before they return.
+    pub postponed: BTreeMap<u64, Postponed>,
+    /// Functions that the compiler added around a single call of the source.
+    pub wrappers: BTreeSet<u64>,
     /// Functions that surely have no result.
     pub silent: BTreeSet<u64>,
     /// Places inside routines that clear or copy memory, by where the code
@@ -283,6 +287,15 @@ pub struct Told {
     pub makers: BTreeMap<u64, Maker>,
     /// Where functions come from: a file and a line, for the reader.
     pub origins: BTreeMap<u64, String>,
+}
+
+/// Places of a frame, from the stack pointer at the start of the function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Postponed {
+    /// The first call to make. The others follow.
+    pub first: i64,
+    /// A byte that says which ones the function asked for.
+    pub marks: i64,
 }
 
 /// The types that the program describes, for languages that keep them.

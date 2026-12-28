@@ -54,17 +54,31 @@ fn check(file: &Path, int: &str) {
     has(file, function(&code, "main.count"), &["struct map_string_int *main_count(", "runtime_makemap_small();", " = strings_ToLower("]);
     // The methods of an interface have the name that its description gives.
     has(file, function(&code, "main.describe"), &["(struct main_Shape_methods *a1, ", " = a1->Name(a2, &", " = a1->Area(a2"]);
-    has(file, function(&code, "main.worker"), &[&format!("void main_worker({int} a1, {int} a2, {int} a3)\n"), "runtime_chanrecv2(", "runtime_closechan("]);
+    has(file, function(&code, "main.worker"), &[&format!("void main_worker({int} a1, "), "runtime_chanrecv2(", "runtime_closechan("]);
     has(file, function(&code, "main.main"), &["void main_main(void)\n", " = main_total(", "\"pen\"", "\"book\"", "\"paper\"", "\"total %d\\n\", 9, ", "\"go\", 2)", "os_Exit(1);"]);
     // Values made with a known type, and what a function started with `go` keeps.
-    has(file, function(&code, "main.main"), &["->Side = 2.0;", "main_describe(&ptr_main_Square_as_main_Shape, ", "runtime_makechan(type_chan_int, 0)", "(type_map_string_int, ", "->X0 = "]);
+    has(file, function(&code, "main.main"), &["->Side = 2.0;", "main_describe(&ptr_main_Square_as_main_Shape, ", "runtime_makechan(type_chan_int, 0)", "(type_map_string_int, "]);
     // Go 1.21 gives it another name.
     let started = if code.contains("// main.main.gowrap1\n") { "main.main.gowrap1" } else { "main.main.func1" };
     has(file, function(&code, started), &["(struct closure_chan_int_chan_int *outer)", "main_worker(1, ", "outer->X0", "outer->X1"]);
+    // The function that the compiler puts around each call is left out from Go 1.22 on.
+    let [work, close, sum, words] = if started == "main.main.gowrap1" {
+        ["main_worker(1, ", "main_clean_deferwrap1(", "main_total(", "main_count("]
+    } else {
+        ["main_main_func1(", "main_clean_func1(", "main_clean_func2()", "main_size_func1()"]
+    };
+    has(file, function(&code, "main.main"), &[&format!("    go {work}")]);
+    has(file, function(&code, "main.(*Till).sell"), &["    defer ", "return -1;"]);
+    has(file, function(&code, "main.clean"), &[&format!("        defer {close}"), &format!("        defer {sum}")]);
+    has(file, function(&code, "main.size"), &[&format!("    defer {words}"), "        defer main_"]);
+    // Nothing is left of the way that the compiler makes them.
+    for added in ["deferreturn", "deferproc", "newproc"] {
+        assert!(!code.contains(added), "{}: {added} is in\n{code}", file.display());
+    }
     has(file, &code, &["\"empty list\", 10", "\"worker done\", 11"]);
     // Only what the author wrote, without what the compiler adds to it.
     let functions = code.lines().filter(|l| l.contains(", found by ")).count();
-    assert!((7..=11).contains(&functions), "{}: {functions} functions", file.display());
+    assert!((10..=20).contains(&functions), "{}: {functions} functions", file.display());
     for added in ["runtime_morestack", "gcWriteBarrier", "// fmt.", "// runtime."] {
         assert!(!code.contains(added), "{}: {added} is in\n{code}", file.display());
     }

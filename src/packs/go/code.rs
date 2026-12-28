@@ -98,7 +98,7 @@ impl Code<'_> {
                 out.saved = out.saved.or_else(|| Some(self.saved(target)));
                 continue;
             }
-            if self.comes_back(&code[..n], helpers) {
+            if n < START && self.corrects(target, i.end()) || self.comes_back(&code[..n], helpers) {
                 out.decided.push((i.addr, false));
                 continue;
             }
@@ -111,9 +111,29 @@ impl Code<'_> {
         out
     }
 
+    /// Whether the code at a place only corrects what the runtime knows of an
+    /// error: functions that the compiler makes start with it. It has a test and
+    /// a jump that both go on where the first jump did not.
+    fn corrects(&self, from: u64, next: u64) -> bool {
+        const LONGEST: usize = 8;
+        let mut tested = false;
+        let mut at = from;
+        for _ in 0..LONGEST {
+            let Some(i) = self.decode(at) else { return false };
+            match i.name {
+                "j" if i.target() == Some(next) && !tested => tested = true,
+                "jmp" => return tested && i.target() == Some(next),
+                "j" | "call" | "ret" => return false,
+                _ => {}
+            }
+            at = i.end();
+        }
+        false
+    }
+
     /// Whether a jump comes after a test of what `defer` gives.
     fn comes_back(&self, before: &[Insn], helpers: &BTreeMap<u64, Helper>) -> bool {
-        let call = before.iter().rev().find(|i| i.name != "test").filter(|i| i.name == "call");
+        let call = before.iter().rev().find(|i| !matches!(i.name, "test" | "cmp" | "nop")).filter(|i| i.name == "call");
         let target = call.and_then(Insn::target);
         target.and_then(|t| helpers.get(&t)) == Some(&Helper::Defer)
     }
@@ -127,7 +147,10 @@ impl Code<'_> {
         // Loads can come between the two.
         let moves = before.iter().rev().take_while(|i| i.name.starts_with("mov") || matches!(i.name, "lea" | "nop")).count();
         match &before[..before.len() - moves] {
-            [.., load, i] if i.name == "test" => load.name == "mov" && load.operands.first() == i.operands.first(),
+            [rest @ .., i] if i.name == "test" => {
+                let moves = rest.iter().rev().take_while(|i| i.name.starts_with("mov") || matches!(i.name, "lea" | "nop"));
+                moves.into_iter().find(|l| l.operands.first() == i.operands.first()).is_some_and(|l| l.name == "mov")
+            }
             [.., i] => i.name == "cmp" && matches!(i.operands[..], [Operand::Mem(_), Operand::Imm(0)]),
             [] => false,
         }

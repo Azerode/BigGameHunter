@@ -2,7 +2,7 @@
 //! crashes: `runtime.pclntab`.
 
 use super::types::Reader;
-use crate::image::{Image, Section};
+use crate::image::{Arch, Image, Postponed, Section};
 use std::collections::BTreeSet;
 
 /// How a table is written, from the oldest to the newest.
@@ -38,6 +38,8 @@ pub struct Table<'a> {
     functions: u64,
     /// Where the descriptions of the parameters are.
     details: Option<u64>,
+    /// Whether the lists of the calls of `defer` start with a count.
+    pub counted: bool,
 }
 
 /// What the table says about a function.
@@ -53,6 +55,8 @@ pub struct Entry {
     pub parameters: Option<Vec<(u8, u8)>>,
     /// Bytes of the parameters and the results on the stack, when it is known.
     pub on_stack: Option<u32>,
+    /// Where it keeps the calls of its `defer`.
+    pub postponed: Option<Postponed>,
 }
 
 /// Finds the header of the table: a number for each version, then two zeros, the
@@ -123,7 +127,7 @@ impl<'a> Table<'a> {
         let word = u64::from(image.abi.word());
         let place = |n: u64| uint(bytes, 8 + n * word, word);
         let count = place(0)?;
-        let mut t = Table { version, bytes, word, text: 0, count, names: 0, units: 0, files: 0, lines: 0, functions: 8 + word, details: None };
+        let mut t = Table { version, bytes, word, text: 0, count, names: 0, units: 0, files: 0, lines: 0, functions: 8 + word, details: None, counted: false };
         if version > Version::V2 {
             let first = if version == Version::V16 { 2 } else { 3 };
             [t.names, t.units, t.files, t.lines, t.functions] = [place(first)?, place(first + 1)?, place(first + 2)?, place(first + 3)?, place(first + 4)?];
@@ -180,7 +184,7 @@ impl<'a> Table<'a> {
             return None;
         }
         let (file, line) = self.origin(about).unwrap_or_default();
-        Some(Entry { start, end, name, file, line, parameters: self.parameters(image, about), on_stack: self.on_stack(about) })
+        Some(Entry { start, end, name, file, line, parameters: self.parameters(image, about), on_stack: self.on_stack(about), postponed: self.postponed(image, about) })
     }
 
     fn on_stack(&self, about: u64) -> Option<u32> {
@@ -231,6 +235,17 @@ impl<'a> Table<'a> {
         !some.is_empty() && some.iter().all(|d| parameters(image.bytes_at(from.wrapping_add(u64::from(*d)))).is_some())
     }
 
+    fn postponed(&self, image: &Image, about: u64) -> Option<Postponed> {
+        if self.version < Version::V18 {
+            return None;
+        }
+        let word = image.abi.word();
+        let (marks, first) = postponed(image.bytes_at(self.details?.wrapping_add(self.detail(about, POSTPONED)?.into())), self.counted, word)?;
+        // The distances are from the place where the function keeps the frame pointer.
+        let start = if image.arch == Arch::X64 { i64::from(word) } else { 0 };
+        Some(Postponed { first: -start - i64::from(first), marks: -start - i64::from(marks) })
+    }
+
     fn parameters(&self, image: &Image, about: u64) -> Option<Vec<(u8, u8)>> {
         let from = self.details?;
         match self.detail(about, PARAMETERS) {
@@ -240,8 +255,27 @@ impl<'a> Table<'a> {
     }
 }
 
+/// Number of the list that says where the calls of `defer` are.
+const POSTPONED: u64 = 4;
+
 /// Number of the list that describes the parameters.
 const PARAMETERS: u64 = 5;
+
+/// Two distances: the one of the marks, and the one of the first call. Before Go
+/// 1.22, the list has the number of calls, then the distance of each one.
+fn postponed(bytes: &[u8], counted: bool, word: u8) -> Option<(u32, u32)> {
+    let mut numbers = bytes.split_inclusive(|b| b & 0x80 == 0).map_while(varint);
+    let (marks, next) = (numbers.next()?, numbers.next()?);
+    let first = if counted {
+        let all: Vec<u32> = numbers.take(next.min(8) as usize).collect();
+        let (first, last) = (*all.iter().max()?, *all.iter().min()?);
+        // One after the other.
+        Some(first).filter(|_| u64::from(first - last) == u64::from(word) * (all.len() as u64 - 1))?
+    } else {
+        next
+    };
+    (first > 0 && first % u32::from(word) == 0).then_some((marks, first))
+}
 
 /// Reads the description of the parameters: their place and their size, with
 /// marks around those that have several parts. The result is `None` when this is
@@ -410,6 +444,15 @@ mod tests {
         assert_eq!(parameters(&[0, 9, 0xff]), None);
         assert_eq!(parameters(&[0xfe, 0, 8, 0xff]), None);
         assert_eq!(parameters(&[0, 8]), None);
+    }
+
+    #[test]
+    fn places_of_postponed_calls_are_read() {
+        assert_eq!(postponed(&[0x19, 0x90, 1, 7], false, 8), Some((0x19, 0x90)));
+        assert_eq!(postponed(&[0x19, 2, 0x10, 0x18, 7], true, 8), Some((0x19, 0x18)));
+        assert_eq!(postponed(&[0x19, 2, 0x10, 0x28, 7], true, 8), None);
+        assert_eq!(postponed(&[0x19, 0x11], false, 8), None);
+        assert_eq!(postponed(&[], true, 8), None);
     }
 
     #[test]

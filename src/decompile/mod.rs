@@ -20,6 +20,7 @@ mod hidden;
 mod imports;
 pub mod ir;
 mod lifetimes;
+mod later;
 mod lift;
 mod links;
 mod methods;
@@ -575,6 +576,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     optimize::merge_blocks(&mut body.func);
     tries::throws(cx, &mut body.func);
     creation::find(cx, &mut body.func);
+    later::find(cx, &mut body.func);
     optimize::thread_conditions(&mut body.func);
     optimize::merge_blocks(&mut body.func);
     optimize::advance_before_test(&mut body.func);
