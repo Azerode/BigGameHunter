@@ -71,6 +71,23 @@ pub struct Owner {
     pub sure: bool,
 }
 
+/// A statement of the source that the program asks its runtime to do. The
+/// numbers are positions of parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phrase {
+    /// Starts a loop on the elements of a list. `address` when the element is not
+    /// a variant: the parameter is then the place of its value.
+    Each { item: usize, list: usize, address: bool },
+    /// Starts a loop with a counter that can hold any type.
+    Count { counter: usize, first: usize, last: usize, step: usize },
+    /// Goes to the next turn of such loops, and says whether there is one.
+    Next,
+    /// Says what to do after an error. The program comes back there.
+    Errors,
+    /// Leaves the code that answers an error.
+    Resume,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Memory {
     Take,
@@ -331,6 +348,16 @@ pub trait LanguagePack: Sync {
 
     /// The method at a position in the table of a class of the library.
     fn method_of(&self, _class: &str, _position: u64, _image: &Image) -> Option<String> {
+        None
+    }
+
+    /// The statement behind a function of the runtime.
+    fn phrase(&self, _name: &str) -> Option<Phrase> {
+        None
+    }
+
+    /// The words of the source for a phrase about errors, by its first parameter.
+    fn errors(&self, _phrase: Phrase, _value: i32) -> Option<&'static str> {
         None
     }
 

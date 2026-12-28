@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with `new` and `delete`, the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
+Last update: 28 December 2026, with the loops and the errors of VB6. Before it, `new` and `delete`, the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -149,10 +149,10 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 The project, the forms, the events and the code are read. What is left:
 
 - [ ] **P1** Members of libraries and controls of other makers have no name: they appear as `member_7` or `method_24`. Neither have a few members of VB6 itself, whose place could not be checked with a real program. In the programs that were tried, this is about one member in three
-- [ ] **P1** In 4 of about 700 functions of the large programs that were tried, the place of the stack is lost after a call to such a member, and what follows is hard to read. Of all the functions, 7 of 1,148 have a value that is not known, and say so
-- [ ] **P1** `For Each` and `For` with variants appear as calls, such as `ForEachVar(…)`, with variables of the runtime
-- [ ] **P1** `On Error GoTo` appears as `if (OnError(1)) { … }`, with the code of the label inside. `Resume` only as a call
 - [ ] **P2** Arrays of the program and structures (`Type`) appear with their descriptor and their offsets
+- [ ] **P2** `On Error GoTo`: the `catch` also answers the errors of the lines after the `try`, which only a comment says. `if (OnError(1))` and `Resume(1)` stay where the code of the label is mixed with the rest, or goes back to another label: 6 of about 90 in the programs that were tried
+- [ ] **P3** A loop with a counter that can hold any value writes the counter before it, `v1 = Empty`, and `for each` can show its variable as a part of an array, `array1[2]`, when others are next to it
+- [ ] **P3** Five functions of about 1,100 have a value that is not known, and say so
 - [ ] **P2** The list groups the functions by form, module and class, but the page of one starts at its functions: its variables are not described
 - [ ] **P2** Programs compiled to P-Code: the project and the forms are shown, but not the code
 - [ ] **P2** Controls of other makers: their name, their type, their position and their events are shown, but not their own properties. For those made by the project itself, some events are only a number

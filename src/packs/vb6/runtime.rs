@@ -4,6 +4,7 @@
 use crate::ctype::{CType, Prototype};
 use crate::image::Image;
 use crate::objects::{reference, variant, Action, Class, Meaning, Member, Objects};
+use crate::packs::Phrase;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -17,6 +18,7 @@ pub struct Function {
     /// Name for the reader.
     pub shown: &'static str,
     pub meaning: Option<Meaning>,
+    pub phrase: Option<Phrase>,
     /// Parameters that come in registers.
     pub in_registers: usize,
     /// Whether the only one is at the top of the floating point stack.
@@ -38,8 +40,9 @@ fn runtime() -> &'static Runtime {
             let params = types(if params == "-" { "" } else { params });
             let prototype = Prototype { name: name.to_string(), result: value(result), params, variadic: call == "list" };
             let in_registers = if call == "fast" { prototype.params.len().min(2) } else { 0 };
+            let phrase = rest.first().and_then(|m| phrase(m));
             all.numbers.insert(number.parse().expect("the number of a function"), name);
-            all.functions.insert(name, Function { prototype, shown, meaning: rest.first().map(|m| meaning(m)), in_registers, takes_float: call == "top" });
+            all.functions.insert(name, Function { prototype, shown, meaning: rest.first().filter(|_| phrase.is_none()).map(|m| meaning(m)), phrase, in_registers, takes_float: call == "top" });
         }
         all
     })
@@ -52,6 +55,22 @@ pub fn function(name: &str) -> Option<&'static Function> {
 /// The real name of a function imported by its number.
 pub fn numbered(name: &str) -> Option<&'static str> {
     runtime().numbers.get(&name.strip_prefix(NUMBERED)?.parse().ok()?).copied()
+}
+
+/// A statement of the source.
+fn phrase(text: &str) -> Option<Phrase> {
+    let mut parts = text.split(':');
+    let kind = parts.next().unwrap_or_default();
+    let numbers: Vec<usize> = parts.filter_map(|p| p.parse().ok()).collect();
+    Some(match (kind, &numbers[..]) {
+        ("each", &[item, list]) => Phrase::Each { item, list, address: false },
+        ("each_value", &[item, list]) => Phrase::Each { item, list, address: true },
+        ("count", &[counter, first, last, step]) => Phrase::Count { counter, first, last, step },
+        ("next", []) => Phrase::Next,
+        ("errors", []) => Phrase::Errors,
+        ("resume", []) => Phrase::Resume,
+        _ => return None,
+    })
 }
 
 fn meaning(text: &'static str) -> Meaning {
