@@ -83,7 +83,7 @@ fn limits_stop_the_analysis() {
     // This program is large enough to need more than 20 MB.
     let me = env!("CARGO_BIN_EXE_bgh");
     let (ok, _, error) = bgh(&["decompile", me, "--memory-limit", "20"]);
-    assert!(!ok && error.contains("more than 20 MB"), "{error}");
+    assert!(!ok && error.contains("more than 20 MB") && error.contains("--memory-limit"), "{error}");
     let (ok, _, error) = bgh(&["decompile", me, "--time-limit", "1"]);
     assert!(!ok && error.contains("more than 1 seconds"), "{error}");
 }

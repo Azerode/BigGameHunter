@@ -16,6 +16,8 @@ use sandbox::Limits;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 const HELP: &str = "\
 BigGameHunter turns compiled programs into C that people can read, and
@@ -74,8 +76,10 @@ Options:
                       source goes to the screen
   --force             replace files that exist
   --json              answer in JSON
-  --time-limit N      stop the analysis after N seconds (default 300)
-  --memory-limit N    stop the analysis above N megabytes (default 4096)
+  --time-limit N      stop the analysis after N seconds; without it, 300, and
+                      more for programs above 10 MB
+  --memory-limit N    stop the analysis above N megabytes; without it, 4096,
+                      and more for programs above 25 MB
   --no-isolation      do not restrict the analysis process; for trusted files only
   --help, --version
 
@@ -99,7 +103,26 @@ struct Options {
     force: bool,
     /// The library to study in a .NET program that is only one file.
     inside: Option<String>,
-    limits: Limits,
+    /// What was asked for, instead of what the size of the program gives.
+    seconds: Option<u64>,
+    megabytes: Option<u64>,
+    isolated: bool,
+    /// Set to give up before the end.
+    stop: Arc<AtomicBool>,
+}
+
+impl Options {
+    /// What the analysis of files of this size may take. A program of 30 MB
+    /// can need 3 GB, and some minutes with four processors.
+    fn limits(&self, size: usize) -> Limits {
+        let size = size as u64 >> 20;
+        Limits {
+            seconds: self.seconds.unwrap_or((size * 30).clamp(300, 3600)),
+            megabytes: self.megabytes.unwrap_or((size * 160).clamp(4096, 12288)),
+            isolated: self.isolated,
+            stop: self.stop.clone(),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -151,7 +174,10 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         out: None,
         force: false,
         inside: None,
-        limits: Limits { seconds: 300, megabytes: 4096, isolated: true, stop: Default::default() },
+        seconds: None,
+        megabytes: None,
+        isolated: true,
+        stop: Default::default(),
     };
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -172,9 +198,9 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             "--symbols" => options.symbols = Some(value()?.into()),
             "--out" => options.out = Some(value()?.into()),
             "--force" => options.force = true,
-            "--time-limit" => options.limits.seconds = number(value()?)?,
-            "--memory-limit" => options.limits.megabytes = number(value()?)?,
-            "--no-isolation" => options.limits.isolated = false,
+            "--time-limit" => options.seconds = Some(number(value()?)?),
+            "--memory-limit" => options.megabytes = Some(number(value()?)?),
+            "--no-isolation" => options.isolated = false,
             _ if a.starts_with("--") => return Err(format!("unknown option {a}. See `bgh --help`")),
             _ => positional.push(a),
         }
@@ -272,7 +298,7 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
         }
     }
     if let Some(file) = &options.file {
-        let beside = if options.symbols.is_none() { symbols_beside(file, &options.limits) } else { None };
+        let beside = if options.symbols.is_none() { symbols_beside(file, &options.limits(input.len())) } else { None };
         let symbols = match (&options.symbols, &beside) {
             (Some(asked), _) => Some((commands::ASKED, read(asked)?)),
             (None, Some(found)) => read(found).ok().map(|s| (commands::BESIDE, s)),
@@ -309,7 +335,8 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
         options.request.extend([commands::DECISION.to_string(), line.len().to_string()]);
         input.extend(line.as_bytes());
     }
-    let mut answer = commands::Answer::decode(&sandbox::run(&options.request, input, &options.limits)?)?;
+    let limits = options.limits(input.len());
+    let mut answer = commands::Answer::decode(&sandbox::run(&options.request, input, &limits)?)?;
     match answer.error.take() {
         Some(e) => Err(e),
         None => {
@@ -334,7 +361,7 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
             options.project_text = asked.project.as_ref().map(|p| p.write());
             options.request = request;
             options.file = Some(asked.program.clone());
-            options.limits.stop = stop;
+            options.stop = stop;
             ask(&mut options)
         };
         let asker = window::Asker {

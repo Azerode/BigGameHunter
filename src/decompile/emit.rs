@@ -13,7 +13,7 @@ use crate::objects::{is_variant, variant, Action};
 use crate::symbols::{Part, Step};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
 pub struct SourceFile {
@@ -79,6 +79,8 @@ pub struct Prepared {
     typed: Vec<Typed>,
     shared: Shared,
     globals: BTreeMap<u64, Global>,
+    /// The names of `globals`, which no variable of a function can have.
+    names: HashSet<String>,
     /// Declarations of functions written elsewhere.
     prototypes: std::sync::Mutex<BTreeMap<u64, String>>,
 }
@@ -86,7 +88,8 @@ pub struct Prepared {
 pub fn prepare(cx: &Context, bodies: &[Body]) -> Prepared {
     let (typed, shared) = infer_all(bodies, cx);
     let globals = plan_globals(cx, &shared);
-    Prepared { typed, shared, globals, prototypes: Default::default() }
+    let names = globals.values().map(|g| g.name.clone()).collect();
+    Prepared { typed, shared, globals, names, prototypes: Default::default() }
 }
 
 /// Byte `n` of an expression of 8 bytes, when it is negative.
@@ -223,9 +226,23 @@ struct Files<'a> {
     missing: RefCell<BTreeSet<u64>>,
     /// Type and element count of each global.
     globals: &'a BTreeMap<u64, Global>,
+    names: &'a HashSet<String>,
     /// Those that the C written so far uses.
     used: RefCell<BTreeSet<u64>>,
     refused: RefCell<Vec<String>>,
+}
+
+impl Files<'_> {
+    /// Takes what writing a function needed.
+    fn add(&self, other: Files) {
+        self.headers.borrow_mut().extend(other.headers.take());
+        self.helpers.borrow_mut().extend(other.helpers.take());
+        self.unknown.borrow_mut().extend(other.unknown.take());
+        self.thrown.borrow_mut().extend(other.thrown.take());
+        self.missing.borrow_mut().extend(other.missing.take());
+        self.used.borrow_mut().extend(other.used.take());
+        self.refused.borrow_mut().extend(other.refused.take());
+    }
 }
 
 struct Global {
@@ -2037,7 +2054,7 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
 
 /// A `piece` only declares the data that it uses.
 pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &BTreeSet<u64>, hidden: &[Hidden], alone: Option<&Alone>, piece: bool) -> Output {
-    let Prepared { typed, shared, globals, prototypes: elsewhere } = prepared;
+    let Prepared { typed, shared, globals, names, prototypes: elsewhere } = prepared;
     let new_files = || Files {
         cx,
         hidden,
@@ -2049,6 +2066,7 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
         missing: RefCell::default(),
         used: RefCell::default(),
         globals,
+        names,
         refused: RefCell::default(),
     };
     let files = new_files();
@@ -2064,12 +2082,16 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     };
     let mut left = alone.and_then(|a| a.depth);
     while !next.is_empty() {
-        for addr in std::mem::take(&mut next) {
-            if !done.insert(addr) {
-                continue;
-            }
-            let written = known.get(&addr).and_then(|&i| super::guarded(|| write_function(&files, &bodies[i], &typed[i])));
-            if let Some((prototype, text, summary)) = written {
+        let now: Vec<u64> = std::mem::take(&mut next).into_iter().filter(|a| done.insert(*a)).collect();
+        let write = |addr| {
+            let &i = known.get(&addr)?;
+            let own = new_files();
+            Some((write_function(&own, &bodies[i], &typed[i]), own))
+        };
+        let written = if now.len() < 100 { super::one_by_one(&now, write) } else { super::in_parallel(&now, write) };
+        for (addr, written) in now.into_iter().zip(written) {
+            if let Some(((prototype, text, summary), own)) = written.flatten() {
+                files.add(own);
                 prototypes.insert(addr, prototype);
                 functions.push((addr, text, summary));
             } else if known.contains_key(&addr) || failed.contains(&addr) {
@@ -2199,7 +2221,7 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     }
 
     let mut refused = files.refused.take();
-    if alone.is_none() && cx.program.own_functions().all(|f| functions.iter().any(|o| o.0 == f.addr)) {
+    if alone.is_none() && cx.program.own_functions().all(|f| functions.binary_search_by_key(&f.addr, |o| o.0).is_ok()) {
         let shown = |a: &u64| files.globals.contains_key(a) || cx.program.functions.values().any(|f| f.code.contains_key(a));
         let lost = cx.program.project.comments.keys().filter(|a| !shown(a));
         refused.extend(lost.map(|a| format!("0x{a:x}: this comment belongs to no function, instruction or variable of the C")));
@@ -2429,7 +2451,7 @@ fn parameter_name(files: &Files, source: &Function, i: usize) -> String {
 fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let source = &files.cx.program.functions[&body.addr];
     let mut names = vec![String::new(); body.func.vars.len()];
-    let mut taken: BTreeSet<String> = files.globals.values().map(|g| g.name.clone()).collect();
+    let mut taken = Taken { everywhere: Some(files.names), here: BTreeSet::new() };
     let mut used = vec![false; names.len()];
     body.func.for_each_expr(&mut |e| {
         e.visit(&mut |e| match e {
@@ -2437,7 +2459,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
             // A variable with the name of a function would hide it.
             Expr::Call(c) => match &c.callee {
                 Callee::Address(a) => {
-                    taken.extend(files.cx.program.functions.get(a).map(|f| f.name.clone()));
+                    taken.here.extend(files.cx.program.functions.get(a).map(|f| f.name.clone()));
                 }
                 Callee::Import(name) => {
                     taken.insert(crate::model::shown(files.cx.program.pack, name));
@@ -2509,14 +2531,14 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     let mut letters = ["i", "j", "k", "l", "m", "n"].iter();
     for v in loops {
         if names[v].is_empty() && matches!(typed.vars[v], CType::Int(..)) {
-            if let Some(name) = letters.find(|l| !taken.contains(**l)) {
+            if let Some(name) = letters.find(|l| !taken.has(l)) {
                 taken.insert(name.to_string());
                 names[v] = name.to_string();
             }
         }
     }
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut fresh = |prefix: &'static str, taken: &mut BTreeSet<String>| loop {
+    let mut fresh = |prefix: &'static str, taken: &mut Taken| loop {
         let n = counts.entry(prefix).or_default();
         *n += 1;
         let name = format!("{prefix}{n}");
@@ -2593,7 +2615,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
             }
         }
         // A new name must not hide something else.
-        let left: BTreeSet<&str> = taken.iter().map(String::as_str).filter(|n| !apply.contains_key(n)).collect();
+        let left: BTreeSet<&str> = taken.names().filter(|n| !apply.contains_key(n)).collect();
         let mut given: BTreeSet<&str> = BTreeSet::new();
         apply.retain(|old, new| {
             let free = !left.contains(new) && given.insert(new);
@@ -2617,8 +2639,30 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
     (names, object_names, unused)
 }
 
+/// Names that something already has.
+struct Taken<'a> {
+    /// In the whole program. There can be many, so they are shared.
+    everywhere: Option<&'a HashSet<String>>,
+    here: BTreeSet<String>,
+}
+
+impl Taken<'_> {
+    fn has(&self, name: &str) -> bool {
+        self.here.contains(name) || self.everywhere.is_some_and(|all| all.contains(name))
+    }
+
+    /// Takes a name. Returns `false` when something already has it.
+    fn insert(&mut self, name: String) -> bool {
+        !self.has(&name) && self.here.insert(name)
+    }
+
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.everywhere.into_iter().flatten().chain(&self.here).map(String::as_str)
+    }
+}
+
 /// The name itself, or with a number when something else already has it.
-fn unique(name: String, taken: &mut BTreeSet<String>) -> String {
+fn unique(name: String, taken: &mut Taken) -> String {
     let mut out = name.clone();
     let mut n = 2;
     while !taken.insert(out.clone()) {
@@ -2645,7 +2689,7 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
         .map(|(a, u)| (*a, u.clone()))
         .collect();
     let mut out: BTreeMap<u64, Global> = BTreeMap::new();
-    let mut names: BTreeSet<String> = program.functions.values().map(|f| f.name.clone()).collect();
+    let mut names = Taken { everywhere: None, here: program.functions.values().map(|f| f.name.clone()).collect() };
     // Data can hold the address of other data, which is then needed as well.
     while let Some((addr, usage)) = wanted.pop_first() {
         if out.contains_key(&addr) {

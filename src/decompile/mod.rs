@@ -60,7 +60,8 @@ use crate::x64::Insn;
 use build::{NamedSlot, StackObject};
 use ir::*;
 use signature::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub struct Context<'a> {
     pub program: &'a Program,
@@ -388,16 +389,24 @@ impl<'a> Decompiler<'a> {
         }
         let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
         let mut failed: BTreeSet<u64> = BTreeSet::new();
-        for &addr in &order {
-            let Some((_, f)) = guarded(|| analyse(&program.functions[&addr], &cx, None, None, &[])) else {
-                failed.insert(addr);
-                continue;
+        for group in groups(&cx, &order) {
+            let read = |addr| {
+                let (_, f) = analyse(&program.functions[&addr], &cx, None, None, &[]);
+                let signature = cx.described(addr, &f).unwrap_or_else(|| {
+                    Signature { params: cx.received_with(addr, &f), returns: Some(own_result(&f)), variadic: f.variadic, more: None, prototype: None }
+                });
+                (signature, f)
             };
-            let signature = cx.described(addr, &f).unwrap_or_else(|| {
-                Signature { params: cx.received_with(addr, &f), returns: Some(own_result(&f)), variadic: f.variadic, more: None, prototype: None }
-            });
-            cx.signatures.insert(addr, signature);
-            facts.insert(addr, f);
+            let size: usize = group.iter().map(|a| program.functions[a].code.len()).sum();
+            let found = if size < SMALL { one_by_one(&group, read) } else { in_parallel(&group, read) };
+            for (&addr, found) in group.iter().zip(found) {
+                let Some((signature, f)) = found else {
+                    failed.insert(addr);
+                    continue;
+                };
+                cx.signatures.insert(addr, signature);
+                facts.insert(addr, f);
+            }
         }
         for round in 0..2 {
             let mut returns = decide_returns(program, &facts);
@@ -484,8 +493,11 @@ impl<'a> Decompiler<'a> {
     /// several pieces.
     pub fn pieces(&self, wanted: Option<&Alone>) -> Pieces<'_> {
         let (bodies, selected) = match wanted {
-            Some(wanted) => self.alone(wanted),
-            None => (self.bodies.clone(), self.write()),
+            Some(wanted) => {
+                let (bodies, selected) = self.alone(wanted);
+                (Cow::Owned(bodies), selected)
+            }
+            None => (Cow::Borrowed(self.bodies.as_slice()), self.write()),
         };
         let prepared = emit::prepare(&self.cx, &bodies);
         Pieces { decompiler: self, bodies, prepared, selected }
@@ -495,7 +507,7 @@ impl<'a> Decompiler<'a> {
 /// Functions that are written in several pieces.
 pub struct Pieces<'a> {
     decompiler: &'a Decompiler<'a>,
-    bodies: Vec<Body>,
+    bodies: Cow<'a, [Body]>,
     prepared: emit::Prepared,
     selected: Output,
 }
@@ -570,6 +582,10 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     name_ends(&mut body);
     name_global_ends(&mut body.func, program);
     count_from_starts(&mut body.func, program);
+    let numbers = body.func.pack(&body.param_vars);
+    for v in body.param_vars.iter_mut().flatten() {
+        *v = numbers[*v].expect("parameters are kept");
+    }
     body
 }
 
@@ -684,7 +700,7 @@ pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
 
 /// Results in the same order as `order`; `None` where the work failed.
 pub(crate) fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Option<T>> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16).min(order.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(Vec::with_capacity(order.len()));
     std::thread::scope(|scope| {
@@ -707,6 +723,48 @@ pub(crate) fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync
     results.into_iter().map(|r| r.1).collect()
 }
 
+/// The same on one processor. Threads must wait for each other at the end, which
+/// takes longer than a little work itself when the computer is busy.
+pub(crate) fn one_by_one<T>(order: &[u64], work: impl Fn(u64) -> T) -> Vec<Option<T>> {
+    order.iter().map(|a| guarded(|| work(*a))).collect()
+}
+
+/// The functions that the code of another one reaches directly.
+fn callees<'a>(cx: &'a Context, f: &'a Function) -> impl Iterator<Item = u64> + 'a {
+    let calls = f.instructions().filter(|i| matches!(i.name, "call" | "jmp"));
+    calls.flat_map(|i| match cx.reached(i) {
+        Some(t) => vec![t],
+        None => methods_called(cx.program, i.addr),
+    })
+}
+
+/// The methods that a call through the table of an object can reach.
+fn methods_called(program: &Program, call: u64) -> Vec<u64> {
+    program.classes.flow.calls.get(&call).map_or(Vec::new(), |c| program.classes.reached(*c).to_vec())
+}
+
+/// Groups with fewer instructions are read on one processor.
+const SMALL: usize = 10_000;
+
+/// Splits functions that are in the order of `callees_first` into groups: what
+/// a function calls is in a group before its own, so that those of a group can
+/// be read at the same time. When functions call each other in a circle, the
+/// first one in the order does not wait for the others.
+fn groups(cx: &Context, order: &[u64]) -> Vec<Vec<u64>> {
+    let mut groups: Vec<Vec<u64>> = Vec::new();
+    let mut group_of: HashMap<u64, usize> = HashMap::new();
+    for &addr in order {
+        let before = callees(cx, &cx.program.functions[&addr]).filter_map(|t| group_of.get(&t).map(|g| g + 1));
+        let group = before.max().unwrap_or(0);
+        group_of.insert(addr, group);
+        if groups.len() <= group {
+            groups.push(Vec::new());
+        }
+        groups[group].push(addr);
+    }
+    groups
+}
+
 /// Functions to decompile, called functions before their callers.
 fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
     let own: Vec<&Function> = program.own_functions().collect();
@@ -726,7 +784,7 @@ fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
             let calls = f.instructions().filter(|i| matches!(i.name, "call" | "jmp"));
             let targets = calls.flat_map(|i| match i.target() {
                 Some(t) => vec![t],
-                None => program.classes.flow.calls.get(&i.addr).map_or(Vec::new(), |c| program.classes.reached(*c).to_vec()),
+                None => methods_called(program, i.addr),
             });
             targets.filter(|t| read_set.contains(t)).collect()
         };
