@@ -122,6 +122,13 @@ pub const SHORTER: &[(&str, &str)] = &[
     ("basic_stringbuf", "stringbuf"),
 ];
 
+/// Names of namespaces and classes as one word for C.
+fn joined(path: &[String]) -> String {
+    let words = path.iter().filter(|w| !HIDDEN.contains(&w.as_str()));
+    let words = words.map(|w| SHORTER.iter().find(|s| s.0 == w).map_or(w.as_str(), |s| s.1));
+    crate::model::identifier(&words.collect::<Vec<&str>>().join("_"))
+}
+
 impl Decoded {
     /// The class or the namespace that has a function, with what is between
     /// `<` and `>`.
@@ -141,11 +148,21 @@ impl Decoded {
         class
     }
 
+    /// Whether the name can only be that of a function of a class. A namespace
+    /// looks the same as a class.
+    pub fn is_method(&self) -> bool {
+        let own = matches!(self.role, Role::Constructor | Role::Destructor | Role::Deleter | Role::Conversion);
+        own || self.has_object == Some(true) || self.params.is_some() && self.full.ends_with(") const")
+    }
+
+    /// What the names of the functions of the same class start with in C.
+    pub fn owner_identifier(&self) -> String {
+        joined(&self.path[..self.path.len().saturating_sub(1)])
+    }
+
     /// A short name that is valid in C: `Circle_area`.
     pub fn identifier(&self) -> String {
-        let words = self.path.iter().filter(|w| !HIDDEN.contains(&w.as_str()));
-        let words = words.map(|w| SHORTER.iter().find(|s| s.0 == w).map_or(w.as_str(), |s| s.1));
-        let name = crate::model::identifier(&words.collect::<Vec<&str>>().join("_"));
+        let name = joined(&self.path);
         match self.role {
             Role::Table => format!("{name}_methods"),
             Role::Description => format!("{name}_type"),

@@ -4,7 +4,7 @@
 use crate::commands::{json, text, unusable, Answer, Request, FORMS, REPORT};
 use crate::json::Json;
 use crate::links::{list_calls, shorten, show_found, Found};
-use crate::view::{ItemKind, ShownItem, ShownCall, ShownData, ShownFunction, ShownInsn, View};
+use crate::view::{ItemKind, ShownItem, ShownCall, ShownData, ShownFunction, ShownGroup, ShownInsn, View};
 use bgh::decompile::{Output, SourceFile};
 use bgh::dotnet::needs::{needs, Selection};
 use bgh::dotnet::whole::{listed, Listed, Whole};
@@ -247,6 +247,7 @@ fn view(a: &Assembly, project: &Project, options: &Request) -> (View, Vec<String
     });
     let mut functions: Vec<ShownFunction> = functions.collect();
     functions.dedup_by_key(|f| f.addr);
+    let groups = groups(a, &whole);
     let source = whole.output.files.pop();
     let (source, links) = source.map(|f| (f.text, f.links)).unwrap_or_default();
     let view = View {
@@ -264,10 +265,45 @@ fn view(a: &Assembly, project: &Project, options: &Request) -> (View, Vec<String
         triggers,
         behaviours,
         forms,
-        classes: Vec::new(),
+        groups,
         ..View::default()
     };
     (view, whole.output.refused)
+}
+
+/// Lines of a type in the source, from the line that declares it: those above
+/// it say more about it, and it ends at the bracket with the same margin.
+fn extent(lines: &[&str], declared: usize) -> (usize, usize) {
+    let margin = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let Some(deep) = lines.get(declared).map(|l| margin(l)) else { return (0, 0) };
+    let above = |l: &&&str| margin(l) == deep && l[deep..].starts_with(['[', '/']);
+    let first = declared - lines[..declared].iter().rev().take_while(above).count();
+    // Without a bracket under it, all of the type is on its line.
+    let under = lines[declared + 1..].iter().find(|l| margin(l) <= deep);
+    let open = under.is_some_and(|l| margin(l) == deep && &l[deep..] == "{");
+    let end = lines[declared..].iter().position(|l| open && margin(l) == deep && l[deep..].starts_with('}'));
+    (first, declared + end.unwrap_or(0) + 1 - first)
+}
+
+/// The types that the source has, by name.
+fn groups(a: &Assembly, whole: &Whole) -> Vec<ShownGroup> {
+    let Some(source) = whole.output.files.first() else { return Vec::new() };
+    let lines: Vec<&str> = source.text.lines().collect();
+    let mut members: BTreeMap<usize, Vec<u64>> = BTreeMap::new();
+    for m in &whole.methods {
+        members.entry(a.methods[m.index].owner).or_default().push(m.addr);
+    }
+    let types = (0..a.types.len()).filter_map(|t| {
+        let declared = *whole.output.items.get(&a.item_address(Item::Type(t)))?;
+        let name = a.type_title(TypeId::Own(t));
+        let mut members = members.remove(&t).unwrap_or_default();
+        members.sort_by_key(|m| whole.output.places.get(m).map_or((usize::MAX, *m), |p| (p.0, *m)));
+        members.dedup();
+        Some(ShownGroup { short: name.clone(), name, about: String::new(), lines: extent(&lines, declared), members })
+    });
+    let mut out: Vec<ShownGroup> = types.collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
 /// What has a name, where it is declared, and the instructions that use it.
@@ -518,6 +554,13 @@ fn with_code(a: &Assembly, file: &SourceFile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_type_goes_from_its_attributes_to_its_bracket() {
+        let source = "namespace Zoo\n{\n    enum Size { Small }\n\n    [Serializable]\n    class Dog\n    {\n        void Cry()\n        {\n        }\n    }\n\n    delegate void Cry();\n}";
+        let lines: Vec<&str> = source.lines().collect();
+        assert_eq!([2, 5, 12, 99].map(|l| extent(&lines, l)), [(2, 1), (4, 7), (12, 1), (0, 0)]);
+    }
     use crate::links::tests::common;
 
     /// What the window receives about a program of the tests.

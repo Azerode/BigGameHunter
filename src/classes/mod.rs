@@ -3,6 +3,7 @@
 //! says about its classes. The rest is found in the code.
 
 pub mod flow;
+pub mod groups;
 pub mod library;
 mod methods;
 pub mod shapes;

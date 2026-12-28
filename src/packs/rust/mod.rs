@@ -161,6 +161,10 @@ impl LanguagePack for RustPack {
         names::readable(symbol)
     }
 
+    fn owner(&self, symbol: &str) -> Option<super::Owner> {
+        names::owner(&names::decode(symbol)?)
+    }
+
     fn is_invisible(&self, name: &str) -> bool {
         // Only there for the linker.
         name.contains("no_alloc_shim_is_unstable") || CPack.is_invisible(name)

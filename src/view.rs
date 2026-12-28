@@ -6,7 +6,7 @@ use bgh::features::{Feature, Member};
 use bgh::outline::Line;
 
 /// Announces the format, so that two versions never mix.
-const MAGIC: &[u8] = b"BGH view 8\n";
+const MAGIC: &[u8] = b"BGH view 9\n";
 
 #[derive(Debug, Default, PartialEq)]
 pub struct View {
@@ -37,6 +37,23 @@ pub struct View {
     pub forms: Vec<(String, Vec<Line>)>,
     /// The classes, in the same way.
     pub classes: Vec<(String, Vec<Line>)>,
+    /// The functions by class, by name.
+    pub groups: Vec<ShownGroup>,
+}
+
+/// A class, or what the language has instead, and its functions.
+#[derive(Debug, Default, PartialEq)]
+pub struct ShownGroup {
+    /// As the author wrote it.
+    pub name: String,
+    /// What the names of its functions start with.
+    pub short: String,
+    /// What to say above its functions.
+    pub about: String,
+    /// First line in the source and number of lines, when the source has the
+    /// whole class in one place.
+    pub lines: (usize, usize),
+    pub members: Vec<u64>,
 }
 
 /// A menu item, a button or another start of a feature. Also the evidence of a
@@ -260,6 +277,12 @@ impl View {
             });
             });
         }
+        w.list(&self.groups, |w, g| {
+            [&g.name, &g.short, &g.about].into_iter().for_each(|t| w.text(t));
+            w.number(g.lines.0 as u64);
+            w.number(g.lines.1 as u64);
+            w.list(&g.members, |w, m| w.number(*m));
+        });
         w.0
     }
 
@@ -295,12 +318,13 @@ impl View {
         let (triggers, behaviours) = (findings()?, findings()?);
         let mut pages = || r.list(|r| Some((r.text()?, r.list(|r| Some(Line { text: r.text()?, function: r.option()? }))?)));
         let (forms, classes) = (pages()?, pages()?);
+        let groups = r.list(|r| Some(ShownGroup { name: r.text()?, short: r.text()?, about: r.text()?, lines: (r.size()?, r.size()?), members: r.list(Reader::number)? }))?;
         let count = source.lines().count();
         let inside = |(first, length): (usize, usize)| first.checked_add(length).is_some_and(|end| end <= count);
         let ordered = links.is_sorted_by(|a, b| a.0 < b.0) && links.last().is_none_or(|l| l.0 < count);
         let sorted = functions.is_sorted_by(|a, b| a.addr < b.addr) && functions.iter().all(|f| f.code.is_sorted_by(|a, b| a.addr < b.addr));
-        let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines));
-        whole.then_some(View { program, managed, summary, functions, source, header, links, strings, variables, calls, items, locals, features, triggers, behaviours, forms, classes })
+        let whole = r.0.is_empty() && ordered && sorted && functions.iter().all(|f| inside(f.lines)) && groups.iter().all(|g| inside(g.lines));
+        whole.then_some(View { program, managed, summary, functions, source, header, links, strings, variables, calls, items, locals, features, triggers, behaviours, forms, classes, groups })
     }
 }
 
@@ -327,6 +351,7 @@ mod tests {
             triggers: vec![Finding { id: "menu-1-2".into(), group: "menu 1".into(), title: "File > Open".into(), note: String::new(), places: vec![(16, 17)] }],
             behaviours: vec![Finding { group: "Watches".into(), title: "calls f".into(), note: "why".into(), places: vec![(16, 17)], ..Finding::default() }],
             classes: vec![("Shape".into(), vec![Line { text: "class Shape".into(), function: None }])],
+            groups: vec![ShownGroup { name: "Zoo.Box".into(), short: "Zoo.Box".into(), about: "class".into(), lines: (0, 3), members: vec![16] }],
             forms: vec![("Main".into(), vec![Line { text: "on Load:".into(), function: Some(16) }, Line { text: "Width = 7".into(), function: None }])],
         }
     }
@@ -353,7 +378,7 @@ mod tests {
                 bad[i] = value;
                 if let Ok(v) = View::decode(&bad) {
                     let count = v.source.lines().count();
-                    assert!(v.functions.iter().all(|f| f.lines.0 + f.lines.1 <= count) && v.links.iter().all(|l| l.0 < count));
+                    assert!(v.functions.iter().map(|f| f.lines).chain(v.groups.iter().map(|g| g.lines)).all(|l| l.0 + l.1 <= count) && v.links.iter().all(|l| l.0 < count));
                 }
             }
         }

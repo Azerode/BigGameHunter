@@ -59,6 +59,18 @@ pub struct DeclaredTypes {
     pub params: Vec<String>,
 }
 
+/// The class that a symbol puts a function in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Owner {
+    /// As the author wrote it.
+    pub name: String,
+    /// What the names of its functions start with in C.
+    pub short: String,
+    /// Whether it can only be a class. Some languages write the name of a
+    /// namespace in the same way.
+    pub sure: bool,
+}
+
 pub trait LanguagePack: Sync {
     fn manifest(&self) -> Manifest;
 
@@ -265,6 +277,12 @@ pub trait LanguagePack: Sync {
 
     /// The class of a method and the types of its parameters, from its symbol.
     fn declared_types(&self, _symbol: &str) -> Option<DeclaredTypes> {
+        None
+    }
+
+    /// The class, or the type with methods, that a function is part of, by its
+    /// symbol.
+    fn owner(&self, _symbol: &str) -> Option<Owner> {
         None
     }
 

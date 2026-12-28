@@ -72,6 +72,7 @@ The other methods answer questions while the program is read:
 | Method | Question | In the example |
 | --- | --- | --- |
 | `readable` | What is the name for C, and the name as the author wrote it, behind this symbol? | `shop_total`, and `shop.total(titems): longint` |
+| `owner` | Which class, or type with methods, has this function? The window lists it there | `shop.tcounter` for `shop.tcounter.next` |
 | `find_functions` | Does the start of the program lead to functions that nothing else names? | Finds `main` without symbols |
 | `is_invisible` | Did the compiler add this call, with nothing in the source? | `FPC_IOCHECK`, after each `write` |
 | `never_returns` | Does the program stop there? | `fpc_do_exit` |

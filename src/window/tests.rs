@@ -2,7 +2,7 @@
 
 use super::*;
 use bgh::features::{Feature, Member};
-use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownInsn};
+use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownGroup, ShownInsn};
 use bgh::outline::Line;
 use egui::epaint::Shape;
 use egui::{pos2, vec2, Event, Pos2, RawInput, Rect};
@@ -40,6 +40,7 @@ fn example() -> View {
             ("Hierarchy".into(), vec![Line { text: "    Shape".into(), function: None }]),
             ("Shape".into(), vec![Line { text: "class Shape".into(), function: None }, Line { text: "    Creates it:".into(), function: Some(0x20) }]),
         ],
+        groups: Vec::new(),
         program: (1, 2),
         summary: "Format  a test".into(),
         functions,
@@ -138,6 +139,13 @@ impl Screen {
         pos2(rect.left() + rect.width() * at, rect.center().y)
     }
 
+    fn double_click(&mut self, text: &str) {
+        let pos = self.find(text, text);
+        // Clicks before this one would count too.
+        (0..30).for_each(|_| self.frame(Vec::new()));
+        (0..2).for_each(|_| self.press(pos, PointerButton::Primary));
+    }
+
     fn right_click(&mut self, text: &str, part: &str) {
         let pos = self.find(text, part);
         self.press(pos, PointerButton::Secondary);
@@ -181,7 +189,7 @@ fn a_dotnet_program_is_shown_with_its_classes() {
     // The method of another class has the same name: only the call can tell.
     functions.push(function(0x30, "Zoo.Cat.Cry", true, (0, 0), &[]));
     let calls = vec![ShownCall { from: 0x10, site: 0x11, name: "Zoo.Dog.Cry".into(), to: Some(0x20) }];
-    let view = View { managed: true, calls, links: vec![(8, vec![0x11])], functions, source: source.into(), ..View::default() };
+    let view = View { managed: true, calls, links: vec![(8, vec![0x11])], functions, source: source.into(), groups: vec![ShownGroup { name: "Zoo.Dog".into(), short: "Zoo.Dog".into(), lines: (2, 15), members: vec![0x10, 0x20], ..ShownGroup::default() }], ..View::default() };
     let shown = std::sync::Mutex::new(Some(view));
     let mut s = Screen::new(move |_, _| Ok((shown.lock().unwrap().take().unwrap(), Vec::new())));
     s.open("/x/zoo.dll");
@@ -193,6 +201,11 @@ fn a_dotnet_program_is_shown_with_its_classes() {
     assert!(s.sees("class Dog") && s.sees("namespace Zoo"));
     s.click("return Cry();", "Cry");
     assert_eq!(s.app.page, Page::Function(1), "a click on a name opens the method");
+    s.click("Zoo.Dog", "Zoo");
+    assert_eq!((s.app.page, s.app.document.as_ref().unwrap().length(s.app.page)), (Page::Class(0), 15));
+    assert!(s.texts.iter().any(|t| t.0.starts_with("class Dog")) && !s.sees("namespace Zoo"));
+    s.click("get_Name", "get");
+    assert_eq!(s.app.page, Page::Function(0), "its methods have their short name");
     s.typed("y");
     assert!(s.sees("the types of a .NET program are known"), "{:?}", s.texts);
     let folder = Folder::new("dotnet");
@@ -200,6 +213,86 @@ fn a_dotnet_program_is_shown_with_its_classes() {
     s.wait();
     let written: Vec<_> = std::fs::read_dir(&folder.0).unwrap().map(|f| f.unwrap().file_name()).collect();
     assert_eq!(written, ["program.cs"]);
+}
+
+/// The example, where `helper` is a method.
+fn with_a_class() -> View {
+    let functions = vec![
+        function(0x10, "main", true, (2, 6), &[(0x10, "mov edi, 7", None)]),
+        function(0x20, "Shape_draw", true, (9, 4), &[(0x20, "mov [0x90], edi", None), (0x26, "ret", None)]),
+    ];
+    let header = "struct Shape;\n\nstruct Shape {\n    int side;\n};\n".to_string();
+    let groups = vec![ShownGroup { name: "draw::Shape".into(), short: "Shape".into(), about: "class draw::Shape : Thing".into(), lines: (0, 0), members: vec![0x20] }];
+    let source = example().source.replace("helper", "Shape_draw");
+    View { functions, header, groups, source, ..example() }
+}
+
+#[test]
+fn a_class_is_seen_whole_or_one_method_at_a_time() {
+    let mut s = Screen::new(|_, _| Ok((with_a_class(), Vec::new())));
+    s.open("/x/shapes");
+    s.wait();
+    assert_eq!(s.app.rows, [Row::Class(0, 1), Row::Function(0, false)]);
+    s.click("draw::Shape", "draw");
+    assert_eq!(s.app.page, Page::Class(0));
+    // What it is, what it has, then its methods.
+    for text in ["// class draw::Shape : Thing", "struct Shape {", "    int side;", "void Shape_draw(int a)"] {
+        assert!(s.sees(text), "{text}: {:?}", s.texts);
+    }
+    assert!(!s.sees("int main(void)"));
+    // A line of a method shows its machine code.
+    assert!(!s.sees("mov [0x90], edi"));
+    s.click("counter = a;", "counter");
+    s.frame(Vec::new());
+    assert!(s.sees("mov [0x90], edi"));
+    assert_eq!((s.app.current(), &s.app.insns), (Some(1), &[0x20].into()));
+    // Its arrow shows the methods, by their own name.
+    let name = s.texts.iter().find(|t| t.0 == "draw::Shape").unwrap().1;
+    let arrow = pos2(name.left() - 12.0, name.center().y);
+    s.press(arrow, PointerButton::Primary);
+    assert_eq!(s.app.rows, [Row::Class(0, 1), Row::Function(1, true), Row::Function(0, false)]);
+    s.frame(Vec::new());
+    s.click("draw", "draw");
+    assert_eq!(s.app.page, Page::Function(1));
+    assert!(!s.sees("struct Shape {"));
+    s.press(arrow, PointerButton::Primary);
+    assert_eq!(s.app.rows.len(), 2, "it closes again");
+}
+
+#[test]
+fn a_method_opens_its_class_in_the_list() {
+    let mut s = Screen::new(|_, _| Ok((with_a_class(), Vec::new())));
+    s.open("/x/shapes");
+    s.wait();
+    s.click("Shape_draw(7);", "Shape_draw");
+    assert_eq!(s.app.rows, [Row::Class(0, 1), Row::Function(1, true), Row::Function(0, false)]);
+    // The name of a class finds all of it.
+    s.click("Filter functions", "Filter");
+    s.frame(vec![Event::Text("draw::sh".into())]);
+    s.frame(Vec::new());
+    assert_eq!(s.app.rows, [Row::Class(0, 1), Row::Function(1, true)]);
+}
+
+#[test]
+fn the_whole_program_is_one_page() {
+    let mut s = Screen::opened();
+    assert_eq!(s.app.rows, [Row::Function(0, false), Row::Function(1, false)]);
+    s.click("Whole program", "Whole");
+    for text in ["struct item;", "int counter;", "int main(void)", "void helper(int a)"] {
+        assert!(s.sees(text), "{text}: {:?}", s.texts);
+    }
+    s.click("counter = a;", "counter");
+    s.frame(Vec::new());
+    assert!(s.sees("mov [0x90], edi"));
+    s.click("mov [0x90], edi", "mov");
+    // The header has one line, and an empty one is under it.
+    assert_eq!(s.app.lines, [11, 13].into());
+    let d = Document::new(example(), Vec::new());
+    assert_eq!(d.home(Page::Whole, 13), (Page::Function(1), 2));
+    assert_eq!(d.home(Page::Whole, 0), (Page::Data, 0));
+    assert_eq!(d.home(Page::Whole, 2), (Page::Data, 2));
+    let text = |p| (0..d.length(p)).map(|l| d.line(p, l)).collect::<Vec<_>>().join("\n");
+    assert_eq!(text(Page::Whole), format!("{}\n{}", d.view.header, d.view.source).trim_end());
 }
 
 #[test]
@@ -304,13 +397,53 @@ fn a_long_reading_can_be_stopped() {
 fn files_can_be_chosen() {
     let folder = std::env::temp_dir().join(format!("bgh-window-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("inside")).unwrap();
-    std::fs::write(folder.join("inside/some.exe"), "x").unwrap();
+    std::fs::write(folder.join("inside/some.exe"), "x".repeat(3000)).unwrap();
+    std::fs::write(folder.join("inside/notes.txt"), "x").unwrap();
+    std::fs::write(folder.join("inside/zebra.dll"), "x").unwrap();
     let mut s = Screen::new(|asked, _| if asked.program.ends_with("some.exe") { Ok((example(), Vec::new())) } else { Err("another file".into()) });
     s.key(Key::O, Modifiers::COMMAND);
     s.app.browser.enter(folder.clone());
     (0..3).for_each(|_| s.frame(Vec::new()));
-    s.click("inside/", "inside");
-    s.click("some.exe", "some");
+    assert!(s.sees("Home") && s.sees("Date modified") && s.sees("Folder"));
+    s.click("inside", "inside");
+    assert!(!s.sees("some.exe"), "one click only selects");
+    s.click("Open", "Open");
+    assert!(s.sees("some.exe") && s.sees("3 KB") && s.sees("Windows library"), "{:?}", s.texts);
+
+    // Back and up, with the buttons and the keyboard.
+    // The first one is for the source, behind.
+    let back = s.texts.iter().rfind(|t| t.0 == "←").unwrap().1.center();
+    s.press(back, PointerButton::Primary);
+    assert!(!s.sees("some.exe"));
+    s.key(Key::ArrowRight, Modifiers::ALT);
+    assert!(s.sees("some.exe"));
+    s.key(Key::Backspace, Modifiers::NONE);
+    assert!(!s.sees("some.exe"));
+    s.typed("i");
+    s.key(Key::Enter, Modifiers::NONE);
+
+    // Filter, search and order.
+    s.app.browser.programs_only(true);
+    s.frame(Vec::new());
+    assert!(s.sees("some.exe") && !s.sees("notes.txt"));
+    s.app.browser.programs_only(false);
+    s.frame(Vec::new());
+    let place = |s: &Screen, name: &str| s.find(name, name).y;
+    assert!(place(&s, "notes.txt") < place(&s, "zebra.dll"));
+    s.click("Name", "Name");
+    assert!(place(&s, "notes.txt") > place(&s, "zebra.dll"));
+    s.click("Search in inside", "Search");
+    s.typed("ZEB");
+    assert!(s.sees("zebra.dll") && !s.sees("some.exe"));
+    s.app.browser.enter(folder.join("inside"));
+    (0..2).for_each(|_| s.frame(Vec::new()));
+
+    // A path that does not exist, then the file.
+    s.key(Key::L, Modifiers::COMMAND);
+    s.typed("/nothing");
+    s.key(Key::Enter, Modifiers::NONE);
+    assert!(s.sees("there is no such file or folder"), "{:?}", s.texts);
+    s.double_click("some.exe");
     std::fs::remove_dir_all(&folder).unwrap();
     s.wait();
     assert!(s.sees("int main(void)"));
@@ -605,7 +738,7 @@ fn a_project_can_be_opened_and_closed() {
         s.app.browser.enter(folder.0.clone());
         (0..3).for_each(|_| s.frame(Vec::new()));
         assert!(!s.sees("other.txt"));
-        s.click(name, name);
+        s.double_click(name);
         s.wait();
         assert!(s.sees(seen) && s.sees("Project: names.bgh") && s.sees("counter = a;"), "{:?}", s.texts);
         s.app.browser.open = false;
@@ -871,4 +1004,50 @@ fn an_export_has_settings() {
     // The choices stay for the next export.
     s.choose("File", "Export the C…");
     assert_eq!(save(&mut s, "program.exe-src"), "decompile --asm");
+}
+
+/// `main` calls `helper` twice, which calls itself and `puts`.
+fn with_calls() -> View {
+    let call = |from, site, name: &str, to| ShownCall { from, site, name: name.into(), to };
+    let calls = vec![call(0x10, 0x15, "helper", Some(0x20)), call(0x10, 0x17, "helper", Some(0x20)), call(0x10, 0x1a, "exit", None), call(0x20, 0x21, "helper", Some(0x20)), call(0x20, 0x24, "puts", Some(0x30))];
+    View { calls, ..example() }
+}
+
+#[test]
+fn the_graph_opens_one_level_at_a_time() {
+    let mut s = Screen::new(|_, _| Ok((with_calls(), Vec::new())));
+    s.open("/x/program.exe");
+    s.wait();
+    s.click("Graph of the calls", "Graph");
+    assert_eq!(s.app.page, Page::Graph);
+    // It starts at `main`, open, with its source on the side.
+    assert!(s.sees("helper  ×2") && s.sees("exit") && s.sees("int main(void)"), "{:?}", s.texts);
+    assert_eq!(s.app.graph.names(), ["main", "helper", "exit"]);
+    let before = s.find("helper  ×2", "helper");
+    s.click("helper  ×2", "helper");
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names(), ["main", "helper", "helper", "puts", "exit"]);
+    assert!(s.sees("void helper(int a)"), "{:?}", s.texts);
+    assert!(s.sees("↑"), "a function that calls itself does not open again");
+    let after = s.find("helper  ×2", "helper");
+    assert_eq!(before, after, "a box stays where it is");
+    // Two fast clicks would show the source.
+    (0..30).for_each(|_| s.frame(Vec::new()));
+    s.press(after, PointerButton::Primary);
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names(), ["main", "helper", "exit"], "a second click closes it");
+    s.click("Open one more level", "Open");
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names().len(), 5);
+    s.click("Without the libraries", "Without");
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names(), ["main", "helper"]);
+    s.double_click("helper  ×2");
+    assert_eq!(s.app.page, Page::Function(1));
+    // Back to the graph, then from this function.
+    s.key(Key::ArrowLeft, Modifiers::ALT);
+    assert_eq!(s.app.page, Page::Graph);
+    s.key(Key::ArrowRight, Modifiers::ALT);
+    s.click("Graph of its calls", "Graph");
+    assert!(s.sees("Start from main"), "{:?}", s.texts);
 }

@@ -9,7 +9,7 @@ mod table;
 mod types;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, CONTRACT};
+use super::{Detection, LanguagePack, Manifest, Owner, CONTRACT};
 use crate::ctype::Prototype;
 use crate::decompile::ir::VECTOR;
 use crate::image::{Abi, Arch, Convention, Held, Image, Received, Symbol, SymbolKind};
@@ -217,6 +217,10 @@ impl LanguagePack for GoPack {
 
     fn readable(&self, symbol: &str) -> Option<(String, String)> {
         names::readable(symbol)
+    }
+
+    fn owner(&self, symbol: &str) -> Option<Owner> {
+        names::owner(symbol)
     }
 
     fn never_returns(&self, name: &str) -> bool {

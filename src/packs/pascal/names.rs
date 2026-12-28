@@ -1,6 +1,8 @@
 //! Symbols of Free Pascal: `P$SHOP$_$TCOUNTER_$__$$_NEXT$LONGINT$$LONGINT` is
 //! `shop.tcounter.next(longint): longint`. The capitals of the source are lost.
 
+use crate::packs::Owner;
+
 /// Before the name of a program. The one of a unit is alone.
 const PROGRAM: &str = "P$";
 
@@ -38,6 +40,8 @@ pub struct Name {
     name: String,
     params: Vec<String>,
     result: Option<String>,
+    /// How many parts of the place there are up to the class that has it.
+    class: Option<usize>,
     /// The compiler made it, and the source has nothing for it.
     added: bool,
 }
@@ -58,6 +62,12 @@ impl Name {
         }
         self.result.iter().for_each(|r| out += &format!(": {r}"));
         out
+    }
+
+    /// The class that has the function.
+    pub fn owner(&self) -> Option<Owner> {
+        let place = self.place.get(..self.class?)?;
+        Some(Owner { name: place.join("."), short: place.join("_"), sure: true })
     }
 
     /// Whether the author surely did not write it.
@@ -87,11 +97,13 @@ pub fn read(symbol: &str) -> Option<Name> {
         // Only units have such parts: for a program, the compiler makes empty ones.
         let (unit, added) = unit.strip_prefix(PROGRAM).map_or((unit, false), |program| (program, true));
         let place = vec![unit.to_lowercase()];
-        return Some(Name { kind, place, name: name.to_string(), params: Vec::new(), result: None, added });
+        return Some(Name { kind, place, name: name.to_string(), params: Vec::new(), result: None, class: None, added });
     }
     let symbol = symbol.strip_prefix(PROGRAM).unwrap_or(symbol);
     let (place, rest) = symbol.rsplit_once(PLACE)?;
     // A function around another one has its parameters too.
+    // Only the name of a class ends with this mark.
+    let class = place.split(INSIDE).position(|part| part.ends_with("_$_") || part.ends_with("_$__")).map(|i| i + 1);
     let around = |part: &str| part.trim_end_matches("_$_").split('$').next().unwrap_or_default().to_lowercase();
     let place: Vec<String> = place.split(INSIDE).map(around).collect();
     // `$assign$BYTE$$VARIANT` is an operator.
@@ -113,7 +125,7 @@ pub fn read(symbol: &str) -> Option<Name> {
     let params = params.split('$').filter(|p| !p.is_empty()).map(str::to_lowercase).collect();
     let result = result.filter(|r| !r.is_empty()).map(|r| r.to_lowercase());
     let added = name.ends_with("_implicit") || symbol.starts_with(WRAPPER);
-    Some(Name { kind, place, name: name.to_lowercase(), params, result, added })
+    Some(Name { kind, place, name: name.to_lowercase(), params, result, class, added })
 }
 
 #[cfg(test)]
@@ -141,6 +153,14 @@ mod tests {
         for (symbol, short, full) in expected {
             assert_eq!(both(symbol), (short.to_string(), full.to_string()));
         }
+    }
+
+    #[test]
+    fn methods_belong_to_their_class() {
+        let of = |s: &str| read(s).unwrap().owner().map(|o| (o.name, o.short));
+        assert_eq!(of("P$SHOP$_$TCOUNTER_$__$$_NEXT$LONGINT$$LONGINT"), Some(("shop.tcounter".into(), "shop_tcounter".into())));
+        assert_eq!(of("STOCK$_$OUTER$LONGINT$$LONGINT_$$_INNER"), None);
+        assert_eq!(of("P$SHOP_$$_FIND$TITEMS$ANSISTRING$$LONGINT"), None);
     }
 
     #[test]

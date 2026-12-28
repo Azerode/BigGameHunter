@@ -4,7 +4,7 @@
 mod names;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, CONTRACT};
+use super::{Detection, LanguagePack, Manifest, Owner, CONTRACT};
 use crate::image::{Image, Section, SymbolKind};
 use crate::machine::Operand;
 use crate::model::Program;
@@ -119,6 +119,10 @@ impl LanguagePack for PascalPack {
 
     fn readable(&self, symbol: &str) -> Option<(String, String)> {
         names::read(symbol).map(|n| (n.short(), n.full()))
+    }
+
+    fn owner(&self, symbol: &str) -> Option<Owner> {
+        names::read(symbol)?.owner()
     }
 
     fn is_runtime(&self, name: &str) -> bool {
