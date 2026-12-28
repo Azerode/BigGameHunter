@@ -1,6 +1,7 @@
 //! The list of functions, with the classes as one more level.
 
 use super::document::{Document, Page};
+use super::graph::triangle;
 use super::{left, menu, wishes, Action, Word};
 use bgh::project::Project;
 use eframe::egui::{self, RichText, Sense, Ui};
@@ -61,10 +62,7 @@ pub fn class_row(ui: &mut Ui, height: f32, d: &Document, (class, count): (usize,
         let (rect, arrow) = ui.allocate_exact_size(room, Sense::click());
         if count > 0 {
             let color = if arrow.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
-            let (c, s) = (rect.center(), 3.5);
-            let points = if open { [(-s, -s / 2.0), (s, -s / 2.0), (0.0, s)] } else { [(-s / 2.0, -s), (s, 0.0), (-s / 2.0, s)] };
-            let points = points.map(|(x, y)| c + egui::vec2(x, y)).to_vec();
-            ui.painter().add(egui::Shape::convex_polygon(points, color, egui::Stroke::NONE));
+            triangle(ui, rect.center(), open, color);
         }
         let answer = left(ui, height, egui::Button::selectable(selected, RichText::new(&g.name).monospace().strong()).truncate());
         if answer.on_hover_text(format!("{}\n{count} functions. A click shows it whole.", g.name)).clicked() {
@@ -104,6 +102,9 @@ pub fn function_row(ui: &mut Ui, height: f32, d: &Document, (f, inside): (usize,
         answer.context_menu(|ui| {
             let word = Some(Word { text: function.name.clone(), member: false }).filter(|_| !d.view.managed);
             menu(ui, wishes(d, Page::Function(f), 0, word.as_ref(), project), d.view.managed, &function.name, actions);
+            if ui.button("Graph of its calls").clicked() {
+                actions.push(Action::Graph(f));
+            }
         });
         if answer.on_hover_text(format!("{}\n0x{:x}, found by: {}", function.name, function.addr, function.found)).clicked() {
             actions.push(Action::Go(Page::Function(f), None));

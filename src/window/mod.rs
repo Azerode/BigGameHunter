@@ -5,6 +5,7 @@ mod code;
 mod document;
 mod edit;
 mod files;
+mod graph;
 mod list;
 mod places;
 #[cfg(test)]
@@ -155,6 +156,8 @@ enum Action {
     Go(Page, Option<usize>),
     /// A function, at one of its instructions.
     GoTo(usize, u64),
+    /// The graph of the calls, from this function.
+    Graph(usize),
     Line(usize),
     Insn(u64),
     Back,
@@ -191,6 +194,7 @@ struct App {
     listed: Vec<usize>,
     /// What the list shows of them, with the classes.
     rows: Vec<Row>,
+    graph: graph::Graph,
     /// Names of the classes that are open in the list.
     open: BTreeSet<String>,
     listed_for: Option<Listed>,
@@ -241,6 +245,7 @@ impl App {
             show_all: false,
             listed: Vec::new(),
             rows: Vec::new(),
+            graph: graph::Graph::default(),
             open: BTreeSet::new(),
             listed_for: None,
             feature: None,
@@ -344,6 +349,7 @@ impl App {
         self.hits.clear();
         self.listed_for = None;
         self.open.clear();
+        self.graph = graph::Graph::default();
         self.history.clear();
         self.at = 0;
         self.go(start, None);
@@ -367,9 +373,10 @@ impl App {
                 let same = || c.members.iter().find_map(|m| document.class_of(document.function(*m)?));
                 named.or_else(same).map_or(Page::Data, Page::Class)
             }
-            Page::Data | Page::Whole => page,
+            Page::Data | Page::Whole | Page::Graph => page,
         };
         let last = |page: Page, line: Option<usize>| line.map(|l| l.min(document.length(page).saturating_sub(1)));
+        self.graph.refresh(&document);
         self.page = moved(self.page);
         for (page, line) in &mut self.history {
             *page = moved(*page);
@@ -544,6 +551,7 @@ impl App {
         let d = self.document.as_ref()?;
         match self.page {
             Page::Function(f) => Some(f),
+            Page::Graph => self.graph.chosen(d),
             _ => self.lines.first().and_then(|&l| d.method(self.page, l)),
         }
     }
@@ -617,6 +625,12 @@ impl App {
                 self.stop_export();
             }
             Action::Go(page, line) => self.go(page, line),
+            Action::Graph(f) => {
+                if let Some(d) = &self.document {
+                    self.graph.start(d, f);
+                }
+                self.go(Page::Graph, None);
+            }
             Action::GoTo(f, addr) => {
                 let page = Page::Function(f);
                 let line = self.document.as_ref().and_then(|d| d.lines_of(page, addr).first().copied());
@@ -913,6 +927,15 @@ impl App {
         if !d.view.managed && ui.selectable_label(self.page == Page::Whole, d.name(Page::Whole)).clicked() {
             actions.push(Action::Go(Page::Whole, None));
         }
+        if ui.selectable_label(self.page == Page::Graph, d.name(Page::Graph)).clicked() {
+            // It stays as the user left it.
+            let first = || (0..d.view.functions.len()).find(|f| d.view.functions[*f].own && d.calls_something(*f));
+            let start = if let Page::Function(f) = d.start() { Some(f) } else { first() };
+            actions.push(match start.filter(|_| self.graph.is_empty()) {
+                Some(f) => Action::Graph(f),
+                None => Action::Go(Page::Graph, None),
+            });
+        }
         ui.separator();
         ui.spacing_mut().item_spacing.y = 0.0;
         let height = ui.text_style_height(&TextStyle::Monospace) + 4.0;
@@ -965,12 +988,20 @@ impl App {
 
     fn source(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let Some(d) = &self.document else { return };
+        if self.page == Page::Graph {
+            return self.graph.ui(ui, d, actions);
+        }
         let count = d.length(self.page);
         ui.horizontal(|ui| {
             ui.strong(d.name(self.page));
             if count > 0 && ui.small_button("Copy").clicked() {
                 let text: Vec<&str> = (0..count).map(|l| d.line(self.page, l)).collect();
                 ui.ctx().copy_text(text.join("\n"));
+            }
+            if let Page::Function(f) = self.page {
+                if d.calls_something(f) && ui.small_button("Graph of its calls").clicked() {
+                    actions.push(Action::Graph(f));
+                }
             }
         });
         ui.separator();
@@ -1016,6 +1047,9 @@ impl App {
 
     fn machine(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let Some(d) = &self.document else { return };
+        if self.page == Page::Graph {
+            return beside_the_graph(ui, d, self.graph.chosen(d), actions);
+        }
         let Some(f) = self.current() else {
             ui.label("Machine code appears here for functions. Choose a line of one.");
             return;
@@ -1231,6 +1265,7 @@ fn page_id(page: Page) -> (&'static str, usize) {
         Page::Class(c) => ("class", c),
         Page::Data => ("data", 0),
         Page::Whole => ("whole", 0),
+        Page::Graph => ("graph", 0),
     }
 }
 
@@ -1296,6 +1331,35 @@ fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool, marked:
     ui.painter().galley(start, text.clone(), plain);
     let character = answer.interact_pointer_pos().and_then(under);
     (answer, character)
+}
+
+/// The source of the function whose box is chosen.
+fn beside_the_graph(ui: &mut Ui, d: &Document, chosen: Option<usize>, actions: &mut Vec<Action>) {
+    let Some(f) = chosen else {
+        ui.label("Choose a box to see its source here.");
+        return;
+    };
+    let page = Page::Function(f);
+    ui.horizontal(|ui| {
+        ui.strong(d.name(page));
+        if ui.small_button("Open").clicked() {
+            actions.push(Action::Go(page, None));
+        }
+    });
+    ui.separator();
+    if d.length(page) == 0 {
+        ui.label("This function has no source here: it belongs to a library or to the compiler.");
+        return;
+    }
+    let digits = d.length(page).to_string().len();
+    rows(ui, ("beside", f), d.length(page), None, |ui, line| {
+        let text = shortened(d.line(page, line));
+        let parts = code::parts_of(&text, d.view.managed, &|w| d.target(page, line, w).is_some());
+        let (answer, _) = row(ui, &format!("{:>digits$}", line + 1), &parts, false, None);
+        if answer.clicked() {
+            actions.push(Action::Go(page, Some(line)));
+        }
+    });
 }
 
 fn calls(ui: &mut Ui, d: &Document, function: Option<usize>, actions: &mut Vec<Action>) {

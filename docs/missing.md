@@ -2,9 +2,8 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with the classes in the list of functions and the whole program on one page.
+Last update: 28 December 2026, with the classes in the list of functions, the whole program on one page and the graph of the calls.
 
-- **[Next](#next)**: what comes first
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
 
@@ -13,12 +12,6 @@ Priorities:
 - **P1**: gets in the way with ordinary programs, or can mislead the reader
 - **P2**: makes the result easier to read or to use
 - **P3**: rare programs, details, and checks that nobody has done yet
-
-## Next
-
-Asked for on 28 December 2026:
-
-1. [ ] **Graph of the calls**: it starts at `main`, or at another function that the user chooses, with a box for each function that it calls. Opening a box shows the functions that this one calls, and so on, one level at a time. A function can also be shown in the source from its box
 
 ## For all programs
 
@@ -64,6 +57,7 @@ Asked for on 28 December 2026:
 - [ ] **P1** Very large programs take minutes and gigabytes: this application itself, 27 MB with 40,000 functions, takes 3 to 5 minutes and 3 GB with four processors. The types and the functions that call each other are still read one after the other, and nothing is shown before the end
 - [ ] **P1** Window: remembering the size, the last files and the place. Nothing is written for now
 - [ ] **P2** Classes in the list: namespaces are not a level of their own, and a method that the compiler copied into its callers has no function to show. A class cannot be exported alone
+- [ ] **P2** Graph of the calls: calls through a pointer or a virtual method are not in it, nor the functions that a new thread starts. It shows who a function calls, not who calls it, and cannot be saved as a picture or made smaller
 - [ ] **P2** Types of local variables. Those of parameters come from the declaration of their function
 - [ ] **P2** Window: raw bytes, sections, and the machine code that belongs to no function
 - [ ] **P2** Window: list of all the comments and names of the project, and several changes at once

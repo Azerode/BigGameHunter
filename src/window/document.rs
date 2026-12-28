@@ -19,6 +19,8 @@ pub struct Document {
     by_name: HashMap<String, usize>,
     /// Functions of a .NET program that each instruction calls.
     by_site: HashMap<u64, Vec<usize>>,
+    /// Calls of `view` that each function makes, by its address.
+    by_caller: HashMap<u64, Vec<usize>>,
     /// Lines of the header, then an empty one.
     header: Vec<String>,
     /// Lines of the source before the first function, or all of them when the
@@ -58,6 +60,8 @@ pub enum Page {
     Data,
     /// The header, then all of the source.
     Whole,
+    /// The functions that call each other.
+    Graph,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +113,10 @@ impl Document {
         for c in view.calls.iter().filter(|_| view.managed) {
             by_site.entry(c.site).or_default().extend(c.to.and_then(|t| by_address.get(&t)));
         }
+        let mut by_caller: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, c) in view.calls.iter().enumerate() {
+            by_caller.entry(c.from).or_default().push(i);
+        }
         let mut order: Vec<usize> = (0..view.functions.len()).filter(|&i| view.functions[i].lines.1 > 0).collect();
         order.sort_by_key(|&i| view.functions[i].lines);
         let first = order.first().map_or(lines.len(), |&i| view.functions[i].lines.0);
@@ -119,7 +127,7 @@ impl Document {
         for (i, g) in view.groups.iter().enumerate() {
             g.members.iter().filter_map(|m| by_address.get(m)).for_each(|&f| class_of[f] = Some(i));
         }
-        let mut out = Document { view, warnings, lines, by_address, by_name, by_site, header, first, order, class_of, classes: Vec::new() };
+        let mut out = Document { view, warnings, lines, by_address, by_name, by_site, by_caller, header, first, order, class_of, classes: Vec::new() };
         out.classes = out.class_pages();
         out
     }
@@ -190,6 +198,7 @@ impl Document {
                 Some((From::Header(first), more)) => (Page::Data, first + more),
                 _ => (Page::Data, usize::MAX),
             },
+            Page::Graph => (page, line),
         }
     }
 
@@ -209,6 +218,7 @@ impl Document {
             Page::Function(f) => vec![(0, self.view.functions[f].lines.0, self.view.functions[f].lines.1)],
             Page::Class(c) => self.classes[c].iter().filter_map(|p| if let From::Source(first) = p.from { Some((p.at, first, p.count)) } else { None }).collect(),
             Page::Data => vec![(self.header.len(), 0, self.first)],
+            Page::Graph => Vec::new(),
             Page::Whole => vec![(self.header.len(), 0, self.lines.len())],
         }
     }
@@ -249,6 +259,7 @@ impl Document {
             Page::Class(c) => self.classes[c].last().map_or(0, |p| p.at + p.count),
             Page::Data => self.header.len() + self.first,
             Page::Whole => self.header.len() + self.lines.len(),
+            Page::Graph => 0,
         }
     }
 
@@ -268,6 +279,7 @@ impl Document {
                 Some(line) => self.source_line(line),
                 None => self.header_line(line),
             },
+            Page::Graph => "",
         }
     }
 
@@ -321,6 +333,7 @@ impl Document {
             Page::Class(c) => &self.view.groups[c].name,
             Page::Data => self.everything(),
             Page::Whole => WHOLE,
+            Page::Graph => "Graph of the calls",
         }
     }
 
@@ -468,8 +481,12 @@ impl Document {
 
     pub fn callees(&self, function: usize) -> Vec<(String, Option<usize>, u64)> {
         let addr = self.view.functions[function].addr;
-        let calls = self.view.calls.iter().filter(|c| c.from == addr);
+        let calls = self.by_caller.get(&addr).into_iter().flatten().map(|&i| &self.view.calls[i]);
         calls.map(|c| (c.name.clone(), c.to.and_then(|t| self.function(t)), c.site)).collect()
+    }
+
+    pub fn calls_something(&self, function: usize) -> bool {
+        self.by_caller.contains_key(&self.view.functions[function].addr)
     }
 
     /// The function that a line of the source belongs to.

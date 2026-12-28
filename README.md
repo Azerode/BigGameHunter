@@ -41,6 +41,7 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 
 - Classes are one more level in the list. A click on a class shows it whole, its arrow shows its methods, and a click on a method shows only that one. This works for the classes of C#, C++ and Free Pascal, the types of Go and Rust, and the forms, modules and classes of Visual Basic 6.
 - `Whole program`, above the list, shows all the source on one page.
+- `Graph of the calls` starts at `main`, with a box for each function that it calls. A click on a box opens it to show those that it calls in turn, with its source on the right, and a double click goes to its source. A right click on a function, or the button above its source, starts the graph from it.
 - A click on a line selects its instructions, and a click on an instruction selects its lines.
 - A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
 - `Ctrl+F` searches in names, strings and source. `Ctrl+O` opens another program.

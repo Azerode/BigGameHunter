@@ -1005,3 +1005,49 @@ fn an_export_has_settings() {
     s.choose("File", "Export the C…");
     assert_eq!(save(&mut s, "program.exe-src"), "decompile --asm");
 }
+
+/// `main` calls `helper` twice, which calls itself and `puts`.
+fn with_calls() -> View {
+    let call = |from, site, name: &str, to| ShownCall { from, site, name: name.into(), to };
+    let calls = vec![call(0x10, 0x15, "helper", Some(0x20)), call(0x10, 0x17, "helper", Some(0x20)), call(0x10, 0x1a, "exit", None), call(0x20, 0x21, "helper", Some(0x20)), call(0x20, 0x24, "puts", Some(0x30))];
+    View { calls, ..example() }
+}
+
+#[test]
+fn the_graph_opens_one_level_at_a_time() {
+    let mut s = Screen::new(|_, _| Ok((with_calls(), Vec::new())));
+    s.open("/x/program.exe");
+    s.wait();
+    s.click("Graph of the calls", "Graph");
+    assert_eq!(s.app.page, Page::Graph);
+    // It starts at `main`, open, with its source on the side.
+    assert!(s.sees("helper  ×2") && s.sees("exit") && s.sees("int main(void)"), "{:?}", s.texts);
+    assert_eq!(s.app.graph.names(), ["main", "helper", "exit"]);
+    let before = s.find("helper  ×2", "helper");
+    s.click("helper  ×2", "helper");
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names(), ["main", "helper", "helper", "puts", "exit"]);
+    assert!(s.sees("void helper(int a)"), "{:?}", s.texts);
+    assert!(s.sees("↑"), "a function that calls itself does not open again");
+    let after = s.find("helper  ×2", "helper");
+    assert_eq!(before, after, "a box stays where it is");
+    // Two fast clicks would show the source.
+    (0..30).for_each(|_| s.frame(Vec::new()));
+    s.press(after, PointerButton::Primary);
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names(), ["main", "helper", "exit"], "a second click closes it");
+    s.click("Open one more level", "Open");
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names().len(), 5);
+    s.click("Without the libraries", "Without");
+    s.frame(Vec::new());
+    assert_eq!(s.app.graph.names(), ["main", "helper"]);
+    s.double_click("helper  ×2");
+    assert_eq!(s.app.page, Page::Function(1));
+    // Back to the graph, then from this function.
+    s.key(Key::ArrowLeft, Modifiers::ALT);
+    assert_eq!(s.app.page, Page::Graph);
+    s.key(Key::ArrowRight, Modifiers::ALT);
+    s.click("Graph of its calls", "Graph");
+    assert!(s.sees("Start from main"), "{:?}", s.texts);
+}
