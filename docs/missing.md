@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, sorted by what it concerns and by priority.
+Last update: 28 December 2026, with the window to choose files.
 
 - **[Next](#next)**: what comes first
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
@@ -18,10 +18,9 @@ Priorities:
 
 Asked for on 28 December 2026, in the order in which they are planned:
 
-1. [ ] **Window to choose files**, like the one of Windows: places on the left, columns with the date, the type and the size, and the path at the top. On Windows, the one of the system itself if the way the application is built allows it
-2. [ ] **Classes in the list of functions**, as one more level: a class opens to show its methods. Choosing the class shows it whole, choosing a method shows only that one. For C#, C++ and VB6 (forms, modules and classes), then for the types of Go, Rust and Free Pascal that have methods. Programs without classes keep the list of today
-3. [ ] **The whole program on one page**, to scroll from the start to the end. All the languages can have it, since the source is already written in one piece; P-Code of VB6 has no code to show
-4. [ ] **Graph of the calls**: it starts at `main`, or at another function that the user chooses, with a box for each function that it calls. Opening a box shows the functions that this one calls, and so on, one level at a time. A function can also be shown in the source from its box
+1. [ ] **Classes in the list of functions**, as one more level: a class opens to show its methods. Choosing the class shows it whole, choosing a method shows only that one. For C#, C++ and VB6 (forms, modules and classes), then for the types of Go, Rust and Free Pascal that have methods. Programs without classes keep the list of today
+2. [ ] **The whole program on one page**, to scroll from the start to the end. All the languages can have it, since the source is already written in one piece; P-Code of VB6 has no code to show
+3. [ ] **Graph of the calls**: it starts at `main`, or at another function that the user chooses, with a box for each function that it calls. Opening a box shows the functions that this one calls, and so on, one level at a time. A function can also be shown in the source from its box
 
 ## For all programs
 
@@ -72,6 +71,7 @@ Asked for on 28 December 2026, in the order in which they are planned:
 - [ ] **P2** Calls through a pointer in the list of who calls what, and search with patterns
 - [ ] **P2** Source written as several files, by feature or module. Everything is in one `program.c` for now
 - [ ] **P2** Signature of the Windows program, so that Windows does not warn before the first start, and an icon
+- [ ] **P3** Window to choose files: it is laid out as the one of Windows, but it is not the one of the system. It cannot make, rename or delete a folder, and does not show the network or the last files
 - [ ] **P3** Window: opened on one real Windows computer, but its tabs were only tried on virtual screens, and never with Wayland
 - [ ] **P3** Projects: enumerations, bit fields, structures passed by value or declared inside another one
 - [ ] **P3** Projects: a local variable is known by the name that this version gives it, such as `v1`, and another version can number them differently

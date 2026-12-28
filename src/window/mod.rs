@@ -5,6 +5,7 @@ mod code;
 mod document;
 mod edit;
 mod files;
+mod places;
 #[cfg(test)]
 mod tests;
 
@@ -633,11 +634,14 @@ impl App {
             if i.consume_key(Modifiers::COMMAND, Key::F) {
                 self.focus_search = true;
             }
-            if i.consume_key(Modifiers::ALT, Key::ArrowLeft) || i.pointer.button_pressed(PointerButton::Extra1) {
-                actions.push(Action::Back);
-            }
-            if i.consume_key(Modifiers::ALT, Key::ArrowRight) || i.pointer.button_pressed(PointerButton::Extra2) {
-                actions.push(Action::Forward);
+            let back = i.consume_key(Modifiers::ALT, Key::ArrowLeft) || i.pointer.button_pressed(PointerButton::Extra1);
+            let forward = i.consume_key(Modifiers::ALT, Key::ArrowRight) || i.pointer.button_pressed(PointerButton::Extra2);
+            for (asked, action) in [(back, Action::Back), (forward, Action::Forward)] {
+                if asked && self.browser.open {
+                    self.browser.travel(back);
+                } else if asked {
+                    actions.push(action);
+                }
             }
             if let Some(file) = i.raw.dropped_files.first().map(|f| f.path().to_path_buf()) {
                 let purpose = if is_project(&file) { Purpose::Project } else { Purpose::Program };
@@ -645,7 +649,7 @@ impl App {
             }
         });
         // A field that is being filled in keeps its own keys.
-        if self.document.is_none() || self.edit.dialog.is_some() || self.leaving.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.document.is_none() || self.browser.open || self.edit.dialog.is_some() || self.leaving.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         ctx.input_mut(|i| {

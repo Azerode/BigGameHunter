@@ -138,6 +138,13 @@ impl Screen {
         pos2(rect.left() + rect.width() * at, rect.center().y)
     }
 
+    fn double_click(&mut self, text: &str) {
+        let pos = self.find(text, text);
+        // Clicks before this one would count too.
+        (0..30).for_each(|_| self.frame(Vec::new()));
+        (0..2).for_each(|_| self.press(pos, PointerButton::Primary));
+    }
+
     fn right_click(&mut self, text: &str, part: &str) {
         let pos = self.find(text, part);
         self.press(pos, PointerButton::Secondary);
@@ -304,13 +311,53 @@ fn a_long_reading_can_be_stopped() {
 fn files_can_be_chosen() {
     let folder = std::env::temp_dir().join(format!("bgh-window-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("inside")).unwrap();
-    std::fs::write(folder.join("inside/some.exe"), "x").unwrap();
+    std::fs::write(folder.join("inside/some.exe"), "x".repeat(3000)).unwrap();
+    std::fs::write(folder.join("inside/notes.txt"), "x").unwrap();
+    std::fs::write(folder.join("inside/zebra.dll"), "x").unwrap();
     let mut s = Screen::new(|asked, _| if asked.program.ends_with("some.exe") { Ok((example(), Vec::new())) } else { Err("another file".into()) });
     s.key(Key::O, Modifiers::COMMAND);
     s.app.browser.enter(folder.clone());
     (0..3).for_each(|_| s.frame(Vec::new()));
-    s.click("inside/", "inside");
-    s.click("some.exe", "some");
+    assert!(s.sees("Home") && s.sees("Date modified") && s.sees("Folder"));
+    s.click("inside", "inside");
+    assert!(!s.sees("some.exe"), "one click only selects");
+    s.click("Open", "Open");
+    assert!(s.sees("some.exe") && s.sees("3 KB") && s.sees("Windows library"), "{:?}", s.texts);
+
+    // Back and up, with the buttons and the keyboard.
+    // The first one is for the source, behind.
+    let back = s.texts.iter().rfind(|t| t.0 == "←").unwrap().1.center();
+    s.press(back, PointerButton::Primary);
+    assert!(!s.sees("some.exe"));
+    s.key(Key::ArrowRight, Modifiers::ALT);
+    assert!(s.sees("some.exe"));
+    s.key(Key::Backspace, Modifiers::NONE);
+    assert!(!s.sees("some.exe"));
+    s.typed("i");
+    s.key(Key::Enter, Modifiers::NONE);
+
+    // Filter, search and order.
+    s.app.browser.programs_only(true);
+    s.frame(Vec::new());
+    assert!(s.sees("some.exe") && !s.sees("notes.txt"));
+    s.app.browser.programs_only(false);
+    s.frame(Vec::new());
+    let place = |s: &Screen, name: &str| s.find(name, name).y;
+    assert!(place(&s, "notes.txt") < place(&s, "zebra.dll"));
+    s.click("Name", "Name");
+    assert!(place(&s, "notes.txt") > place(&s, "zebra.dll"));
+    s.click("Search in inside", "Search");
+    s.typed("ZEB");
+    assert!(s.sees("zebra.dll") && !s.sees("some.exe"));
+    s.app.browser.enter(folder.join("inside"));
+    (0..2).for_each(|_| s.frame(Vec::new()));
+
+    // A path that does not exist, then the file.
+    s.key(Key::L, Modifiers::COMMAND);
+    s.typed("/nothing");
+    s.key(Key::Enter, Modifiers::NONE);
+    assert!(s.sees("there is no such file or folder"), "{:?}", s.texts);
+    s.double_click("some.exe");
     std::fs::remove_dir_all(&folder).unwrap();
     s.wait();
     assert!(s.sees("int main(void)"));
@@ -605,7 +652,7 @@ fn a_project_can_be_opened_and_closed() {
         s.app.browser.enter(folder.0.clone());
         (0..3).for_each(|_| s.frame(Vec::new()));
         assert!(!s.sees("other.txt"));
-        s.click(name, name);
+        s.double_click(name);
         s.wait();
         assert!(s.sees(seen) && s.sees("Project: names.bgh") && s.sees("counter = a;"), "{:?}", s.texts);
         s.app.browser.open = false;
