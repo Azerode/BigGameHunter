@@ -185,3 +185,59 @@ fn the_core_names_no_language() {
         }
     }
 }
+
+/// Gives the section of the code another name.
+fn renamed(bytes: &[u8], name: &[u8; 8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let at = bytes.windows(8).position(|w| w == b".text\0\0\0").unwrap();
+    out[at..at + 8].copy_from_slice(name);
+    out
+}
+
+/// Replaces the code with bytes that say nothing, as a tool that encrypts does.
+fn encrypted(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let at = bytes.windows(8).position(|w| w == b".text\0\0\0").unwrap();
+    let number = |i: usize| u32::from_le_bytes(bytes[at + i..at + i + 4].try_into().unwrap()) as usize;
+    let (size, start) = (number(16), number(20));
+    let mut state = 1u32;
+    for b in &mut out[start..start + size] {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        *b = (state >> 16) as u8;
+    }
+    out
+}
+
+#[test]
+fn compilers_and_packed_programs_are_told() {
+    let dir = common::scratch("origin");
+    let source = common::programs().into_iter().find(|p| p.ends_with("control.c")).unwrap();
+    if let Some(cc) = common::compiler() {
+        let file = dir.join("linux");
+        common::compile(cc, &["-O0"], &source, &file).unwrap();
+        let (ok, text, _) = bgh(&["identify", file.to_str().unwrap()]);
+        assert!(ok && text.contains("Made with ") && !text.contains("Packed"), "{text}");
+    }
+    let cc = "x86_64-w64-mingw32-gcc";
+    if !common::installed(cc) {
+        return;
+    }
+    let file = dir.join("plain.exe");
+    common::compile(cc, &["-O1"], &source, &file).unwrap();
+    let (ok, text, _) = bgh(&["identify", file.to_str().unwrap()]);
+    assert!(ok && text.contains("Made with     GCC (GNU) ") && !text.contains("Packed"), "{text}");
+
+    let plain = std::fs::read(&file).unwrap();
+    // What unpacks a program imports little, so this one has no library.
+    let alone = dir.join("alone.c");
+    std::fs::write(&alone, "__attribute__((section(\".text\"))) const unsigned char room[8192] = {1};\nint start(void) { return room[5]; }\n").unwrap();
+    common::compile(cc, &["-O1", "-nostdlib", "-Wl,-e,start"], &alone, &file).unwrap();
+    let alone = std::fs::read(&file).unwrap();
+    for (bytes, tool) in [(renamed(&plain, b"UPX1\0\0\0\0"), "with UPX"), (renamed(&plain, b".vmp0\0\0\0"), "with VMProtect"), (encrypted(&alone), "looks compressed or encrypted")] {
+        std::fs::write(&file, bytes).unwrap();
+        let (_, _, warnings) = bgh(&["functions", file.to_str().unwrap()]);
+        assert!(warnings.contains("packed or protected") && warnings.contains(tool), "{tool}: {warnings}");
+        let (ok, text, _) = bgh(&["identify", file.to_str().unwrap(), "--json"]);
+        assert!(ok && text.contains("\"packed\": true"), "{text}");
+    }
+}

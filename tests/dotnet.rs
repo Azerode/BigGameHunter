@@ -471,3 +471,21 @@ fn a_program_can_be_one_file() {
     std::fs::write(dir.join("other"), host).unwrap();
     assert_eq!(source(&dir.join("other"), &[]), source(&other, &[]));
 }
+
+#[test]
+fn scrambled_names_are_told() {
+    let Some(compiler) = DotNet::all().into_iter().next() else { return };
+    let dir = common::scratch("dotnet-scrambled");
+    let short: String = ('a'..='l').map(|c| format!("class {c} {{ public int {c}1 = 1; }}\n")).collect();
+    let main = "class Program { static void Main() { System.Console.WriteLine(1); } }\n";
+    let marked = format!("class ConfusedByAttribute : System.Attribute {{ }}\n{main}");
+    for (source, told) in [(main.to_string(), None), (format!("{short}{main}"), Some("12 of 13 types")), (marked, Some("ConfuserEx"))] {
+        let (file, out) = (dir.join("Program.cs"), dir.join("program.exe"));
+        std::fs::write(&file, &source).unwrap();
+        compiler.compile(&file, &out, true).unwrap();
+        let (ok, text, _) = bgh(&["identify", out.to_str().unwrap()]);
+        assert!(ok && text.contains("Names  ") == told.is_some() && told.is_none_or(|t| text.contains(t)), "{text}");
+        let (_, _, warnings) = bgh(&["functions", out.to_str().unwrap()]);
+        assert!(warnings.contains("were scrambled") == told.is_some(), "{warnings}");
+    }
+}

@@ -12,6 +12,7 @@ pub mod image;
 pub mod machine;
 pub mod model;
 pub mod objects;
+pub mod origin;
 pub mod outline;
 pub mod packs;
 pub mod project;

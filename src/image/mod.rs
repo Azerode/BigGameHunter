@@ -215,6 +215,8 @@ pub struct Image {
     pub debug: BTreeMap<String, Vec<u8>>,
     /// Identifies this build, in the program and in its separate symbols.
     pub build: Vec<u8>,
+    /// The tools that made the program.
+    pub origin: crate::origin::Origin,
     /// Address of the header of a .NET program.
     pub dotnet: Option<u64>,
     /// Menus, dialogs and shortcuts.
@@ -368,13 +370,15 @@ impl Image {
     }
 
     pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
-        if bytes.starts_with(b"\x7fELF") {
-            elf::load(bytes)
+        let (mut image, notes) = if bytes.starts_with(b"\x7fELF") {
+            elf::load(bytes)?
         } else if bytes.starts_with(b"MZ") {
-            pe::load(bytes)
+            (pe::load(bytes)?, Vec::new())
         } else {
-            err("not a Windows PE or Linux ELF file")
-        }
+            return err("not a Windows PE or Linux ELF file");
+        };
+        image.origin = crate::origin::find(bytes, &image, &notes);
+        Ok(image)
     }
 
     /// Takes the symbols from the separate file of this program.

@@ -308,7 +308,7 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
         "search" => crate::links::search(&program, chosen, options),
         _ => return Err("unknown command".to_string()),
     };
-    let warnings: Vec<String> = unusable(&program.refused).into_iter().chain(unreadable(&program)).chain(answer.warning).collect();
+    let warnings: Vec<String> = unusable(&program.refused).into_iter().chain(unreadable(&program)).chain(program.image.origin.hidden.as_ref().map(|h| h.warning())).chain(answer.warning).collect();
     Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
 }
 
@@ -498,6 +498,9 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
             ("confidence", Json::Number(found.score.into())),
             ("evidence", Json::list(found.evidence, Json::text)),
             ("machine_code", Json::Bool(outline.is_none_or(|o| o.unreadable.is_none()))),
+            ("made_with", Json::list(&image.origin.tools, Json::text)),
+            ("packed", Json::Bool(image.origin.hidden.is_some())),
+            ("packed_with", Json::text(image.origin.hidden.as_ref().and_then(|h| h.tool).unwrap_or(""))),
             ("symbols", Json::text(symbols(image))),
             (
                 "sections",
@@ -537,6 +540,12 @@ fn identify(image: &Image, mut sets: Vec<Set>, options: &Request) -> Answer {
     let _ = writeln!(out, "Language      {language} ({}% sure)", found.score);
     for e in &found.evidence {
         let _ = writeln!(out, "              {e}");
+    }
+    for (i, tool) in image.origin.tools.iter().enumerate() {
+        let _ = writeln!(out, "{:<13} {tool}", if i == 0 { "Made with" } else { "" });
+    }
+    if let Some(h) = &image.origin.hidden {
+        let _ = writeln!(out, "Packed        {}: {}", h.tool.unwrap_or("by an unknown tool"), h.evidence);
     }
     if let Some(o) = &outline {
         let _ = writeln!(out, "Project       {}, {} parts, {} of them with a window", o.name, o.parts.len(), o.windows().count());

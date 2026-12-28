@@ -44,7 +44,9 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 - `Graph of the calls` starts at `main`, with a box for each function that it calls. A click on a box opens it to show those that it calls in turn, with its source on the right, and a double click goes to its source. A right click on a function, or the button above its source, starts the graph from it.
 - A click on a line selects its instructions, and a click on an instruction selects its lines.
 - A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
-- `Ctrl+F` searches in names, strings and source. `Ctrl+O` opens another program.
+- Dragging over the lines, or `Shift` and a click, selects them, and `Ctrl+C` copies them. `Ctrl+A` selects all the text.
+- `Ctrl+F` searches in names, strings and source. `Ctrl+O` opens another program. The last ones are in `File > Last programs` and on the first page, and open where you left them. BigGameHunter keeps this list and the size of the window in `%APPDATA%\BigGameHunter\window.txt`, or `~/.config/BigGameHunter/window.txt` on Linux.
+- `File > Open symbols…` and `File > Add signatures of a library…` do what `--symbols` and `--signatures` do on the command line.
 - A right click on a name, an instruction or a function changes it: `N` renames, `Y` changes the declaration, `;` writes a comment. `Edit > Structures` describes structures that declarations can use.
 - The `Features` tab groups functions by what they do, such as files, network or cryptography, and says why. A click on a group limits the list to it.
 - The `Forms` tab shows the windows of the program with their controls, texts and properties: dialogs and menus of Windows programs, windows of C# programs (Windows Forms and WPF), forms of Visual Basic 6. A click on the function of an event opens it.
@@ -55,7 +57,7 @@ Start `bgh` without arguments, or drop a program on it. The window lists the fun
 Everything also works from the command line:
 
 ```
-bgh identify app.exe                     format, architecture, sections, language
+bgh identify app.exe                     format, architecture, sections, language, compiler, packing
 bgh functions app.exe                    every function found, and how it was found
 bgh disasm app.exe --function main       machine code of one function
 bgh decompile app.exe --out ./app-src    write the source
@@ -79,6 +81,8 @@ bgh project new app.exe --out app.bgh    keep names, types and comments in a fil
 `bgh behaviours` looks for what matters in a program that may be harmful: starting with the system, entering other programs, watching the keyboard, looking for a debugger, deleting backups. It lists the addresses, files, registry keys and commands that the program uses, and the texts that it hides by encrypting them. Each finding leads to the code. It is a list of places to read, not a verdict: honest programs do these things too. BigGameHunter never runs the program under study.
 
 `bgh export --for-ai` prepares a folder that an AI can work from, to convert the program into another language: the code in parts small enough to be read one at a time, what is known about each function, its doubts, and instructions. Add `--feature`, `--trigger` or `--function` to take only one part of the program. `--part-size` changes the size of the parts; the window asks for it too. BigGameHunter contains no AI and sends nothing: you choose whom to give the folder to.
+
+`bgh identify` also tells the compiler, when it left its name, and whether the file was packed or protected, with UPX, ASPack, VMProtect or others. The source of such a program is mostly that of the code that unpacks it, so every command and the window say so. For .NET programs, it tells when the names were scrambled.
 
 When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused. For .NET programs, they give the names of the local variables.
 
