@@ -17,6 +17,7 @@ pub mod names;
 pub mod needs;
 pub mod packed;
 pub mod resources;
+mod scrambled;
 pub mod setup;
 pub mod shape;
 pub mod signature;

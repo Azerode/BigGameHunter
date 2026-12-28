@@ -361,7 +361,8 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
         let request = move |asked: &window::Asked, request: Vec<String>, stop| {
             let mut options = options.clone();
             // These only belong to the first program.
-            options.symbols = options.symbols.filter(|_| first.as_ref() == Some(&asked.program));
+            options.symbols = asked.symbols.clone().or(options.symbols.filter(|_| first.as_ref() == Some(&asked.program)));
+            options.signatures.extend(asked.signatures.iter().cloned());
             options.inside = options.inside.filter(|_| first.as_ref() == Some(&asked.program));
             options.project = None;
             options.project_text = asked.project.as_ref().map(|p| p.write());

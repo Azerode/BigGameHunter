@@ -43,7 +43,7 @@ impl Shapes {
             let named = functions.iter().filter_map(|a| classes.methods.get(a)).find_map(|m| match m.kind {
                 Kind::Constructor => None,
                 Kind::Destructor => Some("destructor".to_string()),
-                Kind::Deleter => Some("delete".to_string()),
+                Kind::Deleter => Some("delete_object".to_string()),
                 Kind::Method => Some(m.label.clone()),
                 Kind::Step => Some(m.label.trim_end_matches("_step").to_string()),
             });
@@ -105,7 +105,7 @@ impl Classes {
                 let (root, offset) = self.origin(class, t.offset, i);
                 let known = self.shapes.labels.get(&(root, offset, i)).cloned();
                 let name = known.unwrap_or_else(|| match t.slots[i] {
-                    Slot::Empty => ["destructor", "delete"].get(i).map_or_else(|| format!("method_{i}"), |n| n.to_string()),
+                    Slot::Empty => ["destructor", "delete_object"].get(i).map_or_else(|| format!("method_{i}"), |n| n.to_string()),
                     _ => format!("method_{i}"),
                 });
                 if used.insert(name.clone()) { name } else { format!("{name}_{i}") }

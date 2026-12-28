@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with the classes in the list of functions, the whole program on one page and the graph of the calls.
+Last update: 28 December 2026, with `new` and `delete`, the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -18,13 +18,14 @@ Priorities:
 ### Reading programs
 
 - [ ] **P1** Structures of programs without symbols: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`, until a project describes them
-- [ ] **P1** Types of the parameters of most Windows functions. About 240 are declared; the others show their name, and sometimes lose arguments
-- [ ] **P1** Detection of the compiler, and of packed or obfuscated files
 - [ ] **P2** Recognition of other versions of the C library than those included (GNU 2.27, 2.31, 2.35 and 2.39, musl, MinGW), and of libraries compiled with other options
 - [ ] **P2** Names of the local variables that an optimised program keeps in registers. Symbols give the others
 - [ ] **P2** Enumerations by name: symbols describe them, but they appear as integers
 - [ ] **P2** Parameters of functions called through a pointer: `func1(a, b)` works, but the pointer is declared without them
 - [ ] **P2** Named constants, such as `GENERIC_READ` instead of `0x80000000`
+- [ ] **P2** Functions of Windows: about 6,800 are declared, but their structures are `void *`, such as the `RECT` of `GetWindowRect`, and their constants are numbers. The 80 that receive a structure by value, and those that the headers of MinGW do not have, only show their name
+- [ ] **P3** Compiler: read from what the tools wrote in the file. Programs whose author removed it show nothing, the version of the linker of MinGW and of old compilers is not told, and nothing checks that the texts are true
+- [ ] **P3** Packed and scrambled files: UPX was tried with real files, the others only by the names that they are known to leave. Tools that hide their name are noticed when the code looks encrypted and the program imports 40 functions or fewer
 - [ ] **P3** Recognition of the static runtime of Microsoft compilers: its files are not public. Anybody with Visual Studio can make the signatures with `bgh signatures`
 - [ ] **P3** Recognition of libraries built with link-time code generation (`/GL`), whose files contain no machine code
 - [ ] **P3** Symbols split into `.dwo` or `dwz` files, and symbols downloaded from servers
@@ -52,10 +53,7 @@ Priorities:
 ### Using the application
 
 - [ ] **P1** A change in the window reads the whole program again, about ten seconds for one like Bash. New names appear at once
-- [ ] **P1** Window: opening symbols or signatures. For now they are options of `bgh window`
-- [ ] **P1** Window: selecting and copying a part of the text. A button copies the whole function
 - [ ] **P1** Very large programs take minutes and gigabytes: this application itself, 27 MB with 40,000 functions, takes 3 to 5 minutes and 3 GB with four processors. The types and the functions that call each other are still read one after the other, and nothing is shown before the end
-- [ ] **P1** Window: remembering the size, the last files and the place. Nothing is written for now
 - [ ] **P2** Classes in the list: namespaces are not a level of their own, and a method that the compiler copied into its callers has no function to show. A class cannot be exported alone
 - [ ] **P2** Graph of the calls: calls through a pointer or a virtual method are not in it, nor the functions that a new thread starts. It shows who a function calls, not who calls it, and cannot be saved as a picture or made smaller
 - [ ] **P2** Types of local variables. Those of parameters come from the declaration of their function
@@ -65,6 +63,7 @@ Priorities:
 - [ ] **P2** Source written as several files, by feature or module. Everything is in one `program.c` for now
 - [ ] **P2** Signature of the Windows program, so that Windows does not warn before the first start, and an icon
 - [ ] **P3** Whole program on one page: past about 700,000 lines, the scrolling is less exact. Code of libraries is not in it, as in the source that is written to files
+- [ ] **P3** Window: the place on the screen is not remembered, only the size. Symbols given on the command line cannot be removed from the menu
 - [ ] **P3** Window to choose files: it is laid out as the one of Windows, but it is not the one of the system. It cannot make, rename or delete a folder, and does not show the network or the last files
 - [ ] **P3** Window: opened on one real Windows computer, but its tabs were only tried on virtual screens, and never with Wayland
 - [ ] **P3** Projects: enumerations, bit fields, structures passed by value or declared inside another one
@@ -78,7 +77,7 @@ Priorities:
 - [ ] **P2** Map of features: functions called through a pointer kept in a table are not linked to those that call them
 - [ ] **P2** Triggers: menus and windows that a program builds without resources (those of .NET and VB6 are found), those of Qt, network messages, and options of command line programs
 - [ ] **P2** Export of one feature: the C does not always compile when the program uses system functions or structures that are not declared yet
-- [ ] **P2** Behaviours: programs that are packed, meaning that their code is itself encrypted in the file, only show the code that unpacks them
+- [ ] **P2** Programs that are packed are recognised, but not unpacked: the source is that of the code that unpacks them. UPX would be the first one, since its format is public
 - [ ] **P2** Behaviours: texts whose key comes from outside the program, or that are decrypted by a method of an object, stay hidden
 - [ ] **P2** Bundle for an AI: never tried with a real AI service, to see which size and which instructions give the best conversions
 - [ ] **P2** Windows that a C or C++ program makes with code, control by control, and those of toolkits such as Qt and GTK. The `Forms` tab shows the dialogs and menus of Windows, the windows of C# programs (Windows Forms and WPF) and the forms of VB6
@@ -101,7 +100,7 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 - [ ] **P1** Library: two variables of different types that share a place on the stack can appear as only one, with fields such as `text1.length` for the other
 - [ ] **P1** An object that receives a wrong class can give parameters that do not exist to a function: 28 functions of `Qt6Core.dll` then have an unknown value
 - [ ] **P1** Exceptions of 32-bit programs made by Visual C++: they keep their state in another way, so `try` and `catch` are not shown there
-- [ ] **P1** `new` and `delete` as creation and destruction: they appear as calls to `operator_new` and to the constructor
+- [ ] **P2** `new` of a class whose constructor was copied into its caller: it appears as `operator_new`, then what the constructor does. `new` of an array, of a list or of a number too. In programs of Visual C++ without symbols, that function has no name either. The test `if (p != NULL)` stays before `delete`
 - [ ] **P2** Library: without symbols, lists, maps and shared pointers are not recognised, because they are not functions of a library. Texts and streams are
 - [ ] **P2** Library: functions with the same name and other parameters have the same name in C. Objects passed by value on Windows x64 appear as numbers
 - [ ] **P2** Exceptions of programs that contain the C++ library and have no symbols: the functions that start a `catch` are not recognised

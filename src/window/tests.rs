@@ -1051,3 +1051,126 @@ fn the_graph_opens_one_level_at_a_time() {
     s.click("Graph of its calls", "Graph");
     assert!(s.sees("Start from main"), "{:?}", s.texts);
 }
+
+impl Screen {
+    /// Moves the mouse from one place to another with the button down.
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        let event = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let middle = from + (to - from) / 2.0;
+        for events in [vec![Event::PointerMoved(from)], vec![event(from, true)], vec![Event::PointerMoved(middle)], vec![Event::PointerMoved(to)], vec![event(to, false)], vec![]] {
+            self.frame(events);
+        }
+    }
+
+    /// What Ctrl+C copies.
+    fn copied(&mut self) -> Option<String> {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))), events: vec![Event::Copy], ..RawInput::default() };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.draw(ui));
+        out.textures_delta.clear();
+        out.platform_output.commands.into_iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t) } else { None })
+    }
+}
+
+#[test]
+fn a_part_of_the_text_can_be_copied() {
+    let mut s = Screen::opened();
+    // From the middle of a line to the middle of another one.
+    let start = s.find("int main(void)", "m") - vec2(4.0, 0.0);
+    let end = s.find("helper(7);", "7") + vec2(5.0, 0.0);
+    s.drag(start, end);
+    assert_eq!(s.copied().as_deref(), Some("main(void)\n{\n    helper(7"));
+    assert_eq!(s.app.page, Page::Function(0), "moving over a name does not follow it");
+    s.drag(end, start);
+    assert_eq!(s.copied().as_deref(), Some("main(void)\n{\n    helper(7"), "upwards too");
+    // Machine code is a text of its own.
+    let start = s.find("mov edi, 7", "edi") - vec2(12.0, 0.0);
+    s.drag(start, start + vec2(400.0, 0.0));
+    assert_eq!(s.copied().as_deref(), Some("edi, 7"));
+    s.key(Key::A, Modifiers::COMMAND);
+    assert!(s.copied().unwrap().starts_with("// 0x10\nint main(void)\n{"));
+    // Without a selection, the line that was clicked.
+    s.click("puts(\"hello there\");", "hello");
+    assert!(s.app.selection.is_none());
+    assert_eq!(s.copied().as_deref(), Some("    puts(\"hello there\");"));
+    // A field has its own text.
+    s.click("Filter functions", "Filter");
+    assert_eq!(s.copied(), None);
+}
+
+#[test]
+fn the_last_programs_are_remembered() {
+    let folder = Folder::new("recent");
+    let [a, b, project] = ["a.exe", "b.exe", "a.bgh"].map(|n| folder.0.join(n));
+    [&a, &b].into_iter().for_each(|f| std::fs::write(f, "x").unwrap());
+    std::fs::write(&project, "BigGameHunter project 1\nprogram 1 2\nfunction 0x20 renamed\n").unwrap();
+    let memory = Memory { file: Some(folder.0.join("settings/window.txt")), ..Memory::default() };
+    let screen = |memory: &Memory| {
+        let mut s = Screen::new(|asked, _| Ok(applied(asked.project.as_ref().unwrap_or(&Project::default()))));
+        s.app.memory = memory.clone();
+        s.frame(Vec::new());
+        s
+    };
+    let mut s = screen(&memory);
+    assert!(!s.sees("Last programs"));
+    s.app.open(&s.ctx.clone(), a.clone(), Some(project.clone()));
+    s.wait();
+    s.click("renamed(7);", "renamed");
+    s.open(b.to_str().unwrap());
+    s.wait();
+    let memory = s.app.memory.clone();
+    drop(s);
+    let mut s = screen(&memory);
+    assert!(s.sees("Last programs") && s.sees("b.exe"));
+    s.click("a.exe  (a.bgh)", "a.exe");
+    s.wait();
+    assert!(s.sees("void renamed(int a)") && s.app.edit.path.as_ref() == Some(&project), "the same function, with its project: {:?}", s.texts);
+    // A program that is gone leaves the list.
+    std::fs::remove_file(&b).unwrap();
+    s.app.apply(&s.ctx.clone(), Action::Again(memory.recent[0].clone()));
+    s.frame(Vec::new());
+    assert!(s.sees("is not there any more") && s.app.memory.recent.len() == 1);
+    s.app.apply(&s.ctx.clone(), Action::Forget);
+    let file = memory.file.clone().unwrap();
+    drop(s);
+    assert!(!std::fs::read_to_string(file).unwrap().contains("a.exe"), "what is forgotten stays so");
+}
+
+#[test]
+fn symbols_and_signatures_can_be_added() {
+    let mut s = Screen::new(|asked, _| match &asked.symbols {
+        Some(f) if f.ends_with("other.pdb") => Err("these symbols are of another program".into()),
+        Some(_) => Ok(applied(&{
+            let mut p = Project::default();
+            p.set("function 0x20 real_name").unwrap();
+            p
+        })),
+        None => Ok(applied(&Project::default())),
+    });
+    s.open("/x/program.exe");
+    s.wait();
+    s.choose("File", "Open symbols…");
+    assert!(s.sees("Open the symbols of the program"));
+    s.app.apply(&s.ctx.clone(), Action::Chosen("/x/program.pdb".into(), Purpose::Symbols));
+    s.wait();
+    assert!(s.sees("real_name(7);") && !s.app.browser.open);
+    // Wrong ones change nothing.
+    s.app.apply(&s.ctx.clone(), Action::Chosen("/x/other.pdb".into(), Purpose::Symbols));
+    s.wait();
+    assert!(s.sees("of another program") && s.sees("real_name(7);") && !s.sees("Update the C"));
+    assert_eq!(s.app.extras.symbols, Some("/x/program.pdb".into()));
+    for name in ["/x/a.sig", "/x/b.sig", "/x/a.sig"] {
+        s.app.apply(&s.ctx.clone(), Action::Chosen(name.into(), Purpose::Signatures));
+        s.wait();
+    }
+    assert_eq!(s.app.extras.signatures, [PathBuf::from("/x/b.sig"), "/x/a.sig".into()]);
+    s.choose("File", "Remove the symbols and signatures");
+    s.wait();
+    assert!(s.sees("helper(7);") && s.app.extras == Extras::default());
+    // Another program has its own.
+    s.app.apply(&s.ctx.clone(), Action::Chosen("/x/program.pdb".into(), Purpose::Symbols));
+    s.wait();
+    s.open("/x/second.exe");
+    s.wait();
+    assert!(s.app.extras == Extras::default() && s.sees("helper(7);"));
+}

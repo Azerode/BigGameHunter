@@ -13,6 +13,10 @@ pub enum Purpose {
     SaveProject,
     /// A new folder for the C.
     Export,
+    /// Symbols of the program that is open.
+    Symbols,
+    /// Signatures of one more library.
+    Signatures,
 }
 
 impl Purpose {
@@ -22,6 +26,17 @@ impl Purpose {
             Purpose::Project => "Open a project (.bgh)",
             Purpose::SaveProject => "Save the project",
             Purpose::Export => "Export the C into a folder",
+            Purpose::Symbols => "Open the symbols of the program",
+            Purpose::Signatures => "Add the signatures of a library",
+        }
+    }
+
+    /// The usual files, and the ends of their names.
+    fn usual(self) -> Option<(&'static str, &'static [&'static str])> {
+        match self {
+            Purpose::Symbols => Some(("Symbols (.pdb, .debug)", &["pdb", "debug", "dbg"])),
+            Purpose::Signatures => Some(("Signatures (.sig)", &["sig"])),
+            _ => None,
         }
     }
 
@@ -213,6 +228,10 @@ impl Browser {
             Purpose::Program => !self.programs || e.program(),
             Purpose::Project | Purpose::SaveProject => super::is_project(Path::new(&e.name)),
             Purpose::Export => false,
+            Purpose::Symbols | Purpose::Signatures => {
+                let ends = self.purpose.usual().map_or(&[][..], |u| u.1);
+                !self.programs || Path::new(&e.name).extension().is_some_and(|x| ends.iter().any(|end| x.eq_ignore_ascii_case(end)))
+            }
         };
         fits && (self.hidden || !e.hidden) && e.name.to_lowercase().contains(&wanted)
     }
@@ -524,8 +543,9 @@ impl Browser {
                 chosen = self.accept();
             }
             match self.purpose {
-                Purpose::Program => {
-                    let name = |programs| if programs { "Programs and libraries" } else { "All files" };
+                Purpose::Program | Purpose::Symbols | Purpose::Signatures => {
+                    let usual = self.purpose.usual().map_or("Programs and libraries", |u| u.0);
+                    let name = |programs| if programs { usual } else { "All files" };
                     egui::ComboBox::from_id_salt("files-filter").width(ui.available_width()).selected_text(name(self.programs)).show_ui(ui, |ui| {
                         for programs in [true, false] {
                             ui.selectable_value(&mut self.programs, programs, name(programs));

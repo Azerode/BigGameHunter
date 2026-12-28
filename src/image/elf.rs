@@ -81,7 +81,8 @@ impl RawSymbol {
     }
 }
 
-pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
+/// Also gives the notes that compilers leave.
+pub fn load(bytes: &[u8]) -> Result<(Image, Vec<u8>), LoadError> {
     let r = Reader(bytes);
     let wide = match r.uint(4, 1)? {
         1 => false,
@@ -155,13 +156,14 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         pointers: BTreeSet::new(),
         debug: BTreeMap::new(),
         build: Vec::new(),
+        origin: Default::default(),
         dotnet: None,
         resources: Default::default(),
         texts: BTreeMap::new(),
         told: Default::default(),
     };
 
-    load_sections(&elf, &mut image, sh_offset, sh_size, sh_count, sh_names);
+    let notes = load_sections(&elf, &mut image, sh_offset, sh_size, sh_count, sh_names);
     if image.sections.is_empty() {
         // No usable section table: fall back to the loadable segments.
         for (i, s) in elf.segments.iter().enumerate() {
@@ -189,10 +191,12 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
     if let Some(note) = image.sections.iter().find(|s| s.name == ".note.gnu.build-id") {
         image.build = note.data.get(16..).unwrap_or(&[]).to_vec();
     }
-    Ok(image)
+    Ok((image, notes))
 }
 
-fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u64, names: u64) {
+/// Returns the content of `.comment`, which is not a part of the program.
+fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u64, names: u64) -> Vec<u8> {
+    let mut notes = Vec::new();
     let r = elf.r;
     let w: u64 = if elf.wide { 8 } else { 4 };
     let header = |i: u64| offset.saturating_add(i.saturating_mul(size));
@@ -210,7 +214,7 @@ fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u6
         ))
     };
     if offset == 0 || size == 0 {
-        return;
+        return notes;
     }
     let name_table = read(names).map(|h| h.4).unwrap_or(0);
     for i in 0..count {
@@ -224,6 +228,9 @@ fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u6
         }
         if flags & SHF_ALLOC == 0 && len > 0 && kind != SHT_NOBITS {
             let name = r.name(name_table.saturating_add(u64::from(name)));
+            if name == ".comment" {
+                notes = r.bytes(file_offset, len).unwrap_or(&[]).to_vec();
+            }
             if let Some(data) = r.bytes(file_offset, len).ok().and_then(|d| symbol_section(&name, d, flags, elf.wide)) {
                 image.debug.insert(name.replacen(".zdebug", ".debug", 1), data);
             }
@@ -243,6 +250,7 @@ fn load_sections(elf: &Elf, image: &mut Image, offset: u64, size: u64, count: u6
     }
     // Thread-local data has addresses that overlap ordinary sections.
     image.sections.retain(|s| s.name != ".tbss");
+    notes
 }
 
 /// Content of a section with symbols, decompressed.

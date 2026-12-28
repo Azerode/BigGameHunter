@@ -168,6 +168,12 @@ pub enum Callee {
     /// Throws an object of this type: its value, or what its constructor
     /// receives when it has a name. Without a type, throws again what was caught.
     Throw { what: Option<String>, maker: Option<String> },
+    /// Makes an object of this class. The argument is the call of its
+    /// constructor, whose first argument is the call that takes the memory.
+    New(String),
+    /// Destroys the object of the first argument and gives its memory back. The
+    /// others are the calls that do it.
+    Delete,
 }
 
 #[derive(Debug, Clone, PartialEq)]

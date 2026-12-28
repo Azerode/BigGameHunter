@@ -196,8 +196,8 @@ fn calls_more(cx: &Context, block: &Block) -> bool {
         s.exprs().into_iter().any(|e| {
             e.any(&mut |e| match e {
                 Expr::Call(c) => match &c.callee {
-                    Callee::Address(a) => cx.program.functions.get(a).is_none_or(|f| f.forwards.as_ref().is_none_or(|n| pack.header(n).is_none())),
-                    Callee::Import(n) => !n.starts_with("bgh_") && pack.header(n).is_none(),
+                    Callee::Address(a) => cx.program.functions.get(a).is_none_or(|f| f.forwards.as_ref().is_none_or(|n| pack.system_header(n, &cx.program.image).is_none())),
+                    Callee::Import(n) => !n.starts_with("bgh_") && pack.system_header(n, &cx.program.image).is_none(),
                     Callee::Pointer(_) => true,
                     _ => false,
                 },
@@ -314,7 +314,7 @@ fn end(func: &Func, body: BlockId, calls: &BTreeSet<BlockId>, from_catches: &BTr
 }
 
 /// The name that the program gives to the function of a call.
-fn called(cx: &Context, e: &Expr) -> Option<String> {
+pub fn called(cx: &Context, e: &Expr) -> Option<String> {
     let Expr::Call(c) = e else { return None };
     match &c.callee {
         Callee::Import(n) => Some(n.clone()),
@@ -327,7 +327,7 @@ fn called(cx: &Context, e: &Expr) -> Option<String> {
 }
 
 /// The class whose constructor a call reaches.
-fn maker(cx: &Context, e: &Expr) -> Option<String> {
+pub fn maker(cx: &Context, e: &Expr) -> Option<String> {
     let known = called(cx, e).and_then(|n| cx.program.pack.made_by(&n));
     let Expr::Call(c) = e else { return None };
     let Callee::Address(a) = c.callee else { return known };

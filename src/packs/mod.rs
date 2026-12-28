@@ -71,6 +71,12 @@ pub struct Owner {
     pub sure: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Memory {
+    Take,
+    Give,
+}
+
 pub trait LanguagePack: Sync {
     fn manifest(&self) -> Manifest;
 
@@ -117,6 +123,11 @@ pub trait LanguagePack: Sync {
     /// Header that declares a standard library function.
     fn header(&self, name: &str) -> Option<&'static str> {
         c::CPack.header(name)
+    }
+
+    /// The same, with the functions of the system that the program is made for.
+    fn system_header(&self, name: &str, image: &Image) -> Option<&'static str> {
+        c::CPack.system_header(name, image)
     }
 
     /// Header and type of a variable defined by the standard library.
@@ -320,6 +331,12 @@ pub trait LanguagePack: Sync {
 
     /// The method at a position in the table of a class of the library.
     fn method_of(&self, _class: &str, _position: u64, _image: &Image) -> Option<String> {
+        None
+    }
+
+    /// Whether a function takes or gives back the memory of one object, for
+    /// languages where a word of the source does it.
+    fn memory(&self, _symbol: &str) -> Option<Memory> {
         None
     }
 

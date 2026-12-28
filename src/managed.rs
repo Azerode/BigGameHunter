@@ -23,7 +23,9 @@ pub fn analyse(image: &Image, project: &Project, command: &str, options: &Reques
     let mut a = Assembly::load(image)?;
     let refused = a.apply(project);
     let answer = answer(&a, project, command, options)?;
-    let warnings: Vec<String> = unusable(&refused).into_iter().chain(answer.warning).collect();
+    let about = a.image.origin.hidden.as_ref().map(|h| h.warning()).filter(|_| command != "identify");
+    let names = a.scrambled().map(|how| format!("the names of this program were {how}")).filter(|_| command != "identify");
+    let warnings: Vec<String> = unusable(&refused).into_iter().chain(about).chain(names).chain(answer.warning).collect();
     Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
 }
 
@@ -404,6 +406,9 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
             ("language", Json::text(language)),
             ("confidence", Json::Number(found.score.into())),
             ("evidence", Json::list(found.evidence, Json::text)),
+            ("made_with", Json::list(&a.image.origin.tools, Json::text)),
+            ("packed", Json::Bool(a.image.origin.hidden.is_some())),
+            ("scrambled", Json::Bool(a.scrambled().is_some())),
             ("types", Json::Number(types as u64)),
             ("methods", Json::Number(methods as u64)),
             ("symbols", Json::Bool(bgh::dotnet::names::known(a.image))),
@@ -421,6 +426,15 @@ fn identify(a: &Assembly, options: &Request) -> Answer {
     let _ = writeln!(out, "Language      {language} ({}% sure)", found.score);
     for e in &found.evidence {
         let _ = writeln!(out, "              {e}");
+    }
+    for (i, tool) in a.image.origin.tools.iter().enumerate() {
+        let _ = writeln!(out, "{:<13} {tool}", if i == 0 { "Made with" } else { "" });
+    }
+    if let Some(h) = &a.image.origin.hidden {
+        let _ = writeln!(out, "Packed        {}: {}", h.tool.unwrap_or("by an unknown tool"), h.evidence);
+    }
+    if let Some(how) = a.scrambled() {
+        let _ = writeln!(out, "Names         {how}");
     }
     let _ = writeln!(out, "Contents      {types} types, {methods} methods with code");
     let _ = writeln!(out, "Symbols       {}", if bgh::dotnet::names::known(a.image) { "names of the local variables" } else { "none" });
