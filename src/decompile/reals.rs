@@ -17,7 +17,7 @@ fn takes_floats(e: &Expr) -> bool {
 /// Calls something with each place where the code reads what a call left in the
 /// register, and with whether it reads a number there.
 fn look(e: &mut Expr, float: bool, found: &mut dyn FnMut(&mut Expr, bool)) {
-    if matches!(e, Expr::Unknown(_, site) if *site != 0) {
+    if matches!(e, Expr::Unknown(_, site) if *site != 0) && !e.is_unset() {
         return found(e, float);
     }
     let floats = takes_floats(e) || float && matches!(e, Expr::Select(..));

@@ -747,6 +747,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let foreign = certain || is_import;
                 for r in clobbered(abi) {
                     let first = if matches!(returns, Returns::Float(_)) { VECTOR } else { RAX as usize };
+                    let unset = Expr::Unknown(lifter.func.vars[r].size, insn.addr | UNSET);
                     let pair = second == Some(r) && !foreign && more.as_ref().is_none_or(|m| !m.is_empty());
                     if pair || own && (r != first || returns == Returns::Nothing) {
                         // The other results, and what the call leaves in the rest.
@@ -756,6 +757,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         };
                         let value = match extra {
                             Some(e) => lifter.result(insn.addr, e),
+                            None if more.is_some() => unset,
                             None => Expr::Unknown(lifter.func.vars[r].size, 0),
                         };
                         lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));
@@ -790,6 +792,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         // The tag tells which call may have produced a float.
                         _ if r == VECTOR => Expr::Unknown(8, insn.addr),
                         Returns::Nothing if r == RAX as usize => Expr::Unknown(abi.word(), insn.addr | NO_RESULT),
+                        _ if r != FLAGS => unset,
                         _ => Expr::Unknown(lifter.func.vars[r].size, 0),
                     };
                     lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));

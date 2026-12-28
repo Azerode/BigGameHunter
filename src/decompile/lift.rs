@@ -389,8 +389,13 @@ impl<'a> Lifter<'a> {
                 let b = self.read(&op(0), size);
                 let (a, b) = (self.temp(a), self.temp(b));
                 if size == 1 {
-                    self.untranslated(i);
-                    self.set(RAX as usize, Expr::Unknown(self.func.word, 0));
+                    // The product goes to `ax`.
+                    let (extend, kind) =
+                        if i.name == "mul" { (Cast::Zext, FlagOp::UnsignedMul) } else { (Cast::Sext, FlagOp::SignedMul) };
+                    let wide = |x: &Expr| Expr::cast(extend, 1, 2, x.clone());
+                    let product = Expr::bin(Bin::Mul, 2, wide(&a), wide(&b));
+                    self.write_reg(&Reg { class: RegClass::Gp, num: RAX, size: 2 }, product);
+                    self.flags(kind, size, a, b, Expr::int(0, size));
                     return Flow::Next;
                 }
                 if size == 4 && self.func.word == 4 {
@@ -420,8 +425,16 @@ impl<'a> Lifter<'a> {
             }
             "div" | "idiv" => {
                 if size == 1 {
-                    self.untranslated(i);
-                    self.set(RAX as usize, Expr::Unknown(self.func.word, 0));
+                    // Divides `ax`: the result goes to `al`, and the rest to `ah`.
+                    let signed = i.name == "idiv";
+                    let (div, rem) = if signed { (Bin::SDiv, Bin::SRem) } else { (Bin::UDiv, Bin::URem) };
+                    let a = self.temp(Expr::cast(Cast::Trunc, self.func.word, 2, reg(RAX)));
+                    let b = self.read(&op(0), 1);
+                    let b = self.temp(Expr::cast(if signed { Cast::Sext } else { Cast::Zext }, 1, 2, b));
+                    let low = Expr::bin(Bin::And, 2, Expr::bin(div, 2, a.clone(), b.clone()), Expr::int(0xff, 2));
+                    let high = Expr::bin(Bin::Shl, 2, Expr::bin(rem, 2, a, b), Expr::int(8, 2));
+                    self.write_reg(&Reg { class: RegClass::Gp, num: RAX, size: 2 }, Expr::bin(Bin::Or, 2, low, high));
+                    self.set(FLAGS, Expr::Unknown(1, 0));
                     return Flow::Next;
                 }
                 // Compilers always extend the dividend first, so rdx only repeats the sign.
@@ -461,18 +474,27 @@ impl<'a> Lifter<'a> {
             "shld" | "shrd" if size == 4 && self.func.word == 4 => self.double_shift(i),
             "shld" | "shrd" => {
                 let bits = u64::from(size) * 8;
-                let count = match op(2) {
-                    Operand::Imm(c) if c > 0 && (c as u64) < bits => c as u64,
+                let (first, second) = if i.name == "shld" { (Bin::Shl, Bin::Shr) } else { (Bin::Shr, Bin::Shl) };
+                let a = self.read(&op(0), size);
+                let b = self.read(&op(1), size);
+                let (x, y) = match op(2) {
+                    Operand::Imm(c) if c > 0 && (c as u64) < bits => {
+                        let count = c as u64;
+                        (Expr::bin(first, size, a, Expr::int(count, size)), Expr::bin(second, size, b, Expr::int(bits - count, size)))
+                    }
+                    Operand::Reg(_) if size >= 4 => {
+                        let count = self.read(&op(2), 1);
+                        let count = self.temp(Expr::bin(Bin::And, size, Expr::cast(Cast::Zext, 1, size, count), Expr::int(bits - 1, size)));
+                        // In two steps, because the count can be zero.
+                        let once = Expr::bin(second, size, b, Expr::int(1, size));
+                        let others = Expr::bin(Bin::Xor, size, count.clone(), Expr::int(bits - 1, size));
+                        (Expr::bin(first, size, a, count), Expr::bin(second, size, once, others))
+                    }
                     _ => {
                         self.untranslated(i);
                         return Flow::Next;
                     }
                 };
-                let a = self.read(&op(0), size);
-                let b = self.read(&op(1), size);
-                let (first, second) = if i.name == "shld" { (Bin::Shl, Bin::Shr) } else { (Bin::Shr, Bin::Shl) };
-                let x = Expr::bin(first, size, a, Expr::int(count, size));
-                let y = Expr::bin(second, size, b, Expr::int(bits - count, size));
                 self.write(&op(0), Expr::bin(Bin::Or, size, x, y));
                 self.set(FLAGS, Expr::Unknown(1, 0));
             }
@@ -578,7 +600,11 @@ impl<'a> Lifter<'a> {
                 return Flow::Call(None, Some(e));
             }
             "ret" => return Flow::Return,
-            "hlt" | "ud2" | "int3" => {
+            "ud2" => {
+                self.intrinsic("bgh_trap", Vec::new());
+                return Flow::Stop;
+            }
+            "hlt" | "int3" => {
                 self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
                 return Flow::Stop;
             }
@@ -703,7 +729,7 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn intrinsic(&mut self, name: &str, args: Vec<Expr>) {
+    pub(super) fn intrinsic(&mut self, name: &str, args: Vec<Expr>) {
         let guessed_from = args.len();
         let callee = Callee::Import(name.to_string());
         let call = Call { site: self.at, callee, args, types: Vec::new(), guessed_from, size: self.func.word, float: false, result: None };

@@ -300,6 +300,7 @@ const HELPERS: &[(&str, &str)] = &[
     ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
     ("bgh_bits_double", "static inline double bgh_bits_double(uint64_t n) { double x; memcpy(&x, &n, 8); return x; }"),
     ("bgh_fstatus", "static inline unsigned bgh_fstatus(double x, double y) { return x < y ? 0x100 : x == y ? 0x4000 : x > y ? 0 : 0x4500; }"),
+    ("bgh_trap", "// Stops the program: the compiler knows that this place is never reached, or that\n// the program cannot go on.\nstatic inline void bgh_trap(void) { __builtin_trap(); }"),
     ("bgh_fill16", "static inline void bgh_fill16(void *p, uint16_t x, size_t bytes) { for (size_t i = 0; i < bytes / 2; i++) ((uint16_t *)p)[i] = x; }"),
     ("bgh_fill32", "static inline void bgh_fill32(void *p, uint32_t x, size_t bytes) { for (size_t i = 0; i < bytes / 4; i++) ((uint32_t *)p)[i] = x; }"),
     ("bgh_fill64", "static inline void bgh_fill64(void *p, uint64_t x, size_t bytes) { for (size_t i = 0; i < bytes / 8; i++) ((uint64_t *)p)[i] = x; }"),
@@ -1622,6 +1623,9 @@ impl Printer<'_> {
             .iter()
             .enumerate()
             .map(|(i, a)| {
+                if a.is_unset() {
+                    return "0 /* not set */".to_string();
+                }
                 let known = match (&c.callee, c.declared(i)) {
                     (_, Some(t)) => Some(t.clone()),
                     (Callee::Address(f), _) => self.files.shared.params.get(&(*f, i)).cloned(),

@@ -1098,8 +1098,12 @@ fn drop_leftovers(func: &mut Func) {
     /// The old value in `(old & upper bits) | new low bits`.
     fn old_value(e: &mut Expr) -> Option<&mut Expr> {
         let Expr::Bin(Bin::Or, size, kept, low) = e else { return None };
-        let Expr::Cast(Cast::Zext, from @ (1 | 2), _, _) = **low else { return None };
         let Expr::Bin(Bin::And, _, old, bits) = &mut **kept else { return None };
+        let from = match **low {
+            Expr::Cast(Cast::Zext, from @ (1 | 2), _, _) => from,
+            Expr::Const(c, _) => [1, 2].into_iter().find(|s| bits.is_const(mask(*size) & !mask(*s)) && c <= mask(*s))?,
+            _ => return None,
+        };
         let inner = match &**old {
             Expr::Cast(Cast::Trunc, _, _, x) => x,
             x => x,
