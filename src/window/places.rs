@@ -164,7 +164,7 @@ fn listed(text: &str, name: &str, home: &Path) -> Option<PathBuf> {
     let value = text.lines().find_map(|l| l.trim().strip_prefix(&key))?.trim().trim_matches('"');
     match value.strip_prefix("$HOME") {
         Some(inside) => Some(home.join(inside.trim_start_matches('/'))),
-        None => Some(PathBuf::from(value)).filter(|p| p.is_absolute()),
+        None => value.starts_with('/').then(|| PathBuf::from(value)),
     }
 }
 
