@@ -25,6 +25,8 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     let triggers = shown_triggers(triggers);
     let behaviours = findings(&subject);
     drop(subject);
+    // It holds most of the memory.
+    drop(decompiler);
     let mut found = Vec::new();
     strings(program, &output, "", &mut found);
     let shown = |found: Vec<Found>| found.into_iter().map(|f| ShownData { addr: f.address.unwrap_or(0), text: f.text, users: f.users }).collect();

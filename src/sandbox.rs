@@ -86,7 +86,7 @@ pub fn run(args: &[String], input: Vec<u8>, limits: &Limits) -> Result<Vec<u8>, 
                 }
                 _ => format!("it needed more than {} MB, or met a file it cannot handle", limits.megabytes),
             };
-            Err(format!("the analysis process stopped: {reason}. Your system was not affected"))
+            Err(format!("the analysis process stopped: {reason}. Your system was not affected. Use --memory-limit to allow more"))
         }
         Ok(Err(e)) => {
             stop(&mut child);

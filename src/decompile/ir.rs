@@ -673,6 +673,60 @@ impl Func {
         }
     }
 
+    /// Gives back the memory that only the work on the function needed: it is
+    /// kept with all the others from now on. The variables without any use go,
+    /// so the others get another number, in the same order. Gives the new
+    /// number of each.
+    pub fn pack(&mut self, params: &[Option<VarId>]) -> Vec<Option<VarId>> {
+        let mut kept = vec![false; self.vars.len()];
+        params.iter().flatten().chain(self.passed.values()).for_each(|v| kept[*v] = true);
+        for b in &self.blocks {
+            b.phis.iter().for_each(|p| kept[p.var] = true);
+            for s in &b.stmts {
+                if let Stmt::Assign(v, ..) = s {
+                    kept[*v] = true;
+                }
+            }
+        }
+        for (v, count) in self.use_counts().into_iter().enumerate() {
+            kept[v] |= count > 0;
+        }
+        let mut next = 0..;
+        let numbers: Vec<Option<VarId>> = kept.iter().map(|k| if *k { next.next() } else { None }).collect();
+        let number = |v: &mut VarId| *v = numbers[*v].expect("a variable with a use is kept");
+
+        let mut kept = kept.iter();
+        self.vars.retain(|_| *kept.next().unwrap());
+        self.vars.shrink_to_fit();
+        self.passed.values_mut().for_each(number);
+        self.widths.clear();
+        self.inputs.clear();
+        self.for_each_expr_mut(&mut |e| {
+            e.visit_mut(&mut |e| {
+                if let Expr::Var(v) = e {
+                    number(v);
+                }
+            })
+        });
+        for b in &mut self.blocks {
+            b.phis.iter_mut().for_each(|p| number(&mut p.var));
+            b.phis.shrink_to_fit();
+            for s in &mut b.stmts {
+                match s {
+                    Stmt::Assign(v, _, from) => {
+                        number(v);
+                        from.0.shrink_to_fit();
+                    }
+                    Stmt::Store { from, .. } | Stmt::Eval(_, from) => from.0.shrink_to_fit(),
+                    Stmt::Asm(..) => {}
+                }
+            }
+            b.stmts.shrink_to_fit();
+        }
+        self.blocks.shrink_to_fit();
+        numbers
+    }
+
     /// Number of times each variable is read.
     pub fn use_counts(&self) -> Vec<usize> {
         let mut counts = vec![0; self.vars.len()];
