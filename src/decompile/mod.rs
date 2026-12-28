@@ -390,13 +390,15 @@ impl<'a> Decompiler<'a> {
         let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
         let mut failed: BTreeSet<u64> = BTreeSet::new();
         for group in groups(&cx, &order) {
-            let found = in_parallel(&group, |addr| {
+            let read = |addr| {
                 let (_, f) = analyse(&program.functions[&addr], &cx, None, None, &[]);
                 let signature = cx.described(addr, &f).unwrap_or_else(|| {
                     Signature { params: cx.received_with(addr, &f), returns: Some(own_result(&f)), variadic: f.variadic, more: None, prototype: None }
                 });
                 (signature, f)
-            });
+            };
+            let size: usize = group.iter().map(|a| program.functions[a].code.len()).sum();
+            let found = if size < SMALL { one_by_one(&group, read) } else { in_parallel(&group, read) };
             for (&addr, found) in group.iter().zip(found) {
                 let Some((signature, f)) = found else {
                     failed.insert(addr);
@@ -721,6 +723,12 @@ pub(crate) fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync
     results.into_iter().map(|r| r.1).collect()
 }
 
+/// The same on one processor. Threads must wait for each other at the end, which
+/// takes longer than a little work itself when the computer is busy.
+pub(crate) fn one_by_one<T>(order: &[u64], work: impl Fn(u64) -> T) -> Vec<Option<T>> {
+    order.iter().map(|a| guarded(|| work(*a))).collect()
+}
+
 /// The functions that the code of another one reaches directly.
 fn callees<'a>(cx: &'a Context, f: &'a Function) -> impl Iterator<Item = u64> + 'a {
     let calls = f.instructions().filter(|i| matches!(i.name, "call" | "jmp"));
@@ -734,6 +742,9 @@ fn callees<'a>(cx: &'a Context, f: &'a Function) -> impl Iterator<Item = u64> + 
 fn methods_called(program: &Program, call: u64) -> Vec<u64> {
     program.classes.flow.calls.get(&call).map_or(Vec::new(), |c| program.classes.reached(*c).to_vec())
 }
+
+/// Groups with fewer instructions are read on one processor.
+const SMALL: usize = 10_000;
 
 /// Splits functions that are in the order of `callees_first` into groups: what
 /// a function calls is in a group before its own, so that those of a group can

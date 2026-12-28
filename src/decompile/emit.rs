@@ -2083,11 +2083,12 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     let mut left = alone.and_then(|a| a.depth);
     while !next.is_empty() {
         let now: Vec<u64> = std::mem::take(&mut next).into_iter().filter(|a| done.insert(*a)).collect();
-        let written = super::in_parallel(&now, |addr| {
+        let write = |addr| {
             let &i = known.get(&addr)?;
             let own = new_files();
             Some((write_function(&own, &bodies[i], &typed[i]), own))
-        });
+        };
+        let written = if now.len() < 100 { super::one_by_one(&now, write) } else { super::in_parallel(&now, write) };
         for (addr, written) in now.into_iter().zip(written) {
             if let Some(((prototype, text, summary), own)) = written.flatten() {
                 files.add(own);
