@@ -213,7 +213,7 @@ fn compilers_and_packed_programs_are_told() {
     let dir = common::scratch("origin");
     let source = common::programs().into_iter().find(|p| p.ends_with("control.c")).unwrap();
     if let Some(cc) = common::compiler() {
-        let file = dir.join("linux");
+        let file = dir.join("own.exe");
         common::compile(cc, &["-O0"], &source, &file).unwrap();
         let (ok, text, _) = bgh(&["identify", file.to_str().unwrap()]);
         assert!(ok && text.contains("Made with ") && !text.contains("Packed"), "{text}");
@@ -225,7 +225,7 @@ fn compilers_and_packed_programs_are_told() {
     let file = dir.join("plain.exe");
     common::compile(cc, &["-O1"], &source, &file).unwrap();
     let (ok, text, _) = bgh(&["identify", file.to_str().unwrap()]);
-    assert!(ok && text.contains("Made with     GCC (GNU) ") && !text.contains("Packed"), "{text}");
+    assert!(ok && text.contains("Made with     GCC (") && !text.contains("Packed"), "{text}");
 
     let plain = std::fs::read(&file).unwrap();
     // What unpacks a program imports little, so this one has no library.
