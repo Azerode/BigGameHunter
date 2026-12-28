@@ -150,7 +150,7 @@ The project, the forms, the events and the code are read. What is left:
 - [ ] Window: raw bytes, sections, and the machine code that belongs to no function
 - [ ] Window: selecting and copying a part of the text. A button copies the whole function
 - [ ] Window: list of all the comments and names of the project, and several changes at once
-- [ ] Very large programs take minutes and gigabytes: this application itself, 27 MB with 40,000 functions, takes 3 minutes and 2.9 GB with four processors. The types and the functions that call each other are still read one after the other, and nothing is shown before the end
+- [ ] Very large programs take minutes and gigabytes: this application itself, 27 MB with 40,000 functions, takes 3 to 5 minutes and 3 GB with four processors. The types and the functions that call each other are still read one after the other, and nothing is shown before the end
 - [ ] Window: remembering the size, the last files and the place. Nothing is written for now
 - [ ] Window: opened on one real Windows computer, but its tabs were only tried on virtual screens, and never with Wayland
 - [ ] Projects: enumerations, bit fields, structures passed by value or declared inside another one

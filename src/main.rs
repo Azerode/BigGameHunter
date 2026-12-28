@@ -5,6 +5,8 @@ mod commands;
 mod json;
 mod links;
 mod managed;
+#[cfg(any(test, target_env = "musl"))]
+mod memory;
 mod sandbox;
 // Without the window, nobody reads the answer.
 #[cfg_attr(not(feature = "window"), allow(dead_code))]
@@ -124,6 +126,10 @@ impl Options {
         }
     }
 }
+
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static MEMORY: memory::Memory = memory::Memory::new();
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
