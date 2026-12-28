@@ -84,7 +84,7 @@ fn functions_have_the_names_of_the_project() {
     assert_eq!(name_at(places["private"]), format!("frmMain_sub_{:x}", places["private"]));
     assert_eq!(name_at(places["helper"]), format!("modTools_sub_{:x}", places["helper"]));
     // Nothing else is code: neither the tables nor the jumps to these functions.
-    assert_eq!(list.lines().filter(|l| l.starts_with("0x")).count(), 11, "{list}");
+    assert_eq!(list.lines().filter(|l| l.starts_with("0x")).count(), 12, "{list}");
 }
 
 #[test]
@@ -181,19 +181,32 @@ fn code_reads_like_its_source() {
 {
     CommandButton *ptr1;
 
-    if (OnError(1)) {
-        Me->field_34 = 7;
-    } else {
+    try {
         ptr1 = Me->cmdGo;
         ptr1->Caption = StrCat(L\"Total: \", CStr(Me->field_34));
         Me->field_3c->Visible = true;
         Me->field_34 = CLng(Me->field_38);
         Me->field_34 = Me->Total();
+    } catch (Err) {
+        Me->field_34 = 7;
     }
 }
 ";
     assert!(source.contains(method), "{source}");
-    assert!(source.contains("OnError(1) is true when an error"), "{source}");
+    assert!(source.contains("`On Error GoTo` is a `try`"), "{source}");
+    let loops = "    On Error Resume Next;
+    v1 = Empty;
+    array1[2] = 2;
+    for (v1 = 1; v1 <= 7; v1++) {
+        v2 = CLng(v1);
+        *(int *)0x401800 += v2;
+    }
+    On Error GoTo 0;
+    for each (local1 in a1)
+        *(int *)0x401800 += local1;
+}
+";
+    assert!(source.contains(loops), "{source}");
     let choice = "    switch (a1) {
     case 10:
     case 12:

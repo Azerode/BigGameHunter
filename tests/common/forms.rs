@@ -123,11 +123,17 @@ enum Code<'a> {
 }
 
 /// Functions of the runtime, with their number.
-const LIBRARY: [(&str, u32); 12] = [
+const LIBRARY: [(&str, u32); 18] = [
     ("start", 100),
     ("FpI4", 125),
     ("FreeObj", 129),
     ("StrMove", 139),
+    ("ForEachCollObj", 240),
+    ("I4Var", 273),
+    ("NextEachCollObj", 344),
+    ("Resume", 391),
+    ("VarForInit", 464),
+    ("VarForNext", 465),
     ("FreeStrList", 244),
     ("ExitProc", 223),
     ("HresultCheckObj", 258),
@@ -334,6 +340,62 @@ fn choice(w: &mut Writer) {
     w.bytes.extend([0, 2, 0, 0, 1]);
 }
 
+/// Statements that are calls to the runtime. Their source:
+///
+/// ```text
+/// On Error Resume Next
+/// For i = 1 To 7
+///     total = total + CLng(i)
+/// Next
+/// On Error GoTo 0
+/// For Each item In list
+///     total = total + item
+/// Next
+/// ```
+fn loops(w: &mut Writer) {
+    use Code::{Address, Bytes, Library};
+    let code = [
+        // push ebp; mov ebp, esp; sub esp, 0x68; push esi; push -1
+        Bytes(&[0x55, 0x8b, 0xec, 0x83, 0xec, 0x68, 0x56, 0x6a, 0xff]),
+        Library("OnError"),
+        // The counter: mov word [ebp-0x10], 0. The numbers 1, 7 and 1: mov word [ebp-0x40], 2; mov [ebp-0x38], 1...
+        Bytes(&[0x66, 0xc7, 0x45, 0xf0, 0, 0]),
+        Bytes(&[0x66, 0xc7, 0x45, 0xc0, 2, 0, 0xc7, 0x45, 0xc8, 1, 0, 0, 0]),
+        Bytes(&[0x66, 0xc7, 0x45, 0xb0, 2, 0, 0xc7, 0x45, 0xb8, 7, 0, 0, 0]),
+        Bytes(&[0x66, 0xc7, 0x45, 0xa0, 2, 0, 0xc7, 0x45, 0xa8, 1, 0, 0, 0]),
+        // The step, the last value, the first one, two places to keep them, the counter: lea eax, [ebp-0x60]; push eax...
+        Bytes(&[0x8d, 0x45, 0xa0, 0x50, 0x8d, 0x45, 0xb0, 0x50, 0x8d, 0x45, 0xc0, 0x50]),
+        Bytes(&[0x8d, 0x45, 0xd0, 0x50, 0x8d, 0x45, 0xe0, 0x50, 0x8d, 0x45, 0xf0, 0x50]),
+        Library("VarForInit"),
+        // xor esi, esi; cmp eax, esi; je +36
+        Bytes(&[0x33, 0xf6, 0x3b, 0xc6, 0x74, 36]),
+        // lea ecx, [ebp-0x10]; push ecx
+        Bytes(&[0x8d, 0x4d, 0xf0, 0x51]),
+        Library("I4Var"),
+        // add [0x401800], eax; lea eax, [ebp-0x30]; push eax...
+        Bytes(&[0x01, 0x05, 0x00, 0x18, 0x40, 0x00, 0x8d, 0x45, 0xd0, 0x50, 0x8d, 0x45, 0xe0, 0x50, 0x8d, 0x45, 0xf0, 0x50]),
+        Library("VarForNext"),
+        // jmp -40; push 0
+        Bytes(&[0xeb, 0xd8, 0x6a, 0]),
+        Library("OnError"),
+        // push [ebp+8]; lea eax, [ebp-0x68]; push eax; lea eax, [ebp-0x64]; push eax; push ...
+        Bytes(&[0xff, 0x75, 8, 0x8d, 0x45, 0x98, 0x50, 0x8d, 0x45, 0x9c, 0x50, 0x68]),
+        Address("CommandButton"),
+        Library("ForEachCollObj"),
+        // test eax, eax; je +32
+        Bytes(&[0x85, 0xc0, 0x74, 32]),
+        // mov eax, [ebp-0x68]; add [0x401800], eax; lea eax, [ebp-0x68]; push eax; lea eax, [ebp-0x64]; push eax; push ...
+        Bytes(&[0x8b, 0x45, 0x98, 0x01, 0x05, 0x00, 0x18, 0x40, 0x00, 0x8d, 0x45, 0x98, 0x50, 0x8d, 0x45, 0x9c, 0x50, 0x68]),
+        Address("CommandButton"),
+        Library("NextEachCollObj"),
+        // test eax, eax; jne -32
+        Bytes(&[0x85, 0xc0, 0x75, 0xe0]),
+        // pop esi; mov esp, ebp; pop ebp; ret 4
+        Bytes(&[0x5e, 0x8b, 0xe5, 0x5d, 0xc2, 4, 0]),
+    ];
+    w.code("loops", &code);
+}
+
 /// Makes the program, and gives the address of each function by its name. With
 /// `native`, it has machine code; without, the code of the runtime.
 pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
@@ -356,7 +418,8 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     w.code("frmMain_mnuOpen_Click", &[ENTER, Code::Bytes(&store(3)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(1))]);
     w.code("frmMain_Total", &[ENTER, Code::Bytes(&store(4)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
     method(&mut w);
-    w.code("modTools_Main", &[ENTER, Code::Bytes(&[0x6a, 9]), Code::Call("helper"), Code::Bytes(&[0x5d, 0xc3])]);
+    w.code("modTools_Main", &[ENTER, Code::Bytes(&[0x6a, 9]), Code::Call("helper"), Code::Bytes(&[0x6a, 5]), Code::Call("loops"), Code::Bytes(&[0x5d, 0xc3])]);
+    loops(&mut w);
     w.code("helper", &[ENTER, Code::Bytes(&[0x8b, 0x45, 8, 0x01, 0x05, 0x00, 0x18, 0x40, 0x00]), Code::Bytes(&leave(1))]);
     w.code("Counter_get_Value", &[ENTER, Code::Bytes(&store(6)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
     choice(&mut w);

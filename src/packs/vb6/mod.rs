@@ -9,7 +9,7 @@ mod reader;
 mod runtime;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, CONTRACT};
+use super::{Detection, LanguagePack, Manifest, Phrase, CONTRACT};
 use crate::ctype::Prototype;
 use crate::image::Image;
 use crate::model::Program;
@@ -56,6 +56,20 @@ impl LanguagePack for Vb6Pack {
         runtime::function(name)?.meaning
     }
 
+    fn phrase(&self, name: &str) -> Option<Phrase> {
+        runtime::function(name)?.phrase
+    }
+
+    fn errors(&self, phrase: Phrase, value: i32) -> Option<&'static str> {
+        match (phrase, value) {
+            (Phrase::Errors, -1) => Some("On Error Resume Next"),
+            (Phrase::Errors, 0) => Some("On Error GoTo 0"),
+            (Phrase::Resume, -1) => Some("Resume Next"),
+            (Phrase::Resume, 0) => Some("Resume"),
+            _ => None,
+        }
+    }
+
     fn takes_float(&self, name: &str) -> bool {
         runtime::function(name).is_some_and(|f| f.takes_float)
     }
@@ -87,8 +101,9 @@ impl LanguagePack for Vb6Pack {
     fn introduction(&self) -> &'static str {
         "This is C with the objects of Visual Basic: it is made to be read, not to be\n\
          compiled. Me->Text1->Text is a property, read or changed as in the source.\n\
-         After `On Error GoTo`, OnError(1) is true when an error happens later: the\n\
-         code that follows it is the one of the label."
+         `On Error GoTo` is a `try`, and the code of its label is in the `catch`. This\n\
+         code also answers the errors of what comes after the `try`. Where the two parts\n\
+         are mixed, `if (OnError(1))` has the code of the label."
     }
 
     fn text_at(&self, image: &Image, addr: u64) -> Option<String> {
@@ -113,7 +128,7 @@ impl LanguagePack for Vb6Pack {
     }
 
     fn never_returns(&self, name: &str) -> bool {
-        matches!(name, "ThunRTMain" | "__vbaEnd" | "__vbaErrorOverflow" | "__vbaGenerateBoundsError" | "__vbaFailedFriend") || CPack.never_returns(name)
+        matches!(name, "ThunRTMain" | "__vbaEnd" | "__vbaErrorOverflow" | "__vbaResume" | "__vbaGenerateBoundsError" | "__vbaFailedFriend") || CPack.never_returns(name)
     }
 
     fn find_functions(&self, program: &Program) -> Vec<(u64, String)> {

@@ -3,6 +3,8 @@
 use super::ir::*;
 use super::signature::Place;
 use super::links::{self, mark, Callback, Called, Link};
+use super::phrases::ERRORS;
+use crate::packs::Phrase;
 use super::structure::{structure, Catch, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Alone, Body, Context, Hidden};
@@ -1510,6 +1512,7 @@ impl Printer<'_> {
             // The call itself says where it goes.
             Callee::Result(_) => return Text::new("0 /* result of the call */", UNARY, self.address_int()),
             Callee::Caught(_) => return Text::new("0 /* what was caught */", UNARY, c.result.clone().unwrap_or(self.address_int())),
+            Callee::Import(name) if self.told(name, c).is_some() => return Text::new(self.told(name, c).unwrap_or_default(), 0, CType::Void),
             Callee::Import(name) => {
                 let constants: Option<Vec<u64>> = c.args.iter().map(Expr::as_const).collect();
                 if let Some(short) = constants.and_then(|a| program.pack.rename_call(name, &a)) {
@@ -1648,6 +1651,37 @@ impl Printer<'_> {
         };
         let t = c.result.clone().unwrap_or(CType::Void.pointer());
         Text::new(format!("new {class}({})", args.join(", ")), UNARY, t)
+    }
+
+    /// What the source writes for a call about errors.
+    fn told(&self, name: &str, c: &Call) -> Option<&'static str> {
+        let pack = self.files.cx.program.pack;
+        pack.phrase(name).and_then(|p| pack.errors(p, c.args.first()?.as_const()? as u32 as i32))
+    }
+
+    /// The first line of a loop that the runtime counts.
+    fn repeated(&self, c: &Call) -> String {
+        let Callee::Import(name) = &c.callee else { return "while (1)".into() };
+        let args = self.arguments(c, c.args.len());
+        let text = |i: usize| args.get(i).cloned().unwrap_or_default();
+        match self.files.cx.program.pack.phrase(name) {
+            Some(Phrase::Each { item, list, address }) => {
+                // The runtime writes each element there.
+                let place = c.args.get(item).filter(|_| address).map(|a| self.exact(&Expr::Load { addr: Box::new(a.clone()), size: self.word(), float: false }).s);
+                format!("for each ({} in {})", place.unwrap_or_else(|| text(item)), text(list))
+            }
+            Some(Phrase::Count { counter, first, last, step }) => {
+                let (v, by) = (text(counter), text(step));
+                let (sign, change) = match (by.as_str(), by.strip_prefix('-')) {
+                    ("1", _) => ("<=", format!("{v}++")),
+                    ("-1", _) => (">=", format!("{v}--")),
+                    (_, Some(by)) => (">=", format!("{v} -= {by}")),
+                    _ => ("<=", format!("{v} += {by}")),
+                };
+                format!("for ({v} = {}; {v} {sign} {}; {change})", text(first), text(last))
+            }
+            _ => "while (1)".into(),
+        }
     }
 
     /// Where a call writes its results after the first one.
@@ -1907,8 +1941,16 @@ impl Printer<'_> {
                     }
                     let _ = writeln!(out, "{pad}}}");
                 }
+                Node::Repeat(start, body, from) => {
+                    let _ = write!(out, "{}{pad}{}", mark(from), self.repeated(start));
+                    if block(body, out) {
+                        out.push('\n');
+                    }
+                }
                 Node::Try(body, catches) => {
-                    self.files.helper("try");
+                    if catches.iter().all(|c| c.number != ERRORS) {
+                        self.files.helper("try");
+                    }
                     let mut inner = String::new();
                     self.nodes(body, depth + 1, &mut inner);
                     let _ = write!(out, "{pad}try {{\n{inner}{pad}}}");
@@ -1974,6 +2016,9 @@ impl Printer<'_> {
 
     /// What is between the parentheses of a `catch`.
     fn received(&self, c: &Catch) -> String {
+        if c.number == ERRORS {
+            return "Err".into();
+        }
         let Some(what) = &self.body.func.caught[c.number] else { return "...".into() };
         let t = self.files.cx.caught(what).unwrap_or(CType::Void.pointer());
         c.var.map_or_else(|| t.name(), |v| t.declare(&self.names[v]))
@@ -2318,7 +2363,8 @@ fn not_decompiled(files: &Files, addr: u64) -> (u64, String, Summary) {
 
 fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String, Summary) {
     let source = &files.cx.program.functions[&body.addr];
-    let nodes = structure(&body.func);
+    let mut nodes = structure(&body.func);
+    super::phrases::find(files.cx, &body.func, &mut nodes);
     let (names, object_names, unused) = choose_names(files, body, typed, &nodes);
     let printer = Printer {
         files,
@@ -2545,7 +2591,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                     }
                     counters(body, out);
                 }
-                Node::For(_, _, _, b, _) | Node::While(_, b, _) | Node::DoWhile(b, ..) | Node::Loop(b) => counters(b, out),
+                Node::For(_, _, _, b, _) | Node::While(_, b, _) | Node::DoWhile(b, ..) | Node::Loop(b) | Node::Repeat(_, b, _) => counters(b, out),
                 Node::If(_, a, b, _) => {
                     counters(a, out);
                     counters(b, out);

@@ -18,6 +18,8 @@ pub enum Node {
     DoWhile(Vec<Node>, Expr, Origins),
     For(Option<Stmt>, Expr, Stmt, Vec<Node>, Origins),
     Loop(Vec<Node>),
+    /// A loop that the runtime counts, from the call that starts it.
+    Repeat(Box<Call>, Vec<Node>, Origins),
     Switch(Expr, Vec<Case>, Origins),
     /// What is protected, then what each `catch` receives and does.
     Try(Vec<Node>, Vec<Catch>),
@@ -449,7 +451,7 @@ impl Builder<'_> {
 }
 
 /// True when execution never reaches the end of these statements.
-fn ends(nodes: &[Node]) -> bool {
+pub fn ends(nodes: &[Node]) -> bool {
     match nodes.last() {
         Some(Node::Break | Node::Continue | Node::Return(..) | Node::Goto(_) | Node::Stop) => true,
         Some(Node::If(_, a, b, _)) => ends(a) && ends(b),
@@ -492,7 +494,7 @@ fn without_stops(nodes: &mut Vec<Node>) {
                 without_stops(a);
                 without_stops(b);
             }
-            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => without_stops(a),
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) | Node::Repeat(_, a, _) => without_stops(a),
             Node::Switch(_, cases, _) => cases.iter_mut().for_each(|c| without_stops(&mut c.body)),
             Node::Try(a, list) => {
                 without_stops(a);
@@ -509,7 +511,7 @@ pub fn count_gotos(nodes: &[Node]) -> usize {
         .map(|n| match n {
             Node::Goto(_) => 1,
             Node::If(_, a, b, _) => count_gotos(a) + count_gotos(b),
-            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => count_gotos(a),
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) | Node::Repeat(_, a, _) => count_gotos(a),
             Node::Switch(_, cases, _) => cases.iter().map(|c| count_gotos(&c.body)).sum(),
             Node::Try(a, list) => count_gotos(a) + list.iter().map(|c| count_gotos(&c.body)).sum::<usize>(),
             _ => 0,
@@ -522,7 +524,7 @@ fn size(nodes: &[Node]) -> usize {
         .iter()
         .map(|n| match n {
             Node::If(_, a, b, _) => 1 + size(a) + size(b),
-            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => 1 + size(a),
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) | Node::Repeat(_, a, _) => 1 + size(a),
             Node::Switch(_, cases, _) => 1 + cases.iter().map(|c| size(&c.body)).sum::<usize>(),
             Node::Try(a, list) => 1 + size(a) + list.iter().map(|c| size(&c.body)).sum::<usize>(),
             _ => 1,
@@ -531,7 +533,7 @@ fn size(nodes: &[Node]) -> usize {
 }
 
 /// Looks for a `continue` that belongs to the loop around these statements.
-fn has_continue(nodes: &[Node]) -> bool {
+pub fn has_continue(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
         Node::Continue => true,
         Node::If(_, a, b, _) => has_continue(a) || has_continue(b),
@@ -570,7 +572,7 @@ fn tidy(nodes: &mut Vec<Node>, labels: &BTreeSet<BlockId>) {
                 tidy(a, labels);
                 tidy(b, labels);
             }
-            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) => tidy(a, labels),
+            Node::While(_, a, _) | Node::DoWhile(a, ..) | Node::For(_, _, _, a, _) | Node::Loop(a) | Node::Repeat(_, a, _) => tidy(a, labels),
             Node::Switch(_, cases, _) => cases.iter_mut().for_each(|c| tidy(&mut c.body, labels)),
             Node::Try(a, list) => {
                 tidy(a, labels);

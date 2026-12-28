@@ -16,6 +16,11 @@
 # `op:SYMBOL` for an operator, whose sides come in the opposite order of the
 # source. S is 4, or 16 for a variant.
 #
+# Statements of the source: `each:ITEM:LIST` starts a loop on a list,
+# `each_value` when the item is not a variant, `count:COUNTER:FIRST:LAST:STEP` a
+# loop with a variant, and `next` goes on with it. `errors` and `resume` are
+# `On Error` and `Resume`.
+#
 # Derived from the table of exports of the crate `visualbasic` 0.2.1, under the
 # Apache License 2.0 (see LICENSE-visualbasic next to this file). Changed: the
 # format, the names shown, what the functions do, and several declarations.
@@ -83,11 +88,11 @@ __vbaFileLock 234 FileLock std void int,int,int,short
 __vbaFileOpen 235 FileOpen std void int,short,short,any*
 __vbaFileSeek 236 FileSeek std void int,short
 __vbaFixstrConstruct 237 FixstrConstruct std void int,text*
-__vbaForEachAry 238 ForEachAry std int object,variant*,any*
-__vbaForEachCollAd 239 ForEachCollAd std int any*,any*,object
-__vbaForEachCollObj 240 ForEachCollObj std int int,any*,any*,object
-__vbaForEachCollVar 241 ForEachCollVar std int any*,variant*,object
-__vbaForEachVar 242 ForEachVar std int any*,any*,any*,any*,variant*,variant*
+__vbaForEachAry 238 ForEachAry std int short,array*,int*,variant*,array each:3:4
+__vbaForEachCollAd 239 ForEachCollAd std int any*,any*,object each_value:1:2
+__vbaForEachCollObj 240 ForEachCollObj std int int,any*,any*,object each_value:2:3
+__vbaForEachCollVar 241 ForEachCollVar std int any*,variant*,object each:1:2
+__vbaForEachVar 242 ForEachVar std int any*,any*,any*,any*,variant*,variant* each:4:5
 __vbaFpCDblR4 118 CDbl c void - nothing
 __vbaFpCDblR8 119 CDbl c void - nothing
 __vbaFpCmpCy 122 FpCmpCy std int int,int
@@ -167,17 +172,17 @@ __vbaMidStmtVarB 338 MidStmtVarB std void variant*,int,int,variant* into:0:16
 __vbaNameFile 339 NameFile std void text,text
 __vbaNew 341 New std object any* new
 __vbaNew2 340 New2 std void any*,object* create
-__vbaNextEachAry 342 NextEachAry std int short,array,int*,variant*
-__vbaNextEachCollAd 343 NextEachCollAd std int any*,any*
-__vbaNextEachCollObj 344 NextEachCollObj std int int,any*,any*
-__vbaNextEachCollVar 345 NextEachCollVar std int any*,variant*
-__vbaNextEachVar 346 NextEachVar std int short,array,int*,any*,variant*
+__vbaNextEachAry 342 NextEachAry std int short,array,int*,variant* next
+__vbaNextEachCollAd 343 NextEachCollAd std int any*,any* next
+__vbaNextEachCollObj 344 NextEachCollObj std int int,any*,any* next
+__vbaNextEachCollVar 345 NextEachCollVar std int any*,variant* next
+__vbaNextEachVar 346 NextEachVar std int short,array,int*,any*,variant* next
 __vbaObjAddref 347 ObjAddref std any* variant*
 __vbaObjIs 348 ObjIs std flag object,object
 __vbaObjSet 349 ObjSet std object object*,object store:0:1:4
 __vbaObjSetAddref 350 ObjSetAddref std object object*,object store:0:1:4
 __vbaObjVar 351 ObjVar std any* variant* keep:0
-__vbaOnError 352 OnError std flag int
+__vbaOnError 352 OnError std flag int errors
 __vbaOnGoCheck 353 OnGoCheck std short short
 __vbaPowerR8 354 Pow std double double,double
 __vbaPrintFile 355 PrintFile list void any*,short
@@ -217,7 +222,7 @@ __vbaRedimPreserveVar2 388 RedimPreserveVar2 list array int,array,short,int,any*
 __vbaRedimVar 389 RedimVar list variant* short,variant*,short,any*
 __vbaRedimVar2 110 RedimVar2 list variant* short,short,variant*,any*,any*
 __vbaRefVarAry 390 RefVarAry std array variant*
-__vbaResume 391 Resume std void int
+__vbaResume 391 Resume std void int resume
 __vbaRsetFixstr 392 RsetFixstr std text int,text,text
 __vbaRsetFixstrFree 393 RsetFixstrFree std text int,text,text
 __vbaSetSystemError 394 SetSystemError c void - nothing
@@ -277,8 +282,8 @@ __vbaVarDup 144 VarDup fast variant* variant*,variant* store:0:1:16
 __vbaVarEqv 461 Eqv std variant* variant*,variant*,variant* op:
 __vbaVarErrI4 462 VarErrI4 std variant* variant*,int into:0:16
 __vbaVarFix 463 Fix std variant* variant*,variant* into:0:16
-__vbaVarForInit 464 VarForInit std int variant*,variant*,variant*,variant*,variant*,variant*
-__vbaVarForNext 465 VarForNext std int variant*,variant*,variant*
+__vbaVarForInit 464 VarForInit std int variant*,variant*,variant*,variant*,variant*,variant* count:0:3:4:5
+__vbaVarForNext 465 VarForNext std int variant*,variant*,variant* next
 __vbaVargObj 510 VargObj std variant* variant*,object
 __vbaVargObjAddref 511 VargObjAddref std variant* variant*,object
 __vbaVargParmRef 148 VargParmRef fast variant* -

@@ -26,6 +26,7 @@ mod methods;
 mod objects;
 mod optimize;
 mod pairs;
+mod phrases;
 mod reactions;
 mod records;
 mod reals;
