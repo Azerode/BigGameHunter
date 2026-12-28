@@ -19,6 +19,7 @@ mod graph;
 mod hidden;
 mod imports;
 pub mod ir;
+mod joined;
 mod lifetimes;
 mod later;
 mod lift;

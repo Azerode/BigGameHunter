@@ -12,7 +12,7 @@ const STANDARD: &[&str] = &[
 ];
 
 /// The package of a function, with its whole path, and the rest of its name.
-fn split(name: &str) -> Option<(&str, &str)> {
+pub fn split(name: &str) -> Option<(&str, &str)> {
     // The parameters of a generic function can have paths too.
     let end = name.find(['[', '(']).unwrap_or(name.len());
     let start = name[..end].rfind('/').map_or(0, |i| i + 1);

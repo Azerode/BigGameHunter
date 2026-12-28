@@ -53,6 +53,9 @@ pub struct Entry {
     /// Distance from the arguments, and size, of each part of the parameters.
     /// Nothing when this version does not tell, or not all of them.
     pub parameters: Option<Vec<(u8, u8)>>,
+    /// Parts of the same value: the first one and their number. Not all of them
+    /// when there are too many parameters.
+    pub joined: Vec<(usize, usize)>,
     /// Bytes of the parameters and the results on the stack, when it is known.
     pub on_stack: Option<u32>,
     /// Where it keeps the calls of its `defer`.
@@ -184,7 +187,9 @@ impl<'a> Table<'a> {
             return None;
         }
         let (file, line) = self.origin(about).unwrap_or_default();
-        Some(Entry { start, end, name, file, line, parameters: self.parameters(image, about), on_stack: self.on_stack(about), postponed: self.postponed(image, about) })
+        let told = self.parameters(image, about);
+        let joined = told.iter().flat_map(|p| p.joined.iter().copied()).collect();
+        Some(Entry { start, end, name, file, line, parameters: told.filter(|p| p.whole).map(|p| p.parts), joined, on_stack: self.on_stack(about), postponed: self.postponed(image, about) })
     }
 
     fn on_stack(&self, about: u64) -> Option<u32> {
@@ -246,11 +251,11 @@ impl<'a> Table<'a> {
         Some(Postponed { first: -start - i64::from(first), marks: -start - i64::from(marks) })
     }
 
-    fn parameters(&self, image: &Image, about: u64) -> Option<Vec<(u8, u8)>> {
+    fn parameters(&self, image: &Image, about: u64) -> Option<Parameters> {
         let from = self.details?;
         match self.detail(about, PARAMETERS) {
-            Some(d) => parameters(image.bytes_at(from.wrapping_add(d.into())))?,
-            None => Some(Vec::new()),
+            Some(d) => parameters(image.bytes_at(from.wrapping_add(d.into()))),
+            None => Some(Parameters { whole: true, ..Parameters::default() }),
         }
     }
 }
@@ -277,11 +282,21 @@ fn postponed(bytes: &[u8], counted: bool, word: u8) -> Option<(u32, u32)> {
     (first > 0 && first % u32::from(word) == 0).then_some((marks, first))
 }
 
+/// The description of the parameters of a function.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Parameters {
+    /// The place and the size of each part.
+    parts: Vec<(u8, u8)>,
+    /// Parts of the same value: the first one and their number.
+    joined: Vec<(usize, usize)>,
+    /// Nothing was left out.
+    whole: bool,
+}
+
 /// Reads the description of the parameters: their place and their size, with
-/// marks around those that have several parts. The result is `None` when this is
-/// not such a list, and holds nothing when it is not complete.
-#[allow(clippy::option_option)]
-fn parameters(bytes: &[u8]) -> Option<Option<Vec<(u8, u8)>>> {
+/// marks around those that have several parts. Nothing when this is not such a
+/// list.
+fn parameters(bytes: &[u8]) -> Option<Parameters> {
     /// The runtime never writes more.
     const MOST: usize = 180;
     const END: u8 = 0xff;
@@ -290,21 +305,31 @@ fn parameters(bytes: &[u8]) -> Option<Option<Vec<(u8, u8)>>> {
     const MORE: u8 = 0xfc;
     const FAR: u8 = 0xfb;
     const FIRST_MARK: u8 = 0xf0;
-    let mut out = Vec::new();
-    let (mut depth, mut whole) = (0usize, true);
+    let mut out = Parameters { whole: true, ..Parameters::default() };
+    // Where each value that is still open starts, when nothing opened inside.
+    let mut open: Vec<Option<usize>> = Vec::new();
     let mut at = 0;
     while at < MOST {
         match *bytes.get(at)? {
-            END => return (depth == 0).then_some(whole.then_some(out)),
-            OPEN => depth += 1,
-            CLOSE => depth = depth.checked_sub(1)?,
-            MORE | FAR => whole = false,
+            END => return open.is_empty().then_some(out),
+            OPEN => {
+                open.iter_mut().for_each(|o| *o = None);
+                open.push(Some(out.parts.len()));
+            }
+            CLOSE => {
+                let first = open.pop()?;
+                out.joined.extend(first.map(|f| (f, out.parts.len() - f)).filter(|j| j.1 > 1 && out.parts[j.0..].iter().all(|p| p.1 == out.parts[j.0].1)));
+            }
+            MORE | FAR => {
+                out.whole = false;
+                open.iter_mut().for_each(|o| *o = None);
+            }
             FIRST_MARK.. => return None,
             place => {
                 at += 1;
                 let size = *bytes.get(at).filter(|s| matches!(s, 0 | 1 | 2 | 4 | 8))?;
                 if size > 0 {
-                    out.push((place, size));
+                    out.parts.push((place, size));
                 }
             }
         }
@@ -439,8 +464,8 @@ mod tests {
     fn parameters_are_read_with_their_parts() {
         // func(items []T, name string, n int32)
         let list = [0xfe, 0, 8, 8, 8, 16, 8, 0xfd, 0xfe, 24, 8, 32, 8, 0xfd, 40, 4, 0xff];
-        assert_eq!(parameters(&list), Some(Some(vec![(0, 8), (8, 8), (16, 8), (24, 8), (32, 8), (40, 4)])));
-        assert_eq!(parameters(&[0, 8, 0xfc, 0xff]), Some(None));
+        assert_eq!(parameters(&list), Some(Parameters { parts: vec![(0, 8), (8, 8), (16, 8), (24, 8), (32, 8), (40, 4)], joined: vec![(0, 3), (3, 2)], whole: true }));
+        assert!(!parameters(&[0, 8, 0xfc, 0xff]).unwrap().whole);
         assert_eq!(parameters(&[0, 9, 0xff]), None);
         assert_eq!(parameters(&[0xfe, 0, 8, 0xff]), None);
         assert_eq!(parameters(&[0, 8]), None);

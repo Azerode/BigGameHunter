@@ -279,7 +279,8 @@ pub fn prepared(cx: &Context, func: &Func, entries: &BTreeMap<usize, VarId>) -> 
             let source = if let Expr::Var(x) = inner { definition.get(x) } else { None };
             let library = |t: &u64| cx.program.functions.get(t).is_some_and(|f| f.library);
             let from_library = matches!(source, Some(Expr::Call(c)) if targets.get(&c.site).is_some_and(|t| t.iter().any(library)));
-            let asks = |t: &u64| cx.asked.get(t).is_some_and(|a| !pair || a.contains(&i));
+            // The sources of the library say it for most of them.
+            let asks = |t: &u64| if let Some(all) = declared(cx, *t) { all.iter().any(|e| e.register == register) } else { cx.asked.get(t).is_some_and(|a| !pair || a.contains(&i)) };
             match source {
                 // What nobody ever reads after such a call is not a result.
                 Some(Expr::Call(c)) if from_library => match targets.get(&c.site).is_some_and(|t| t.iter().any(asks)) {
@@ -353,6 +354,8 @@ struct Evidence {
     set: usize,
     /// Those with a value computed for nothing else.
     computed: Vec<usize>,
+    /// How many registers can hold one.
+    registers: usize,
 }
 
 /// More registers than this, when nothing else tells, hold what the last calls
@@ -366,12 +369,14 @@ fn count(e: &Evidence) -> usize {
     if e.asked > 0 || e.called && !(e.passed && (PLAIN..=PLAIN + 1).contains(&e.set)) {
         return e.asked;
     }
+    // All of them, one after the other and nothing in the next one.
+    let clean = e.computed.len() < e.registers && e.computed.iter().copied().eq(0..e.computed.len());
     match &e.computed[..] {
-        [0, .., last] if e.computed.len() <= PLAIN => (last + 1).min(e.set),
+        [0, .., last] if e.computed.len() <= PLAIN || clean => (last + 1).min(e.set),
         [0] => 1,
         _ if e.set <= PLAIN || e.called => e.set,
-        // A value and an error are the most common.
-        _ => 2,
+        // A value and an error, which takes two registers, are the most common.
+        _ => if e.set > PLAIN + 1 { 3 } else { 2 },
     }
 }
 
@@ -493,6 +498,7 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
             asked: asked.range((*addr, 0)..(*addr, general)).next_back().map_or(0, |a| a.1 + 1),
             set: missing.range((*addr, 0)..(*addr, general)).next().map_or(general, |m| m.1),
             computed: known.range(..general).map(|k| *k.0).collect(),
+            registers: general,
         });
         let floats = last(general..registers.len()).map_or(0..0, |n| general..n + 1);
         let size = |i: usize| known.get(&i).copied().filter(|s| *s >= 4).unwrap_or(8);
@@ -618,6 +624,18 @@ pub fn settle(func: &mut Func) {
     }
 }
 
+/// The registers of the results of a call after the first one, when they are
+/// known.
+pub fn returned_in(cx: &Context, c: &Call) -> Option<Vec<usize>> {
+    let told = &cx.program.image.told;
+    let (known, stacked, library) = match c.callee {
+        Callee::Address(a) => (cx.signatures.get(&a).and_then(|s| s.more.clone()), told.returned.get(&a), of_library(cx, a)),
+        _ => (None, told.given.get(&c.site), None),
+    };
+    let known = known.or_else(|| stacked.map(|s| super::signature::stacked(s).1)).or(library)?;
+    Some(known.iter().map(|e| e.register).collect())
+}
+
 /// Where the caller wants each result after the first one, by the call: the
 /// variables that receive them.
 pub fn wanted(func: &Func) -> BTreeMap<(u64, usize), VarId> {
@@ -636,7 +654,7 @@ mod tests {
 
     #[test]
     fn callers_say_how_many_results_there_are() {
-        let result = |called, asked, set, computed: &[usize]| count(&Evidence { called, passed: false, asked, set, computed: computed.to_vec() });
+        let result = |called, asked, set, computed: &[usize]| count(&Evidence { called, passed: false, asked, set, computed: computed.to_vec(), registers: 9 });
         assert_eq!(result(true, 2, 9, &[0, 1, 2]), 2);
         // Nobody uses them, and nothing tells more.
         assert_eq!(result(true, 0, 9, &[0, 1]), 0);
@@ -644,6 +662,9 @@ mod tests {
         assert_eq!(result(false, 0, 9, &[0, 1, 2]), 3);
         assert_eq!(result(false, 0, 9, &[0]), 1);
         assert_eq!(result(false, 0, 1, &[]), 1);
-        assert_eq!(result(false, 0, 9, &[]), 2);
+        assert_eq!(result(false, 0, 4, &[]), 2);
+        assert_eq!(result(false, 0, 9, &[]), 3);
+        // A slice and an error, computed one after the other.
+        assert_eq!(result(false, 0, 5, &[0, 1, 2, 3, 4]), 5);
     }
 }

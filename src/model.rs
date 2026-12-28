@@ -1374,6 +1374,9 @@ pub fn is_identifier(name: &str) -> bool {
 
 /// Turns a symbol into a valid C identifier.
 pub fn identifier(name: &str) -> String {
+    // A type that some languages name this way.
+    let list = name.strip_prefix("[]").map(|n| format!("slice_{n}"));
+    let name = list.as_deref().unwrap_or(name);
     let mut out: String =
         name.chars().take(200).map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) || KEYWORDS.contains(&out.as_str()) {

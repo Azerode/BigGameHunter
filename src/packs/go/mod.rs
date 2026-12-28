@@ -3,6 +3,7 @@
 
 mod blocks;
 mod code;
+mod library;
 mod names;
 mod stack;
 mod table;
@@ -14,6 +15,7 @@ use crate::ctype::Prototype;
 use crate::decompile::ir::VECTOR;
 use crate::image::{Abi, Arch, Convention, Held, Image, Received, Symbol, SymbolKind};
 use crate::model::Program;
+use crate::symbols::{FunctionSymbols, Variable};
 use code::{Code, Constants, Helper};
 use std::collections::{BTreeMap, BTreeSet};
 use table::{Entry, Table, Version};
@@ -114,6 +116,19 @@ fn received(f: &Entry, shown: &code::Shown, c: Option<&Convention>, word: u8) ->
     Some(told.iter().enumerate().map(|(n, p)| Received { place: Held::General(n), size: p.1 }).collect())
 }
 
+/// Parameters that are parts of the same value, by their place in `received`.
+fn joined(f: &Entry, received: usize, in_registers: bool, word: u8) -> Vec<(usize, usize)> {
+    let Some(told) = f.parameters.as_ref().filter(|t| t.len() <= received) else {
+        // The first ones are at the start.
+        let known = f.parameters.is_none() && in_registers && !f.name.contains('[');
+        return if known { f.joined.clone() } else { Vec::new() };
+    };
+    // What the table leaves out comes first. Small parameters can share a slot.
+    let before = if in_registers { received - told.len() } else { 0 };
+    let parts = |j: &&(usize, usize)| told[..j.0 + j.1].iter().all(|p| p.1 == word);
+    f.joined.iter().filter(parts).map(|j| (j.0 + before, j.1)).collect()
+}
+
 /// What the author wrote starts at a line of a file.
 fn origin(f: &Entry) -> Option<String> {
     (!f.file.is_empty() && !is_made(f)).then(|| format!("{}, line {}", f.file, f.line))
@@ -178,6 +193,8 @@ impl LanguagePack for GoPack {
                 told.returned.insert(f.start, results);
                 told.given.extend(code.given(f));
             }
+            let parts = told.received.get(&f.start).map_or(0, Vec::len);
+            told.joined.insert(f.start, joined(f, parts, c.is_some(), word));
             told.makers.extend(names::maker(&f.name).map(|m| (f.start, m)));
             told.postponed.extend(f.postponed.map(|p| (f.start, p)));
             if names::is_wrapper(&f.name) {
@@ -200,7 +217,20 @@ impl LanguagePack for GoPack {
         told.starts = constants.into_starts();
         told.complete = true;
         let described = table::reader(image).map(|r| r.read_all(&entries));
-        let (types, symbols) = described.unwrap_or_default();
+        let (mut types, symbols) = described.unwrap_or_default();
+        types.text = Some(library::text());
+        types.list = Some(library::slice());
+        types.add_whole(word);
+        let library = library::Library::read();
+        for f in entries.iter().filter(|f| told.included.contains_key(&f.start)) {
+            let received = told.received.get(&f.start).map_or(0, Vec::len);
+            told.groups.extend(library.groups(&f.name, received).map(|g| (f.start, g)));
+            // On the stack, the code shows where the results are.
+            if let Some(results) = library.results(&f.name, received, word).filter(|_| c.is_some()) {
+                let outputs = results.into_iter().map(|t| Variable { name: String::new(), t }).collect();
+                types.functions.entry(f.start).or_insert_with(|| FunctionSymbols { name: f.name.clone(), outputs: Some(outputs), ..FunctionSymbols::default() });
+            }
+        }
         told.types = types;
         image.symbols.extend(symbols);
         image.told = told;
@@ -271,7 +301,8 @@ impl LanguagePack for GoPack {
         "This is C with the functions of Go: it is made to be read, not to be\n\
          compiled. Functions with several results give the first one, and write\n\
          the others at the addresses that come last. A text is an address and a\n\
-         length, a slice is an address, a length and a capacity. `go f(x)` does not\n\
-         wait for the call, and `defer f(x)` makes it when the function returns."
+         length: `text(p, n)` makes one. A slice also has a capacity: `list(p, n)`\n\
+         makes one that is full. `go f(x)` does not wait for the call, and\n\
+         `defer f(x)` makes it when the function returns."
     }
 }
