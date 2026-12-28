@@ -71,6 +71,12 @@ pub struct Owner {
     pub sure: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Memory {
+    Take,
+    Give,
+}
+
 pub trait LanguagePack: Sync {
     fn manifest(&self) -> Manifest;
 
@@ -325,6 +331,12 @@ pub trait LanguagePack: Sync {
 
     /// The method at a position in the table of a class of the library.
     fn method_of(&self, _class: &str, _position: u64, _image: &Image) -> Option<String> {
+        None
+    }
+
+    /// Whether a function takes or gives back the memory of one object, for
+    /// languages where a word of the source does it.
+    fn memory(&self, _symbol: &str) -> Option<Memory> {
         None
     }
 

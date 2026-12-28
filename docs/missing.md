@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
+Last update: 28 December 2026, with `new` and `delete`, the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -100,7 +100,7 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 - [ ] **P1** Library: two variables of different types that share a place on the stack can appear as only one, with fields such as `text1.length` for the other
 - [ ] **P1** An object that receives a wrong class can give parameters that do not exist to a function: 28 functions of `Qt6Core.dll` then have an unknown value
 - [ ] **P1** Exceptions of 32-bit programs made by Visual C++: they keep their state in another way, so `try` and `catch` are not shown there
-- [ ] **P1** `new` and `delete` as creation and destruction: they appear as calls to `operator_new` and to the constructor
+- [ ] **P2** `new` of a class whose constructor was copied into its caller: it appears as `operator_new`, then what the constructor does. `new` of an array, of a list or of a number too. In programs of Visual C++ without symbols, that function has no name either. The test `if (p != NULL)` stays before `delete`
 - [ ] **P2** Library: without symbols, lists, maps and shared pointers are not recognised, because they are not functions of a library. Texts and streams are
 - [ ] **P2** Library: functions with the same name and other parameters have the same name in C. Objects passed by value on Windows x64 appear as numbers
 - [ ] **P2** Exceptions of programs that contain the C++ library and have no symbols: the functions that start a `catch` are not recognised

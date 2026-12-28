@@ -314,7 +314,7 @@ fn end(func: &Func, body: BlockId, calls: &BTreeSet<BlockId>, from_catches: &BTr
 }
 
 /// The name that the program gives to the function of a call.
-fn called(cx: &Context, e: &Expr) -> Option<String> {
+pub fn called(cx: &Context, e: &Expr) -> Option<String> {
     let Expr::Call(c) = e else { return None };
     match &c.callee {
         Callee::Import(n) => Some(n.clone()),
@@ -327,7 +327,7 @@ fn called(cx: &Context, e: &Expr) -> Option<String> {
 }
 
 /// The class whose constructor a call reaches.
-fn maker(cx: &Context, e: &Expr) -> Option<String> {
+pub fn maker(cx: &Context, e: &Expr) -> Option<String> {
     let known = called(cx, e).and_then(|n| cx.program.pack.made_by(&n));
     let Expr::Call(c) = e else { return None };
     let Callee::Address(a) = c.callee else { return known };

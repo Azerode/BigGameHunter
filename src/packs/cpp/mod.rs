@@ -12,6 +12,7 @@ mod visual;
 use super::c::CPack;
 use super::{DeclaredTypes, Detection, LanguagePack, Manifest, Owner, Structure, CONTRACT};
 use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
+use crate::packs::Memory;
 use crate::ctype::{CType, Prototype};
 use crate::exceptions::{Exceptions, Step};
 use crate::image::{Format, Image};
@@ -133,6 +134,15 @@ impl LanguagePack for CppPack {
 
     fn method_of(&self, class: &str, position: u64, image: &Image) -> Option<String> {
         caught::method_of(class, position, image)
+    }
+
+    fn memory(&self, symbol: &str) -> Option<Memory> {
+        // Those of arrays have another name.
+        match self.readable(symbol)?.0.as_str() {
+            "operator_new" => Some(Memory::Take),
+            "operator_delete" => Some(Memory::Give),
+            _ => None,
+        }
     }
 
     fn made_by(&self, symbol: &str) -> Option<String> {

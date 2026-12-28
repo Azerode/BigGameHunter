@@ -16,6 +16,8 @@ const KEYWORDS: &[&str] = &[
     "auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto",
     "if", "int", "long", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void",
     "volatile", "while", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "size_t", "NULL",
+    // Of the other languages that are written as C.
+    "catch", "delete", "new", "throw", "try",
 ];
 
 /// Those of the source of .NET programs.

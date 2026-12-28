@@ -264,7 +264,7 @@ impl Inference<'_> {
                     Some(CType::Method(result)) => Some(*result).filter(|t| *t != CType::Void),
                     _ => self.cx.virtual_result(c.site, self.shared).filter(|t| *t != CType::Void),
                 },
-                Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } => None,
+                Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete => None,
             },
             Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
                 let a = self.type_of(a).filter(|t| t.is_pointer());

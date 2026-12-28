@@ -198,10 +198,17 @@ fn check_objects(file: &Path) {
     has(body(&source, "struct Output *a3)\n"), &["a2->methods->method_0(a2)"]);
     has(body(&source, &format!("int draw_Circle_{area}(struct draw_Circle *this)\n")), &["this->field_"]);
     has(body(&source, "Square_constructor(struct Square *this, int a2, int a3)\n"), &["draw_Shape_constructor((struct draw_Shape *)this, a2);", "->methods = (struct Square_table *)Square_methods;", "->field_", " = a3;"]);
-    has(body(&source, "Terminal_constructor(ptr"), &["->methods->delete(", "->methods->method_"]);
+    // Clang can copy the `new` of the test into `main`: only `malloc` is left.
+    if [36, 72].iter().any(|size| source.contains(&format!(" = malloc({size});\n"))) {
+        has(body(&source, "Terminal_constructor(ptr"), &["    delete ptr", "->methods->method_"]);
+    } else {
+        let main = body(&source, " = new Terminal(");
+        has(main, &[" = new Square(2, 4);", "    delete ptr", "->methods->method_"]);
+        assert!(!main.contains("->delete_object(") && !main.contains("Square_constructor("), "{main}");
+    }
     let header = std::fs::read_to_string(file.with_extension("src").join("program.h")).unwrap();
     let table = header.split("};\n").find(|s| s.contains("\nstruct draw_Shape_table {")).unwrap();
-    has(table, &["(*delete)(struct draw_Shape *", &format!("    int (*{area})(struct draw_Shape *);"), &format!("    char *(*{name})(struct draw_Shape *);")]);
+    has(table, &["(*delete_object)(struct draw_Shape *", &format!("    int (*{area})(struct draw_Shape *);"), &format!("    char *(*{name})(struct draw_Shape *);")]);
     let square = header.split("};\n").find(|s| s.contains("\nstruct Square {")).unwrap();
     has(square, &["struct Square_table *methods;", "    struct Square_table_", "    int field_"]);
 }

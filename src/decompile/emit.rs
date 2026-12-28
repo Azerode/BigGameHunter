@@ -220,7 +220,7 @@ struct Files<'a> {
     helpers: RefCell<BTreeSet<&'static str>>,
     /// Library functions without a known declaration.
     unknown: RefCell<BTreeSet<String>>,
-    /// Classes of the objects that are thrown.
+    /// Classes of the objects that are made or thrown.
     thrown: RefCell<BTreeSet<String>>,
     /// Functions called but not decompiled.
     missing: RefCell<BTreeSet<u64>>,
@@ -259,6 +259,8 @@ struct Global {
 const HELPERS: &[(&str, &str)] = &[
     ("try", "// C has no exceptions: this only lets a compiler read the code. Nothing is caught.\n#define try if (1)\n#define catch(...) else if (0)"),
     ("throw", "// Stops the program there.\n#define throw while (1)"),
+    ("new", "// Makes an object: takes memory for it, then calls its constructor.\n#define new"),
+    ("delete", "// Destroys an object, then gives its memory back.\n#define delete (void)"),
     ("bgh_rol8", "static inline uint8_t bgh_rol8(uint8_t x, int n) { n &= 7; return x << n | x >> (-n & 7); }"),
     ("bgh_rol16", "static inline uint16_t bgh_rol16(uint16_t x, int n) { n &= 15; return x << n | x >> (-n & 15); }"),
     ("bgh_rol32", "static inline uint32_t bgh_rol32(uint32_t x, int n) { return x << (n & 31) | x >> (-n & 31); }"),
@@ -1500,6 +1502,11 @@ impl Printer<'_> {
             }
             Callee::Same => return Text { t: c.result.clone().unwrap_or(self.address_int()), ..self.exact(&c.args[0]) },
             Callee::Throw { what, maker } => return self.throw(c, what.as_deref(), maker.as_deref()),
+            Callee::New(class) => return self.new_object(c, class),
+            Callee::Delete => {
+                self.files.helper("delete");
+                return Text::new(format!("delete {}", self.exact(&c.args[0]).at(UNARY)), 0, CType::Void);
+            }
             // The call itself says where it goes.
             Callee::Result(_) => return Text::new("0 /* result of the call */", UNARY, self.address_int()),
             Callee::Caught(_) => return Text::new("0 /* what was caught */", UNARY, c.result.clone().unwrap_or(self.address_int())),
@@ -1561,6 +1568,25 @@ impl Printer<'_> {
                 }
             }
         };
+        let args = self.arguments(c, fixed);
+        let text = Text::new(format!("{callee}({})", args.join(", ")), POSTFIX, result.clone());
+        let (result, text) = match &c.result {
+            Some(t) => (t.clone(), Text { t: t.clone(), ..text }),
+            None => (result, text),
+        };
+        // A result read with another size than declared.
+        let natural = result.size(self.word());
+        if c.size < natural && natural <= 8 && !result.is_float() && !result.is_pointer() {
+            return Text { t: int(c.size, result.is_signed()), exact: false, ..text };
+        }
+        if c.size < natural && result.is_pointer() {
+            return Text { t: int(c.size, true), exact: false, ..text.cast(self.address_int()) };
+        }
+        text
+    }
+
+    /// What a call gives to its function. The first `fixed` have a declaration.
+    fn arguments(&self, c: &Call, fixed: usize) -> Vec<String> {
         let mut args: Vec<String> = c
             .args
             .iter()
@@ -1603,20 +1629,25 @@ impl Printer<'_> {
             })
             .collect();
         args.extend(self.other_results(c));
-        let text = Text::new(format!("{callee}({})", args.join(", ")), POSTFIX, result.clone());
-        let (result, text) = match &c.result {
-            Some(t) => (t.clone(), Text { t: t.clone(), ..text }),
-            None => (result, text),
+        args
+    }
+
+    /// `new Dog(3)`, from the call of the constructor.
+    fn new_object(&self, c: &Call, class: &str) -> Text {
+        self.files.helper("new");
+        self.files.thrown.borrow_mut().insert(class.to_string());
+        let args = match c.args.first() {
+            Some(Expr::Call(constructor)) => {
+                let fixed = match &constructor.callee {
+                    Callee::Import(name) => self.files.cx.library(name).and_then(|s| s.prototype).map_or(0, |p| p.params.len()),
+                    _ => usize::MAX,
+                };
+                self.arguments(constructor, fixed).split_off(1)
+            }
+            _ => Vec::new(),
         };
-        // A result read with another size than declared.
-        let natural = result.size(self.word());
-        if c.size < natural && natural <= 8 && !result.is_float() && !result.is_pointer() {
-            return Text { t: int(c.size, result.is_signed()), exact: false, ..text };
-        }
-        if c.size < natural && result.is_pointer() {
-            return Text { t: int(c.size, true), exact: false, ..text.cast(self.address_int()) };
-        }
-        text
+        let t = c.result.clone().unwrap_or(CType::Void.pointer());
+        Text::new(format!("new {class}({})", args.join(", ")), UNARY, t)
     }
 
     /// Where a call writes its results after the first one.
@@ -2198,8 +2229,8 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     }
     let thrown = files.thrown.borrow();
     if !thrown.is_empty() {
-        header.push_str("\n// Objects made to be thrown.\n");
-        thrown.iter().for_each(|name| header.push_str(&format!("int {name}();\n")));
+        header.push_str("\n// Constructors after `new` and `throw`.\n");
+        thrown.iter().for_each(|name| header.push_str(&format!("void *{name}();\n")));
     }
     let missing = files.missing.borrow();
     let hidden: Vec<u64> = missing.iter().copied().filter(|a| !prototypes.contains_key(a)).collect();
@@ -2466,7 +2497,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                 Callee::Import(name) => {
                     taken.insert(crate::model::shown(files.cx.program.pack, name));
                 }
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } => {}
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete => {}
             },
             _ => {}
         })
