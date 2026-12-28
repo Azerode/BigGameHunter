@@ -1283,7 +1283,8 @@ impl Program {
     /// Whether a function is the program's own version of a standard one. The
     /// library calls it like its own.
     pub fn is_standard(&self, addr: u64) -> bool {
-        self.replaced.contains(&addr)
+        let included = self.image.told.standard.contains(&addr) && self.functions.get(&addr).is_some_and(|f| f.library);
+        (included || self.replaced.contains(&addr))
             && self.functions.get(&addr).and_then(|f| self.pack.prototype(&f.name, &self.image)).is_some_and(|p| !p.variadic)
     }
 

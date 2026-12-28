@@ -428,7 +428,8 @@ impl<'a> Decompiler<'a> {
             }
             for (addr, more) in several::decide(&cx, &facts, &mut returns) {
                 if let Some(s) = cx.signatures.get_mut(&addr) {
-                    s.more = Some(more);
+                    // The C library only gives one.
+                    s.more = Some(if program.image.told.standard.contains(&addr) { Vec::new() } else { more });
                 }
             }
             for (addr, r) in &returns {

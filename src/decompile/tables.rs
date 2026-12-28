@@ -3,6 +3,7 @@
 //! alignment. The methods come next.
 
 use super::ir::*;
+use super::Context;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Words before the first method.
@@ -59,6 +60,61 @@ pub fn variables(func: &Func) -> Vec<VarId> {
     let written: BTreeSet<VarId> = written.map(|w| w.0).collect();
     let is_table = |u: &Uses| !u.other && (u.method || u.destroys && u.size);
     uses.into_iter().filter(|(v, u)| is_table(u) && !written.contains(v) && func.vars[*v].size == func.word).map(|u| u.0).collect()
+}
+
+/// The variables that cannot lead to a table, by their values and by what the
+/// code does with them: nobody writes in a table or counts with its address.
+pub fn others(func: &Func, cx: &Context) -> BTreeSet<VarId> {
+    let word = u64::from(func.word);
+    let mut out: BTreeSet<VarId> = BTreeSet::new();
+    let variable = |e: &Expr| if let Expr::Var(v) = e { Some(*v) } else { None };
+    // Copies of one another.
+    let mut same: Vec<(VarId, VarId)> = Vec::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        match s {
+            Stmt::Assign(v, e, _) => {
+                let possible = match e {
+                    Expr::Var(x) => {
+                        same.push((*v, *x));
+                        true
+                    }
+                    Expr::Addr(a) => cx.program.symbols.variables.contains_key(a),
+                    Expr::Const(n, _) => *n == 0,
+                    Expr::Load { .. } | Expr::Call(_) | Expr::Unknown(..) | Expr::Select(..) => true,
+                    _ => false,
+                };
+                if !possible {
+                    out.insert(*v);
+                }
+            }
+            Stmt::Store { addr, .. } => out.extend(place(addr).map(|p| p.0)),
+            _ => {}
+        }
+    }
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| match e {
+            Expr::Load { addr, size, .. } => match place(addr) {
+                Some((v, at)) if *size != func.word || at % word != 0 => _ = out.insert(v),
+                _ => {}
+            },
+            Expr::Bin(Bin::Eq | Bin::Ne, ..) => {}
+            Expr::Bin(Bin::Add, _, a, b) if b.as_const().is_some() && variable(a).is_some() => {}
+            Expr::Bin(_, _, a, b) => out.extend([variable(a), variable(b)].into_iter().flatten()),
+            Expr::Cast(_, _, _, a) | Expr::Un(_, _, a) => out.extend(variable(a)),
+            _ => {}
+        })
+    });
+    loop {
+        let before = out.len();
+        for (a, b) in &same {
+            if out.contains(a) || out.contains(b) {
+                out.extend([*a, *b]);
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 /// A variable and the distance from what it leads to.

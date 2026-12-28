@@ -6,7 +6,7 @@ use super::{Body, Context};
 use crate::ctype::CType;
 use crate::objects::{is_variant, variant};
 use crate::symbols::Part;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Types that functions agree on.
 #[derive(Default)]
@@ -128,6 +128,14 @@ struct Inference<'a> {
     vars: Vec<Evidence>,
     objects: Vec<Evidence>,
     object_sizes: Vec<Vec<(u8, bool)>>,
+    /// Variables that cannot lead to a table of methods.
+    not_tables: BTreeSet<VarId>,
+}
+
+/// Whether a type leads to a table of methods, in programs where a table is
+/// apart from the object.
+fn is_table(cx: &Context, t: &CType) -> bool {
+    cx.program.image.told.types.table.is_some() && matches!(t, CType::Pointer(t) if matches!(&**t, CType::Record(n) if n.contains("_methods")))
 }
 
 /// Whether a type leads to a structure.
@@ -345,6 +353,9 @@ impl Inference<'_> {
         if self.certain && self.structures && !of_record(t) {
             return;
         }
+        if matches!(e, Expr::Var(v) if self.not_tables.contains(v)) && is_table(self.cx, t) {
+            return;
+        }
         match e {
             Expr::Var(v) if self.body.func.vars[*v].size == t.size(self.body.func.word) && self.body.func.vars[*v].float == t.is_float() => {
                 let var = &mut self.vars[*v];
@@ -397,6 +408,8 @@ impl Inference<'_> {
         if self.certain {
             return;
         }
+        // Next to the address of a table there is something else.
+        let value = value.filter(|t| !is_table(self.cx, t));
         let known = |_: &Expr| false;
         if let Some(Expr::Stack(k)) = split(addr, &known).base {
             if let Some(i) = self.object_at(*k).filter(|i| self.body.local_object(*i).is_none()) {
@@ -587,6 +600,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         object_sizes: vec![Vec::new(); body.objects.len()],
         certain: cx.symbols(),
         structures: !cx.program.has_symbols,
+        not_tables: if cx.program.image.told.types.table.is_some() { super::tables::others(&body.func, cx) } else { BTreeSet::new() },
     };
     let role = cx.declaration(body.addr);
     let described = cx.program.described(body.addr).is_some();
@@ -612,7 +626,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
     }
     for (i, v) in body.param_vars.iter().enumerate() {
         if let (Some(v), Some(Some(t))) = (*v, shared.agreed.get(&(body.addr, i))) {
-            if same(v, t) {
+            if same(v, t) && !(state.not_tables.contains(&v) && is_table(cx, t)) {
                 state.vars[v].declared.get_or_insert_with(|| t.clone());
             }
         }
@@ -657,6 +671,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         }
     }
     let word = body.func.word;
+    let giving = giving_results(&body.func);
     let vars = (0..count)
         .map(|v| {
             let (var, e) = (&body.func.vars[v], &state.vars[v]);
@@ -664,7 +679,8 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
                 return CType::Float(var.size);
             }
             if let Some(t) = &e.declared {
-                return t.clone();
+                let result = giving.get(&v).filter(|_| *t == CType::Function);
+                return result.map_or(t.clone(), |r| CType::Method(Box::new(r.clone())));
             }
             if let Some(t) = e.pointer.as_ref().filter(|_| var.size == word) {
                 return if e.mixed { CType::Int(1, false) } else { t.clone() }.pointer();
@@ -794,7 +810,7 @@ fn collect_hints(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Sh
                 if let Expr::Call(c) = e {
                     if let Callee::Address(f) = c.callee {
                         for (i, a) in c.args.iter().enumerate() {
-                            if let Some(kind) = simple_type(a, t, body, cx).filter(|t| t.is_pointer()) {
+                            if let Some(kind) = simple_type(a, t, body, cx).filter(|t| t.is_pointer() && !is_table(cx, t)) {
                                 shared.hints.entry((f, i)).or_insert(kind);
                             }
                         }
@@ -846,6 +862,30 @@ fn agreed(bodies: &[Body], typed: &[Typed], cx: &Context) -> BTreeMap<(u64, usiz
     out
 }
 
+/// Variables that hold the address of a function whose result is used, with the
+/// type of the result.
+fn giving_results(func: &Func) -> BTreeMap<VarId, CType> {
+    fn look(e: &Expr, used: bool, word: u8, out: &mut BTreeMap<VarId, CType>) {
+        if let Expr::Call(c) = e {
+            if let (Callee::Pointer(p), true) = (&c.callee, used && c.size > 0) {
+                if let Expr::Var(v) = **p {
+                    out.insert(v, if c.float { CType::Float(c.size) } else { CType::Int(word, true) });
+                }
+            }
+        }
+        e.children().into_iter().for_each(|x| look(x, true, word, out));
+    }
+    let mut out = BTreeMap::new();
+    for b in &func.blocks {
+        for s in &b.stmts {
+            let used = !matches!(s, Stmt::Eval(..));
+            s.exprs().into_iter().for_each(|e| look(e, used, func.word, &mut out));
+        }
+        b.term.exprs().into_iter().for_each(|e| look(e, true, func.word, &mut out));
+    }
+    out
+}
+
 fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Shared) {
     let mut globals: BTreeMap<u64, Usage> = BTreeMap::new();
     let mut note = |base: u64, offset: i64, indexed: bool, access: Option<(u8, bool)>, t: Option<CType>| {
@@ -864,10 +904,14 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
             }
         }
         usage.indexed |= indexed || at != start;
-        if let Some(t) = t {
-            usage.element.get_or_insert(t);
+        match t {
+            // What it leads to is called.
+            Some(t @ CType::Method(_)) => usage.element = Some(t),
+            Some(t) => _ = usage.element.get_or_insert(t),
+            None => {}
         }
     };
+    let called = CType::Method(Box::new(CType::Int(cx.program.image.abi.word(), true)));
     for (body, t) in bodies.iter().zip(typed) {
         let pointer = |e: &Expr| matches!(e, Expr::Var(v) if t.vars[*v].is_pointer());
         let mut look = |e: &Expr, value: Option<CType>| {
@@ -876,16 +920,17 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
                 pointer: &dyn Fn(&Expr) -> bool,
                 note: &mut dyn FnMut(u64, i64, bool, Option<(u8, bool)>, Option<CType>),
                 t: Option<CType>,
+                called: &CType,
             ) {
                 match e {
                     Expr::Load { addr, size, float } => {
                         let parts = split(addr, pointer);
                         if let Some(Expr::Addr(a)) = parts.base {
                             note(*a, parts.offset, !parts.terms.is_empty(), Some((*size, *float)), t);
-                            parts.terms.iter().for_each(|x| walk(x.0, pointer, note, None));
+                            parts.terms.iter().for_each(|x| walk(x.0, pointer, note, None, called));
                             return;
                         }
-                        walk(addr, pointer, note, None);
+                        walk(addr, pointer, note, None, called);
                     }
                     Expr::Addr(a) => note(*a, 0, true, None, None),
                     Expr::Call(c) => {
@@ -894,17 +939,17 @@ fn collect_globals(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut 
                                 let known = (**p != CType::Void).then(|| (**p).clone());
                                 note(*x, 0, true, None, known);
                             } else {
-                                walk(a, pointer, note, c.declared(i).cloned());
+                                walk(a, pointer, note, c.declared(i).cloned(), called);
                             }
                         }
                         if let Callee::Pointer(p) = &c.callee {
-                            walk(p, pointer, note, None);
+                            walk(p, pointer, note, Some(called.clone()), called);
                         }
                     }
-                    _ => e.children().into_iter().for_each(|c| walk(c, pointer, note, None)),
+                    _ => e.children().into_iter().for_each(|c| walk(c, pointer, note, None, called)),
                 }
             }
-            walk(e, &pointer, &mut note, value.filter(|t| t.is_pointer()));
+            walk(e, &pointer, &mut note, value.filter(|t| t.is_pointer()), &called);
         };
         for b in &body.func.blocks {
             for s in &b.stmts {

@@ -1581,8 +1581,11 @@ impl Printer<'_> {
                 (text, result, usize::MAX)
             }
             Callee::Pointer(p) => {
-                let target = self.exact(p);
+                let target = Some(self.exact(p)).filter(|t| matches!(t.t, CType::Method(_))).or_else(|| self.table_method(c, p));
+                let target = target.unwrap_or_else(|| self.exact(p));
                 match &target.t {
+                    // Its result is not used.
+                    CType::Function if c.size == 0 => (target.at(POSTFIX), CType::Void, 0),
                     CType::Method(result) if c.float && !result.is_float() => (target.at(POSTFIX), CType::Float(c.size), 0),
                     CType::Method(result) if **result != CType::Void || c.size == 0 => {
                         (target.at(POSTFIX), (**result).clone(), 0)
@@ -1990,6 +1993,34 @@ impl Printer<'_> {
         classes.labels(class, table).into_iter().nth(position)
     }
 
+    /// A method that the code reads from a table and calls at once, when the
+    /// object is next to the address of the table and goes to the method.
+    fn table_method(&self, c: &Call, pointer: &Expr) -> Option<Text> {
+        /// An address, without the constant that is added to it.
+        fn apart(e: &Expr) -> (Option<&Expr>, i64) {
+            match e {
+                Expr::Stack(k) => (None, *k),
+                Expr::Bin(Bin::Add, _, x, n) if n.as_const().is_some() => (Some(x), n.as_const().unwrap_or(0) as i64),
+                e => (Some(e), 0),
+            }
+        }
+        let name = self.files.cx.program.image.told.types.table.as_ref()?;
+        let word = i64::from(self.word());
+        let Expr::Load { addr, size, .. } = pointer else { return None };
+        let (Some(table), at) = apart(addr) else { return None };
+        let Expr::Load { addr: place, .. } = table else { return None };
+        let (base, distance) = apart(place);
+        let beside = |a: &Expr| matches!(a, Expr::Load { addr, .. } if apart(addr) == (base, distance - word));
+        // The address where the result goes can come first.
+        if i64::from(*size) != word || !c.args.iter().take(2).any(beside) {
+            return None;
+        }
+        let fields = &self.files.cx.program.symbols.records.get(name)?.fields;
+        let field = fields.iter().find(|f| f.offset as i64 == at && matches!(f.t, CType::Method(_)))?;
+        let table = self.exact(table).cast(CType::Record(name.clone()).pointer());
+        Some(Text::new(format!("{}->{}", table.at(POSTFIX), field.name), POSTFIX, field.t.clone()))
+    }
+
     /// The method that a virtual call goes to: `shape->methods->area`.
     fn method(&self, site: u64, pointer: &Expr) -> (String, CType) {
         let cx = self.files.cx;
@@ -2044,6 +2075,11 @@ impl Printer<'_> {
                 self.update(&place, &old, value).unwrap_or_else(|| {
                     format!("{} = {};", place.s, self.assigned(value, &place.t).s)
                 })
+            }
+            // Nothing uses the result.
+            Stmt::Eval(Expr::Call(c), _) if matches!(c.callee, Callee::Pointer(_)) && self.files.cx.family(c.site).is_none() => {
+                let call = Call { size: 0, ..(**c).clone() };
+                format!("{};", self.expr(&Expr::Call(Box::new(call))).s)
             }
             Stmt::Eval(e, _) => format!("{};", self.expr(e).s),
             Stmt::Asm(addr, text) => {
@@ -3028,7 +3064,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node], place
             let prefix = match &typed.vars[v] {
                 CType::Pointer(t) if **t == CType::Char => "str",
                 CType::Pointer(_) => "ptr",
-                CType::Function => "func",
+                CType::Function | CType::Method(_) => "func",
                 CType::Float(_) => "x",
                 CType::Char => "c",
                 _ => "v",
@@ -3246,7 +3282,9 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             let points = |(i, v): (usize, &u64)| image.is_address(addr + i as u64 * step, *v);
             if values.iter().enumerate().any(points) && values.iter().enumerate().all(|(i, v)| *v == 0 || points((i, v))) {
                 let text = values.iter().filter(|v| **v != 0).all(|v| string_at(image, *v).is_some());
-                element = if text { CType::Char.pointer() } else { CType::Void.pointer() };
+                if text || !matches!(element, CType::Method(_)) {
+                    element = if text { CType::Char.pointer() } else { CType::Void.pointer() };
+                }
                 for v in values.iter().filter(|v| **v != 0 && !text) {
                     let known = program.functions.contains_key(v) || out.contains_key(v) || string_at(image, *v).is_some();
                     let inside = program.object_containing(*v).unwrap_or(*v);

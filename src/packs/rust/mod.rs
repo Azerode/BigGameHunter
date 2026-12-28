@@ -141,6 +141,7 @@ impl LanguagePack for RustPack {
             let name = format!("at_{}_{}", p.module(), p.line);
             image.symbols.push(Symbol { name, addr: *addr, size: 2 * u64::from(image.abi.word()) + 8, kind: SymbolKind::Object });
         }
+        told.standard = named.iter().filter(|n| n.1.is_none()).map(|n| *n.0).collect();
         told.included.extend(library.into_iter().map(|a| (a, LIBRARY)));
         (told.written, told.lengths) = constants.texts(image);
         told.starts = constants.starts();
