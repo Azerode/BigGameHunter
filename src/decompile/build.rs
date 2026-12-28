@@ -55,6 +55,7 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         func.blocks[0].stmts.splice(0..0, known);
     }
     let frame = resolve_stack(cx, &mut func, &mut stack_calls);
+    super::later::settle(cx, &mut func);
     let locals = named_slots(cx, source.addr, frame);
     start_at_arrays(&mut func, &locals);
     if func.word == 4 {

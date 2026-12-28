@@ -12,7 +12,7 @@ pub(crate) use pe::undecorated;
 
 use crate::ctype::CType;
 use crate::machine::{Insn, Operand};
-use crate::symbols::{FunctionSymbols, Record, Variable};
+use crate::symbols::{Field, FunctionSymbols, Groups, Record, Variable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -250,6 +250,12 @@ pub struct Told {
     pub outer: Option<usize>,
     /// The parameters that functions receive.
     pub received: BTreeMap<u64, Vec<Received>>,
+    /// Parameters, one after the other, that are parts of the same value: the
+    /// first one and their number.
+    pub joined: BTreeMap<u64, Vec<(usize, usize)>>,
+    /// The texts and the lists that functions of the included library receive and
+    /// return, which take several parameters or results.
+    pub groups: BTreeMap<u64, Groups>,
     /// The results of functions that leave them on the stack, after their
     /// parameters. When there are some, the functions that are not here have none.
     pub returned: BTreeMap<u64, Vec<Returned>>,
@@ -262,6 +268,10 @@ pub struct Told {
     /// Nothing but its code tells what the functions of the included library
     /// receive and return.
     pub silent_library: bool,
+    /// Where some functions keep the calls that they make before they return.
+    pub postponed: BTreeMap<u64, Postponed>,
+    /// Functions that the compiler added around a single call of the source.
+    pub wrappers: BTreeSet<u64>,
     /// Functions that surely have no result.
     pub silent: BTreeSet<u64>,
     /// Places inside routines that clear or copy memory, by where the code
@@ -285,6 +295,15 @@ pub struct Told {
     pub origins: BTreeMap<u64, String>,
 }
 
+/// Places of a frame, from the stack pointer at the start of the function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Postponed {
+    /// The first call to make. The others follow.
+    pub first: i64,
+    /// A byte that says which ones the function asked for.
+    pub marks: i64,
+}
+
 /// The types that the program describes, for languages that keep them.
 #[derive(Debug, Clone, Default)]
 pub struct Types {
@@ -297,6 +316,25 @@ pub struct Types {
     pub variables: BTreeMap<u64, Variable>,
     /// The structure of the tables of methods, when nothing says more about one.
     pub table: Option<String>,
+    /// Structures for a text and for a list whose content is not known, in
+    /// languages where they are an address followed by one or two numbers.
+    pub text: Option<CType>,
+    pub list: Option<CType>,
+}
+
+impl Types {
+    /// Describes the structures of texts and lists.
+    pub fn add_whole(&mut self, word: u8) {
+        let number = || CType::Int(word, true);
+        let mut add = |t: &Option<CType>, fields: Vec<(&str, CType)>| {
+            let Some(CType::Record(name)) = t else { return };
+            let size = fields.len() as u64 * u64::from(word);
+            let fields = fields.into_iter().zip(0..).map(|((name, t), n)| Field { name: name.into(), offset: n * u64::from(word), t, bits: None }).collect();
+            self.records.entry(name.clone()).or_insert(Record { union: false, size, fields });
+        };
+        add(&self.text, vec![("text", CType::Char.pointer()), ("length", number())]);
+        add(&self.list, vec![("array", CType::Void.pointer()), ("length", number()), ("capacity", number())]);
+    }
 }
 
 /// What a function makes from the description of a type.

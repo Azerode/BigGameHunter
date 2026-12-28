@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with the loops and the errors of VB6. Before it, `new` and `delete`, the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
+Last update: 28 December 2026, with `go` and `defer`, and the loops and the errors of VB6. Before it, `new` and `delete`, the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -170,10 +170,12 @@ The project, the forms, the events and the code are read. What is left:
 
 Functions have their name, file, line, parameters and results, constant texts end where they should, and only the author's code is written. Structures, methods, interfaces, maps and channels have the names of the source, even without symbols. What is left (see also the [plan](plans/phase-7.md)):
 
-- [ ] **P1** Texts and slices that are parameters, results or variables: a text is an address and a length, a slice an address and two numbers
-- [ ] **P1** `go` and `defer`: they appear as calls to `runtime_newproc` and as functions kept in an array until the end
-- [ ] **P1** Number of results: Go only writes it for methods. In a program without symbols, about 1 function in 9 has too many or too few
+- [ ] **P2** Texts and slices are written as one value in parameters, results, variables and calls. When the compiler keeps their parts in different places, such as the address on the stack and the length in a register, the line shows both: `text(array1[4], str2.length)`. The same goes for calls through a pointer, whose results stay apart
+- [ ] **P2** Values given to `fmt.Println` and the like appear as a list built line by line, with the type of each one: `array1[0] = type_int; array1[1] = v1;`
+- [ ] **P2** Interfaces, such as errors, and structures given by value are still shown as several parameters or results
+- [ ] **P2** Number of results: Go only writes it for methods, and the application knows it for the functions of the standard library. For the others it looks at the code: about 1 in 11 has too many or too few, mostly functions that are only called through a pointer
 - [ ] **P2** Types without a description in the program: the parameters of a function that is not a method are only typed when the code shows it, for instance `int64_t *a1` for a slice of structures
+- [ ] **P2** `go` and `defer`: when the compiler copied the function into the one that it puts around the call, the line shows that one, such as `defer main_Store_add_deferwrap1(array1)`, with what it receives in the lines before. Programs made before Go 1.18 still show calls to `runtime_newproc` and `runtime_deferproc`
 - [ ] **P2** Tests of the type of an interface (`x.(T)`, `switch x.(type)`): the search in the table of the runtime appears as a loop
 - [ ] **P3** Results too large for the registers, such as arrays and structures of more than nine words
 - [ ] **P3** ARM64 programs made with Go before 1.18: what functions receive and return on the stack is not read

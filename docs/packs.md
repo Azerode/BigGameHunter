@@ -64,6 +64,7 @@ Add the module and the pack to `PACKS`, in [`src/packs/mod.rs`](../src/packs/mod
 | `written` | Texts that the program stores in another form, such as a length and then the letters | Pascal, Rust |
 | `internal` | Data that describes types. It is announced, and its bytes are not shown | Pascal, Go |
 | `received`, `returned` | Parameters and results of functions with another convention than C | Go |
+| `joined`, `groups`, and `text` and `list` in `types` | Which parameters and results are the parts of one text or one list: they get one name | Go |
 | `types` | Structures, functions and variables that the program describes | Go, Rust |
 | `origins` | The file and the line of a function | Go, Rust |
 

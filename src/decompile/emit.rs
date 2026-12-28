@@ -1,6 +1,7 @@
 //! Writes C source files.
 
 use super::ir::*;
+use super::joined::{Joined, Places, Target};
 use super::signature::Place;
 use super::links::{self, mark, Callback, Called, Link};
 use super::phrases::ERRORS;
@@ -12,7 +13,7 @@ use crate::classes::Slot;
 use crate::ctype::CType;
 use crate::image::{Format, Image};
 use crate::objects::{is_variant, variant, Action};
-use crate::symbols::{Part, Step};
+use crate::symbols::{whole, Group, Part, Step};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -83,6 +84,7 @@ pub struct Prepared {
     globals: BTreeMap<u64, Global>,
     /// The names of `globals`, which no variable of a function can have.
     names: HashSet<String>,
+    joined: Joined,
     /// Declarations of functions written elsewhere.
     prototypes: std::sync::Mutex<BTreeMap<u64, String>>,
 }
@@ -91,7 +93,8 @@ pub fn prepare(cx: &Context, bodies: &[Body]) -> Prepared {
     let (typed, shared) = infer_all(bodies, cx);
     let globals = plan_globals(cx, &shared);
     let names = globals.values().map(|g| g.name.clone()).collect();
-    Prepared { typed, shared, globals, names, prototypes: Default::default() }
+    let joined = Joined::find(cx, bodies, &shared);
+    Prepared { typed, shared, globals, names, joined, prototypes: Default::default() }
 }
 
 /// Byte `n` of an expression of 8 bytes, when it is negative.
@@ -174,6 +177,17 @@ pub fn string_at(image: &Image, addr: u64) -> Option<String> {
     text.chars().all(|c| printable(c) && c != '\u{fffd}').then_some(text)
 }
 
+/// A constant text of a known length.
+pub fn text_of(image: &Image, addr: u64, length: u64) -> Option<String> {
+    /// A number found by chance next to an address must not show a whole file.
+    const LONGEST: u64 = 1 << 12;
+    let section = image.section_at(addr).filter(|s| !s.write && !s.exec && length > 0 && length <= LONGEST);
+    let bytes = section.and_then(|_| image.bytes_at(addr).get(..length as usize))?;
+    let text = std::str::from_utf8(bytes).ok()?;
+    let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\t' | '\r' | '\x1b');
+    text.chars().all(printable).then(|| text.to_string())
+}
+
 pub fn quote(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -218,6 +232,7 @@ struct Files<'a> {
     cx: &'a Context<'a>,
     hidden: &'a [Hidden],
     shared: &'a Shared,
+    joined: &'a Joined,
     headers: RefCell<BTreeSet<&'static str>>,
     helpers: RefCell<BTreeSet<&'static str>>,
     /// Library functions without a known declaration.
@@ -259,6 +274,8 @@ struct Global {
 
 /// Helper functions that the output may need.
 const HELPERS: &[(&str, &str)] = &[
+    ("text", "// A text: its address and its length.\n#define text(p, n) (struct string){p, n}"),
+    ("list", "// A list that is full: its address, and how many values it has.\n#define list(p, n) (struct slice){p, n, n}"),
     ("try", "// C has no exceptions: this only lets a compiler read the code. Nothing is caught.\n#define try if (1)\n#define catch(...) else if (0)"),
     ("throw", "// Stops the program there.\n#define throw while (1)"),
     ("new", "// Makes an object: takes memory for it, then calls its constructor.\n#define new"),
@@ -456,6 +473,9 @@ struct Printer<'a> {
     typed: &'a Typed,
     names: Vec<String>,
     object_names: Vec<String>,
+    /// Values that take several variables, and their names.
+    places: Places,
+    set_names: Vec<String>,
     /// Variables that receive the results of calls after the first one.
     wanted: BTreeMap<(u64, usize), VarId>,
     unknown: RefCell<bool>,
@@ -1509,6 +1529,8 @@ impl Printer<'_> {
                 self.files.helper("delete");
                 return Text::new(format!("delete {}", self.exact(&c.args[0]).at(UNARY)), 0, CType::Void);
             }
+            Callee::Start => return Text::new(format!("go {}", self.exact(&c.args[0]).s), 0, CType::Void),
+            Callee::Later => return Text::new(format!("defer {}", self.exact(&c.args[0]).s), 0, CType::Void),
             // The call itself says where it goes.
             Callee::Result(_) => return Text::new("0 /* result of the call */", UNARY, self.address_int()),
             Callee::Caught(_) => return Text::new("0 /* what was caught */", UNARY, c.result.clone().unwrap_or(self.address_int())),
@@ -1572,13 +1594,18 @@ impl Printer<'_> {
             }
         };
         let args = self.arguments(c, fixed);
-        let text = Text::new(format!("{callee}({})", args.join(", ")), POSTFIX, result.clone());
+        let first = if let Callee::Address(a) = c.callee { self.files.joined.first(a) } else { None };
+        let part = first.filter(|_| c.size > 0).and_then(|g| whole(&program.symbols.records, &g.t)).map_or(String::new(), |p| format!(".{}", p[0]));
+        let text = Text::new(format!("{callee}({}){part}", args.join(", ")), POSTFIX, result.clone());
         let (result, text) = match &c.result {
             Some(t) => (t.clone(), Text { t: t.clone(), ..text }),
             None => (result, text),
         };
         // A result read with another size than declared.
         let natural = result.size(self.word());
+        if c.size == 0 {
+            return text;
+        }
         if c.size < natural && natural <= 8 && !result.is_float() && !result.is_pointer() {
             return Text { t: int(c.size, result.is_signed()), exact: false, ..text };
         }
@@ -1631,6 +1658,14 @@ impl Printer<'_> {
                 text.at(TERNARY)
             })
             .collect();
+        if let Callee::Address(f) = c.callee {
+            for g in self.files.joined.params(f).iter().rev() {
+                if let Some(values) = c.args.get(g.first..g.first + g.count) {
+                    let values: Vec<&Expr> = values.iter().collect();
+                    args.splice(g.first..g.first + g.count, [self.whole(&values)]);
+                }
+            }
+        }
         args.extend(self.other_results(c));
         args
     }
@@ -1686,38 +1721,259 @@ impl Printer<'_> {
 
     /// Where a call writes its results after the first one.
     fn other_results(&self, c: &Call) -> Vec<String> {
-        let func = &self.body.func;
-        let told = &self.files.cx.program.image.told;
-        let (known, stacked) = match c.callee {
-            Callee::Address(a) => (self.files.cx.signatures.get(&a).and_then(|s| s.more.clone()), told.returned.get(&a)),
-            _ => (None, told.given.get(&c.site)),
-        };
-        let library = if let Callee::Address(a) = c.callee { super::several::of_library(self.files.cx, a) } else { None };
-        let known = known.or_else(|| stacked.map(|s| super::signature::stacked(s).1)).or(library);
-        let registers: Vec<usize> = match &known {
-            Some(more) => more.iter().map(|e| e.register).collect(),
-            // Only those that the code uses are known.
-            None => super::signature::result_registers(&self.files.cx.program.image),
-        };
-        let mut out = Vec::new();
-        for register in registers {
-            let place = (c.site, register);
-            match (func.passed.get(&place), self.wanted.get(&place)) {
-                (Some(v), _) => out.push(self.names[*v].clone()),
-                (_, Some(v)) => out.push(format!("&{}", self.names[*v])),
-                _ if known.is_some() => {
-                    self.files.header("stddef.h");
-                    out.push("NULL".to_string());
+        let known = super::several::returned_in(self.files.cx, c);
+        let is_known = known.is_some();
+        let groups = if let Callee::Address(a) = c.callee { self.files.joined.results(a) } else { &[] };
+        // Only those that the code uses are known.
+        let registers = known.unwrap_or_else(|| super::signature::result_registers(&self.files.cx.program.image));
+        let mut out: Vec<Option<String>> = Vec::new();
+        let mut left = 0;
+        for (n, register) in registers.iter().enumerate().map(|(n, r)| (n + 1, *r)) {
+            if left > 0 {
+                left -= 1;
+                continue;
+            }
+            if let Some(g) = groups.iter().find(|g| g.first == n) {
+                if let Some(text) = self.group_result(c, g, &registers) {
+                    out.push(text);
+                    left = g.count - 1;
+                    continue;
                 }
-                _ => {}
+            }
+            let own = groups.first().is_some_and(|g| g.first == 0 && n < g.count);
+            match self.result_place((c.site, register)) {
+                // The call gives it with the first one.
+                _ if own && (self.places.targets.contains_key(&(c.site, 0)) || self.is_passed_whole(c)) => {}
+                None if own || !is_known => {}
+                place => out.push(place),
             }
         }
         // What a library returns and nobody reads only takes room.
-        if !matches!(c.callee, Callee::Address(a) if self.files.cx.program.functions.get(&a).is_some_and(|f| !f.library)) {
-            let used = out.iter().rposition(|o| o != "NULL").map_or(0, |n| n + 1);
+        if c.size == 0 || !matches!(c.callee, Callee::Address(a) if self.files.cx.program.functions.get(&a).is_some_and(|f| !f.library)) {
+            let used = out.iter().rposition(Option::is_some).map_or(0, |n| n + 1);
             out.truncate(used);
         }
-        out
+        if out.iter().any(Option::is_none) {
+            self.files.header("stddef.h");
+        }
+        out.into_iter().map(|o| o.unwrap_or_else(|| "NULL".to_string())).collect()
+    }
+
+    /// The function returns all that the call gives, as one value.
+    fn is_passed_whole(&self, c: &Call) -> bool {
+        let first = self.places.first.as_ref();
+        first.is_some_and(|f| self.body.func.passed.iter().any(|p| p.0 .0 == c.site && f.vars.contains(&Some(*p.1))))
+    }
+
+    /// The address where a call writes one result.
+    fn result_place(&self, place: (u64, usize)) -> Option<String> {
+        if let Some(v) = self.body.func.passed.get(&place) {
+            return Some(match self.out_part(*v) {
+                Some((name, part)) => format!("&{name}->{part}"),
+                None => self.names[*v].clone(),
+            });
+        }
+        self.wanted.get(&place).map(|v| format!("&{}", self.names[*v]))
+    }
+
+    /// Where a function writes a part of a result.
+    fn out_part(&self, v: VarId) -> Option<(&str, &str)> {
+        self.places.outs.values().find_map(|n| {
+            let set = &self.places.sets[*n];
+            let i = set.vars.iter().position(|x| *x == Some(v))?;
+            Some((self.set_names[*n].as_str(), set.parts[i].as_str()))
+        })
+    }
+
+    /// The address where a call writes a result that has several parts. The inner
+    /// `None` is a result that nobody wants.
+    fn group_result(&self, c: &Call, g: &Group, registers: &[usize]) -> Option<Option<String>> {
+        let places: Vec<(u64, usize)> = registers.get(g.first - 1..g.first + g.count - 1)?.iter().map(|r| (c.site, *r)).collect();
+        let passed: Vec<Option<VarId>> = places.iter().map(|p| self.body.func.passed.get(p).copied()).collect();
+        if passed.iter().any(Option::is_some) {
+            let set = self.places.outs.values().find(|n| self.places.sets[**n].vars == passed)?;
+            return Some(Some(self.set_names[*set].clone()));
+        }
+        match self.places.targets.get(&(c.site, g.first)) {
+            Some(Target::Set(n)) => Some(Some(format!("&{}", self.set_names[*n]))),
+            _ => places.iter().all(|p| !self.wanted.contains_key(p)).then_some(None),
+        }
+    }
+
+    /// A call whose first result has several parts, as a statement.
+    fn whole_call(&self, c: &Call) -> Option<String> {
+        let Callee::Address(f) = c.callee else { return None };
+        self.files.joined.first(f)?;
+        let target = self.places.targets.get(&(c.site, 0))?;
+        let text = self.raw(c);
+        Some(match target {
+            Target::Set(n) => format!("{} = {text};", self.set_names[*n]),
+            Target::Vars(vars) => {
+                let group = self.files.joined.first(f)?;
+                let parts = whole(&self.files.cx.program.symbols.records, &group.t)?;
+                let used: Vec<(usize, VarId)> = vars.iter().enumerate().filter_map(|(i, v)| Some((i, (*v)?))).collect();
+                match used[..] {
+                    [] => format!("{text};"),
+                    [(i, v)] => format!("{} = {text}.{};", self.names[v], parts[i]),
+                    _ => {
+                        let name = format!("{WHOLE}{:x}", c.site);
+                        let each: String = used.iter().map(|(i, v)| format!(" {} = {name}.{};", self.names[*v], parts[*i])).collect();
+                        format!("{} = {text};{each}", group.t.declare(&name))
+                    }
+                }
+            }
+        })
+    }
+
+    /// A call, without choosing a part of what it returns.
+    fn raw(&self, c: &Call) -> String {
+        self.call(&Call { size: 0, ..c.clone() }).s
+    }
+
+    /// A value in several parts, written as one.
+    fn whole(&self, values: &[&Expr]) -> String {
+        let cx = self.files.cx;
+        let types = &cx.program.image.told.types;
+        let zero = |e: &Expr| e.as_const() == Some(0);
+        if let [Expr::Addr(a), length] = values {
+            if let Some(text) = length.as_const().and_then(|n| text_of(&cx.program.image, *a, n)) {
+                return quote(&text);
+            }
+        }
+        if values.iter().all(|e| zero(e)) {
+            self.files.header("stddef.h");
+            return if values.len() == 2 { "\"\"".into() } else { "NULL".into() };
+        }
+        let texts: Vec<Text> = values.iter().map(|e| self.exact(e)).collect();
+        let t = if values.len() == 2 { &types.text } else { &types.list };
+        let parts = t.as_ref().and_then(|t| whole(&cx.program.symbols.records, t)).unwrap_or_default();
+        for (between, before) in [(".", ""), ("->", "*")] {
+            let base = |(t, part): (&Text, &String)| Some(t.s.strip_suffix(part.as_str())?.strip_suffix(between)?.to_string());
+            let bases: Vec<Option<String>> = texts.iter().zip(&parts).map(base).collect();
+            if let Some(Some(base)) = bases.first().filter(|b| b.is_some() && bases.iter().all(|x| x == *b)) {
+                return format!("{before}{base}");
+            }
+        }
+        let name = t.as_ref().map_or(String::new(), CType::name);
+        if self.is_one_place(values) {
+            let address = address_of(&texts[0].s).unwrap_or_else(|| format!("&{}", texts[0].at(UNARY)));
+            return format!("*({name} *){address}");
+        }
+        let texts: Vec<String> = texts.iter().map(|t| t.at(TERNARY)).collect();
+        match &texts[..] {
+            [p, n] => {
+                self.files.helper("text");
+                format!("text({p}, {n})")
+            }
+            [p, n, c] if n == c => {
+                self.files.helper("list");
+                format!("list({p}, {n})")
+            }
+            _ => format!("({name}){{{}}}", texts.join(", ")),
+        }
+    }
+
+    /// Whether the parts follow each other in memory.
+    fn is_one_place(&self, values: &[&Expr]) -> bool {
+        let word = self.word();
+        let addresses: Option<Vec<&Expr>> = values.iter().map(|e| if let Expr::Load { addr, size, float: false } = e { Some(&**addr).filter(|_| *size == word) } else { None }).collect();
+        let Some(addresses) = addresses else { return false };
+        if let Expr::Addr(first) = addresses[0] {
+            return addresses.iter().zip(0..).all(|(a, n)| **a == Expr::Addr(first + n * u64::from(word)));
+        }
+        if let Expr::Stack(first) = addresses[0] {
+            return addresses.iter().zip(0..).all(|(a, n)| **a == Expr::Stack(first + n * i64::from(word)));
+        }
+        let all: Vec<_> = addresses.iter().map(|a| split(a, &|e| self.is_pointer(e))).collect();
+        all[0].base.is_some() && all.iter().zip(0..).all(|(p, n)| p.base == all[0].base && p.terms == all[0].terms && p.offset == all[0].offset.wrapping_add(n * i64::from(word)))
+    }
+
+    /// The results that a function writes one after the other, from the first of
+    /// these nodes. Returns the text of each line, and how many nodes it took.
+    fn written_results<'n>(&self, nodes: &'n [Node], first: &mut BTreeMap<usize, &'n Expr>) -> Option<(Vec<(String, &'n Origins)>, usize)> {
+        if self.places.first.is_none() && self.places.outs.is_empty() {
+            return None;
+        }
+        let store = |n: &'n Node| match n {
+            Node::Stmt(Stmt::Store { addr: Expr::Var(v), value, from, .. }) => Some((*v, value, from)),
+            _ => None,
+        };
+        let is_first = |v: VarId| self.places.first.as_ref().and_then(|f| f.vars.iter().position(|x| *x == Some(v)));
+        let run: Vec<(VarId, &Expr, &Origins)> = nodes.iter().map_while(store).take_while(|s| is_first(s.0).is_some() || self.out_part(s.0).is_some()).collect();
+        if run.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let mut done: BTreeSet<VarId> = BTreeSet::new();
+        for (v, value, from) in &run {
+            if let Some(i) = is_first(*v) {
+                first.insert(i, value);
+                continue;
+            }
+            if done.contains(v) {
+                continue;
+            }
+            let Some(n) = self.places.outs.values().find(|n| self.places.sets[**n].vars.contains(&Some(*v))) else { continue };
+            let vars = &self.places.sets[*n].vars;
+            let values: Option<Vec<&Expr>> = vars.iter().map(|x| run.iter().find(|r| Some(r.0) == *x).map(|r| r.1)).collect();
+            if let Some(values) = values {
+                lines.push((format!("*{} = {};", self.set_names[*n], self.whole(&values)), *from));
+                done.extend(vars.iter().flatten());
+            } else if let Some((name, part)) = self.out_part(*v) {
+                lines.push((format!("{name}->{part} = {};", self.exact(value).s), *from));
+            }
+        }
+        Some((lines, run.len()))
+    }
+
+    /// Parts of one value that the next lines set one after the other, written as
+    /// one. Also returns the number of lines.
+    fn set_together<'n>(&self, nodes: &'n [Node]) -> Option<(String, &'n Origins, usize)> {
+        let part = |n: &'n Node| match n {
+            Node::Stmt(Stmt::Assign(v, e, from)) => self.places.of.get(v).map(|p| (*p, *v, e, from)),
+            _ => None,
+        };
+        let Some(((set, _), ..)) = part(nodes.first()?) else { return self.stored_together(nodes) };
+        let count = self.places.sets[set].vars.len();
+        let run: Vec<_> = nodes.iter().take(count).filter_map(part).filter(|p| p.0 .0 == set).collect();
+        let values: Vec<&Expr> = (0..count).map(|i| run.iter().find(|r| r.0 .1 == i).map(|r| r.2)).collect::<Option<_>>()?;
+        // They are all computed before any is set.
+        let apart = run.iter().enumerate().all(|(i, r)| run[..i].iter().all(|before| !r.2.any(&mut |e| *e == Expr::Var(before.1))));
+        let simple = values.iter().all(|e| !e.any(&mut |e| matches!(e, Expr::Call(_))));
+        (apart && simple).then(|| (format!("{} = {};", self.set_names[set], self.whole(&values)), run[0].3, count))
+    }
+
+    /// The same for the parts of a value in memory.
+    fn stored_together<'n>(&self, nodes: &'n [Node]) -> Option<(String, &'n Origins, usize)> {
+        let types = &self.files.cx.program.image.told.types;
+        let word = self.word();
+        let store = |n: &'n Node| match n {
+            Node::Stmt(Stmt::Store { addr, size, float: false, value, from, .. }) if *size == word => Some((self.place(addr, *size, false).s, value, from)),
+            _ => None,
+        };
+        let first = nodes.first().filter(|_| types.text.is_some()).and_then(store)?;
+        for t in types.text.iter().chain(&types.list) {
+            let parts = whole(&self.files.cx.program.symbols.records, t)?;
+            let Some(base) = parts.iter().find_map(|p| first.0.strip_suffix(p.as_str())?.strip_suffix('.')) else { continue };
+            let run: Vec<_> = nodes.iter().take(parts.len()).filter_map(store).collect();
+            let value = |p: &String| run.iter().find(|r| r.0.strip_prefix(base).and_then(|r| r.strip_prefix('.')) == Some(p)).map(|r| r.1);
+            let Some(values) = parts.iter().map(value).collect::<Option<Vec<&Expr>>>() else { continue };
+            // What they read could be what the first one changes.
+            if values.iter().all(|v| !v.any(&mut |e| matches!(e, Expr::Load { .. } | Expr::Call(_)))) {
+                return Some((format!("{base} = {};", self.whole(&values)), first.2, parts.len()));
+            }
+        }
+        None
+    }
+
+    /// What `return` gives when the first result has several parts.
+    fn whole_return(&self, e: &Expr, first: &BTreeMap<usize, &Expr>) -> Option<String> {
+        let set = self.places.first.as_ref()?;
+        if let Expr::Call(c) = e {
+            return Some(self.raw(c)).filter(|_| first.is_empty());
+        }
+        let values: Option<Vec<&Expr>> = (0..set.vars.len()).map(|n| if n == 0 { Some(e) } else { first.get(&n).copied() }).collect();
+        Some(self.whole(&values?))
     }
 
     /// The name of a method in the structure of a table.
@@ -1760,6 +2016,11 @@ impl Printer<'_> {
     }
 
     fn statement(&self, s: &Stmt) -> String {
+        if let Stmt::Assign(_, Expr::Call(c), _) | Stmt::Eval(Expr::Call(c), _) = s {
+            if let Some(text) = self.whole_call(c) {
+                return text;
+            }
+        }
         match s {
             Stmt::Assign(v, e, _) => self.assignment(*v, e),
             Stmt::Store { addr, size, float, value, .. } => {
@@ -1863,8 +2124,8 @@ impl Printer<'_> {
         let block = |body: &[Node], out: &mut String| {
             let mut inner = String::new();
             self.nodes(body, depth + 1, &mut inner);
-            let simple = matches!(body, [Node::Stmt(s)] if !matches!(s, Stmt::Asm(..)))
-                || matches!(body, [Node::Return(..) | Node::Break | Node::Continue | Node::Goto(_)]);
+            let one = body.iter().all(|n| matches!(n, Node::Stmt(s) if !matches!(s, Stmt::Asm(..)))) && !inner.contains(WHOLE);
+            let simple = one || matches!(body, [.., Node::Return(..) | Node::Break | Node::Continue | Node::Goto(_)]);
             if simple && inner.lines().count() == 1 {
                 let _ = write!(out, "\n{inner}");
                 false
@@ -1873,7 +2134,25 @@ impl Printer<'_> {
                 true
             }
         };
-        for n in nodes {
+        let mut skipped = 0;
+        let mut first: BTreeMap<usize, &Expr> = BTreeMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            if skipped > 0 {
+                skipped -= 1;
+                continue;
+            }
+            if let Some((lines, count)) = self.written_results(&nodes[i..], &mut first) {
+                lines.iter().for_each(|(text, from)| {
+                    let _ = writeln!(out, "{}{pad}{text}", mark(from));
+                });
+                skipped = count - 1;
+                continue;
+            }
+            if let Some((text, from, count)) = self.set_together(&nodes[i..]) {
+                let _ = writeln!(out, "{}{pad}{text}", mark(from));
+                skipped = count - 1;
+                continue;
+            }
             match n {
                 // The call before has it.
                 Node::Stmt(Stmt::Assign(_, Expr::Call(c), _)) if matches!(c.callee, Callee::Result(_)) => {}
@@ -1969,6 +2248,10 @@ impl Printer<'_> {
                 }
                 Node::Return(None, from) => {
                     let _ = writeln!(out, "{}{pad}return;", mark(from));
+                }
+                Node::Return(Some(e), from) if self.places.first.is_some() => {
+                    let text = self.whole_return(e, &std::mem::take(&mut first)).unwrap_or_else(|| self.exact(e).s);
+                    let _ = writeln!(out, "{}{pad}return {text};", mark(from));
                 }
                 Node::Return(Some(e), from) => {
                     let _ = writeln!(out, "{}{pad}return {};", mark(from), self.assigned(&known_bits(e), &self.typed.result).s);
@@ -2130,11 +2413,12 @@ pub fn write(cx: &Context, bodies: &[Body], failed: &BTreeSet<u64>, hidden: &[Hi
 
 /// A `piece` only declares the data that it uses.
 pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &BTreeSet<u64>, hidden: &[Hidden], alone: Option<&Alone>, piece: bool) -> Output {
-    let Prepared { typed, shared, globals, names, prototypes: elsewhere } = prepared;
+    let Prepared { typed, shared, globals, names, joined, prototypes: elsewhere } = prepared;
     let new_files = || Files {
         cx,
         hidden,
         shared,
+        joined,
         headers: RefCell::new(BTreeSet::from(["stdint.h"])),
         helpers: RefCell::default(),
         unknown: RefCell::default(),
@@ -2214,7 +2498,10 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     let mut structures = String::new();
     if cx.symbols() {
         let text = functions.iter().map(|f| &f.1).chain(data.iter().map(|d| &d.0)).chain(prototypes.values());
-        let text: Vec<&str> = text.map(String::as_str).collect();
+        let mut text: Vec<&str> = text.map(String::as_str).collect();
+        let types = &cx.program.image.told.types;
+        let hidden: Vec<String> = types.text.iter().chain(&types.list).filter(|_| !files.helpers.borrow().is_empty()).map(CType::name).collect();
+        text.extend(hidden.iter().map(String::as_str));
         let (definitions, needed) = super::records::define(cx, &files.shared, &text.join("\n"));
         structures = definitions;
         needed.into_iter().for_each(|h| files.header(h));
@@ -2282,7 +2569,8 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
     if !hidden.is_empty() {
         header.push_str("\n// Functions that were not decompiled.\n");
         for a in hidden {
-            let _ = writeln!(header, "int64_t {}(); // 0x{a:x}", cx.program.functions[&a].name);
+            let result = joined.first(a).map_or("int64_t".into(), |g| g.t.name());
+            let _ = writeln!(header, "{result} {}(); // 0x{a:x}", cx.program.functions[&a].name);
         }
     }
     if !data.is_empty() {
@@ -2365,13 +2653,17 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let source = &files.cx.program.functions[&body.addr];
     let mut nodes = structure(&body.func);
     super::phrases::find(files.cx, &body.func, &mut nodes);
-    let (names, object_names, unused) = choose_names(files, body, typed, &nodes);
+    let places = Places::find(files.cx, files.joined, body, typed);
+    let (mut names, object_names, unused) = choose_names(files, body, typed, &nodes, &places);
+    let set_names = name_sets(&places, &mut names, &unused, body);
     let printer = Printer {
         files,
         body,
         typed,
         names,
         object_names,
+        places,
+        set_names,
         wanted: super::several::wanted(&body.func),
         unknown: RefCell::new(false),
         asm: RefCell::new(false),
@@ -2380,15 +2672,29 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         .params
         .iter()
         .enumerate()
-        .map(|(i, _)| {
+        .filter_map(|(i, _)| {
+            let inside = |all: &BTreeMap<usize, usize>| all.iter().any(|(first, n)| i > *first && i < first + printer.places.sets[*n].vars.len());
+            if inside(&printer.places.params) || inside(&printer.places.outs) {
+                return None;
+            }
+            if let Some(n) = printer.places.params.get(&i) {
+                return Some(printer.places.sets[*n].t.declare(&printer.set_names[*n]));
+            }
+            if let Some(n) = printer.places.outs.get(&i) {
+                return Some(printer.places.sets[*n].t.clone().pointer().declare(&printer.set_names[*n]));
+            }
+            if body.param_vars[i].is_some() && printer.places.first.as_ref().is_some_and(|f| f.vars.contains(&body.param_vars[i])) {
+                return None;
+            }
             let t = files.shared.params.get(&(body.addr, i)).cloned().unwrap_or(int(body.func.word, true));
             let name = body.param_vars[i].map_or_else(|| unused[i].clone(), |v| printer.names[v].clone());
-            t.declare(&name)
+            Some(t.declare(&name))
         })
         .collect();
     let list = if params.is_empty() { "void".to_string() } else { params.join(", ") };
     let list = if body.variadic { format!("{list}, ...") } else { list };
-    let prototype = typed.result.declare(&format!("{}({list})", source.name));
+    let result = printer.places.first.as_ref().map_or(&typed.result, |f| &f.t);
+    let prototype = result.declare(&format!("{}({list})", source.name));
 
     let mut code = String::new();
     printer.nodes(&nodes, 1, &mut code);
@@ -2426,7 +2732,19 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let mut by_type: Vec<(String, Vec<String>)> = Vec::new();
     // `return f();` no longer needs a variable, for example.
     let words: BTreeSet<&str> = code.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+    for (n, set) in printer.places.sets.iter().enumerate() {
+        let is_param = printer.places.params.values().chain(printer.places.outs.values()).any(|p| *p == n);
+        if !is_param && words.contains(printer.set_names[n].as_str()) {
+            match by_type.iter_mut().find(|x| x.0 == set.t.name()) {
+                Some(x) => x.1.push(printer.set_names[n].clone()),
+                None => by_type.push((set.t.name(), vec![printer.set_names[n].clone()])),
+            }
+        }
+    }
     for v in used {
+        if printer.places.of.contains_key(&v) {
+            continue;
+        }
         if !words.contains(printer.names[v].as_str()) || body.func.vars[v].param.is_some() && body.param_vars.contains(&Some(v)) {
             continue;
         }
@@ -2498,12 +2816,54 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     (prototype, text, summary)
 }
 
+/// The address of a place, from how it is written, when this is simple.
+fn address_of(place: &str) -> Option<String> {
+    if let Some(array) = place.strip_suffix("[0]") {
+        return Some(array.to_string()).filter(|a| is_path(a));
+    }
+    let pointer = place.strip_prefix('*')?;
+    // `*(int64_t *)p`
+    let bare = pointer.strip_prefix('(').and_then(|p| p.split_once(" *)")).filter(|p| is_path(p.0)).map(|p| p.1);
+    Some(bare.unwrap_or(pointer).to_string()).filter(|p| is_path(p))
+}
+
+/// Whether a text of C only has names, and what leads from one to another.
+fn is_path(text: &str) -> bool {
+    text.replace("->", ".").chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+}
+
+/// Names the values that take several variables after their first part, and the
+/// variables after them.
+fn name_sets(places: &Places, names: &mut [String], unused: &[String], body: &Body) -> Vec<String> {
+    let mut out = Vec::new();
+    for (n, set) in places.sets.iter().enumerate() {
+        let of_param = |all: &BTreeMap<usize, usize>| all.iter().find(|p| *p.1 == n).map(|p| *p.0);
+        let is_out = of_param(&places.outs).is_some();
+        let param = of_param(&places.params).or(of_param(&places.outs));
+        let own = |i: usize| body.param_vars[i].map_or(unused[i].clone(), |v| names[v].clone());
+        let name = match param {
+            Some(i) => own(i),
+            None => set.vars.iter().flatten().map(|v| names[*v].clone()).find(|n| !n.is_empty()).unwrap_or_default(),
+        };
+        for (v, part) in set.vars.iter().zip(&set.parts).filter(|_| !is_out) {
+            if let Some(v) = v {
+                names[*v] = format!("{name}.{part}");
+            }
+        }
+        out.push(name);
+    }
+    out
+}
+
 /// A comment ends with its line, even after a `\\`.
 fn one_line(comment: &str) -> String {
     let text: String = comment.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let end = if text.ends_with('\\') { "." } else { "" };
     text + end
 }
+
+/// Start of the names of values that are only there to be cut into parts.
+const WHOLE: &str = "whole_";
 
 /// Name of the object that a function belongs to.
 const OWN: &str = "Me";
@@ -2527,7 +2887,7 @@ fn parameter_name(files: &Files, source: &Function, i: usize) -> String {
     }
 }
 
-fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (Vec<String>, Vec<String>, Vec<String>) {
+fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node], places: &Places) -> (Vec<String>, Vec<String>, Vec<String>) {
     let source = &files.cx.program.functions[&body.addr];
     let mut names = vec![String::new(); body.func.vars.len()];
     let mut taken = Taken { everywhere: Some(files.names), here: BTreeSet::new() };
@@ -2543,7 +2903,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
                 Callee::Import(name) => {
                     taken.insert(crate::model::shown(files.cx.program.pack, name));
                 }
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete => {}
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => {}
             },
             _ => {}
         })
@@ -2655,6 +3015,11 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node]) -> (V
         }
     }
     for v in order {
+        if let Some(set) = places.of.get(&v).map(|p| &places.sets[p.0]).filter(|_| names[v].is_empty()) {
+            // A name for all of them.
+            let known = set.vars.iter().flatten().map(|v| &names[*v]).find(|n| !n.is_empty()).cloned();
+            names[v] = known.unwrap_or_else(|| fresh(if set.vars.len() == 2 { "str" } else { "list" }, &mut taken));
+        }
         if names[v].is_empty() {
             let prefix = match &typed.vars[v] {
                 CType::Pointer(t) if **t == CType::Char => "str",

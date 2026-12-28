@@ -174,6 +174,11 @@ pub enum Callee {
     /// Destroys the object of the first argument and gives its memory back. The
     /// others are the calls that do it.
     Delete,
+    /// Starts the call of its argument, and goes on without waiting. The second
+    /// argument is the function that the compiler goes through, when it is known.
+    Start,
+    /// The same, when the function returns.
+    Later,
 }
 
 #[derive(Debug, Clone, PartialEq)]

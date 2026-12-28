@@ -60,11 +60,28 @@ pub struct FunctionSymbols {
     /// The results, for the languages that can have several. Compilers leave out
     /// some: nothing here does not mean that there are none.
     pub outputs: Option<Vec<Variable>>,
+    /// Parameters and results, one after the other, that are parts of one value.
+    pub groups: Groups,
     pub variadic: bool,
     /// Variables kept on the stack.
     pub locals: Vec<Local>,
     /// The compiler changed how the function receives its parameters.
     pub changed: bool,
+}
+
+/// Values that take several parameters or results.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Groups {
+    pub params: Vec<Group>,
+    pub results: Vec<Group>,
+}
+
+/// A text or a list, as an address and one or two numbers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    pub first: usize,
+    pub count: usize,
+    pub t: CType,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +112,38 @@ pub enum FrameBase {
     FramePointer,
     /// The stack pointer, once the function has reserved its memory.
     StackPointer,
+}
+
+/// The names of the parts of a text (its address and its length) or of a list
+/// (which also has its capacity).
+pub fn whole(records: &BTreeMap<String, Record>, t: &CType) -> Option<Vec<String>> {
+    let CType::Record(name) = t else { return None };
+    let fields = &records.get(name).filter(|r| !r.union)?.fields;
+    let number = |f: &Field| matches!(f.t, CType::Int(4 | 8, _));
+    let bytes = |f: &Field| matches!(&f.t, CType::Pointer(t) if matches!(**t, CType::Char | CType::Int(1, _)));
+    let is_whole = match &fields[..] {
+        [text, length] => bytes(text) && number(length) && length.name.starts_with("len"),
+        [array, length, capacity] => {
+            matches!(array.t, CType::Pointer(_)) && number(length) && number(capacity) && length.name.starts_with("len") && capacity.name.starts_with("cap")
+        }
+        _ => false,
+    };
+    is_whole.then(|| fields.iter().map(|f| f.name.clone()).collect())
+}
+
+/// Adds the texts and the lists inside a value whose first part is `first`.
+/// Returns the number of parts of the value.
+fn groups(records: &BTreeMap<String, Record>, t: &CType, first: usize, out: &mut Vec<Group>) -> usize {
+    if let Some(count) = whole(records, t).map(|w| w.len()) {
+        out.push(Group { first, count, t: t.clone() });
+        return count;
+    }
+    match t {
+        CType::Record(name) => records.get(name).map_or(0, |r| r.fields.iter().fold(0, |n, f| n + groups(records, &f.t, first + n, out))),
+        CType::Array(t, 1) => groups(records, t, first, out),
+        CType::Array(..) => 0,
+        _ => 1,
+    }
 }
 
 /// More parts than this do not fit in registers.
@@ -157,10 +206,21 @@ impl Symbols {
                 let whole = list.iter().all(|v| parts(&self.records, v, 0, &mut out));
                 whole.then_some(out)
             };
+            let grouped = |list: &[Variable]| {
+                let mut out = Vec::new();
+                list.iter().filter(|v| parts(std::slice::from_ref(v)).is_some()).fold(0, |n, v| n + groups(&self.records, &v.t, n, &mut out));
+                out
+            };
+            f.groups.params.extend(grouped(&f.params));
+            f.groups.results.extend(grouped(f.outputs.as_deref().unwrap_or_default()));
             // Results that cannot be cut, such as arrays, stay on the stack.
             f.outputs = Some(f.outputs.iter().flatten().filter_map(|v| parts(std::slice::from_ref(v))).flatten().collect());
             f.result = f.outputs.as_ref().map(|o| o.first().map_or(CType::Void, |v| v.t.clone()));
-            f.params = parts(&f.params).filter(|p| received.get(addr).is_some_and(|r| r.len() == p.len())).unwrap_or_default();
+            let known = parts(&f.params).filter(|p| received.get(addr).is_some_and(|r| r.len() == p.len()));
+            if known.is_none() && !f.params.is_empty() {
+                f.groups.params.clear();
+            }
+            f.params = known.unwrap_or_default();
         }
     }
 

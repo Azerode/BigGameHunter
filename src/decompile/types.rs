@@ -264,7 +264,7 @@ impl Inference<'_> {
                     Some(CType::Method(result)) => Some(*result).filter(|t| *t != CType::Void),
                     _ => self.cx.virtual_result(c.site, self.shared).filter(|t| *t != CType::Void),
                 },
-                Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete => None,
+                Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => None,
             },
             Expr::Bin(Bin::Add | Bin::Sub, size, a, b) if *size == self.body.func.word => {
                 let a = self.type_of(a).filter(|t| t.is_pointer());
@@ -826,6 +826,9 @@ fn agreed(bodies: &[Body], typed: &[Typed], cx: &Context) -> BTreeMap<(u64, usiz
         body.func.for_each_expr(&mut |e| {
             e.visit(&mut |e| {
                 let Expr::Call(c) = e else { return };
+                if let (Callee::Start | Callee::Later, Some(Expr::Addr(f)), Some(t)) = (&c.callee, c.args.get(1), c.types.first()) {
+                    note(*f, 0, t.clone());
+                }
                 let Callee::Address(f) = c.callee else { return };
                 for (i, t) in c.args.iter().enumerate().filter_map(|(i, a)| Some((i, type_of(a)?))) {
                     note(f, i, t);

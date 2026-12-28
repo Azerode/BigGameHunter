@@ -12,7 +12,7 @@ const STANDARD: &[&str] = &[
 ];
 
 /// The package of a function, with its whole path, and the rest of its name.
-fn split(name: &str) -> Option<(&str, &str)> {
+pub fn split(name: &str) -> Option<(&str, &str)> {
     // The parameters of a generic function can have paths too.
     let end = name.find(['[', '(']).unwrap_or(name.len());
     let start = name[..end].rfind('/').map_or(0, |i| i + 1);
@@ -85,17 +85,21 @@ fn without_types(name: &str) -> String {
     name.chars().filter(keep).collect()
 }
 
+/// Functions that the compiler makes around the call of a `go` or a `defer`.
+pub fn is_wrapper(name: &str) -> bool {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    ["deferwrap", "gowrap"].iter().any(|m| last.strip_prefix(m).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
+}
+
 /// Functions without parameters or results, by the rules of the language: those
 /// that start a program or a package, and those that the compiler makes for the
 /// calls of `go` and `defer`.
 pub fn is_silent(name: &str) -> bool {
-    let last = name.rsplit('.').next().unwrap_or(name);
-    let made = ["deferwrap", "gowrap"].iter().any(|m| last.strip_prefix(m).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())));
     // The functions `init` have a number, since a package can have several.
     let start = split(name).is_some_and(|(_, rest)| {
         rest == "init" || rest.strip_prefix("init.").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
     });
-    name == "main.main" || made || start
+    name == "main.main" || is_wrapper(name) || start
 }
 
 /// A name for C and the one for the reader. Names without a package are left:
