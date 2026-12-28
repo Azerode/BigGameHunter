@@ -21,7 +21,7 @@ Asked for on 28 December 2026, in the order in which they are planned:
 1. [ ] **Window to choose files**, like the one of Windows: places on the left, columns with the date, the type and the size, and the path at the top. On Windows, the one of the system itself if the way the application is built allows it
 2. [ ] **Classes in the list of functions**, as one more level: a class opens to show its methods. Choosing the class shows it whole, choosing a method shows only that one. For C#, C++ and VB6 (forms, modules and classes), then for the types of Go, Rust and Free Pascal that have methods. Programs without classes keep the list of today
 3. [ ] **The whole program on one page**, to scroll from the start to the end. All the languages can have it, since the source is already written in one piece; P-Code of VB6 has no code to show
-4. [ ] **Graph of the calls**: the functions as boxes, with arrows from those that call to those that are called. A click on a box goes to that function, and the graph follows
+4. [ ] **Graph of the calls**: it starts at `main`, or at another function that the user chooses, with a box for each function that it calls. Opening a box shows the functions that this one calls, and so on, one level at a time. A function can also be shown in the source from its box
 
 ## For all programs
 
