@@ -10,7 +10,7 @@ mod names;
 mod visual;
 
 use super::c::CPack;
-use super::{DeclaredTypes, Detection, LanguagePack, Manifest, Structure, CONTRACT};
+use super::{DeclaredTypes, Detection, LanguagePack, Manifest, Owner, Structure, CONTRACT};
 use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
 use crate::ctype::{CType, Prototype};
 use crate::exceptions::{Exceptions, Step};
@@ -94,6 +94,11 @@ impl LanguagePack for CppPack {
         let class = d.class();
         let params = d.params?;
         Some(DeclaredTypes { class, params })
+    }
+
+    fn owner(&self, symbol: &str) -> Option<Owner> {
+        let d = decode(symbol).or_else(|| names::plain(symbol))?;
+        Some(Owner { name: d.class()?, short: d.owner_identifier(), sure: d.is_method() })
     }
 
     fn class_asked(&self, name: &str) -> Option<usize> {

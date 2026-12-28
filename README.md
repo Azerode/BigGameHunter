@@ -39,6 +39,8 @@ The [releases](https://github.com/Azerode/BigGameHunter/releases) have an archiv
 
 Start `bgh` without arguments, or drop a program on it. The window lists the functions on the left, with the C of the chosen one in the middle and its machine code on the right. For a .NET program, it shows C# and the intermediate code.
 
+- Classes are one more level in the list. A click on a class shows it whole, its arrow shows its methods, and a click on a method shows only that one. This works for the classes of C#, C++ and Free Pascal, the types of Go and Rust, and the forms, modules and classes of Visual Basic 6.
+- `Whole program`, above the list, shows all the source on one page.
 - A click on a line selects its instructions, and a click on an instruction selects its lines.
 - A click on the name of a function opens it. `Alt+Left` and `Alt+Right`, or the side buttons of the mouse, go back and forward.
 - `Ctrl+F` searches in names, strings and source. `Ctrl+O` opens another program.

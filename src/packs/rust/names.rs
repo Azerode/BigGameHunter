@@ -2,6 +2,7 @@
 //! which looks like C++, and `_RNvNtC…`, which newer versions use.
 
 use crate::model::identifier;
+use crate::packs::Owner;
 
 /// Longest name to write, and steps to read one: a short symbol can mean a huge
 /// name.
@@ -517,6 +518,25 @@ pub fn own_type(full: &str) -> Option<String> {
     (!is_any(own)).then(|| identifier(&parts_of_type(own).join("_")))
 }
 
+/// The type that has a method, or the trait for a method that it gives to all
+/// its types: `shop::Square` for `<shop::Square as shop::Shape>::area`.
+pub fn owner(full: &str) -> Option<Owner> {
+    let is_type = |p: &str| p.starts_with(|c: char| c.is_ascii_uppercase());
+    let path = if full.starts_with('<') {
+        let path = parts_of_type(cut(&full[1..closing(full)?], " as ")[0]);
+        path.last().filter(|p| is_type(p))?;
+        path
+    } else {
+        // What is inside a method is at the same place.
+        let mut path = parts(full);
+        let of = path.iter().position(|p| is_type(p)).filter(|i| i + 1 < path.len())?;
+        path.truncate(of + 1);
+        path
+    };
+    // A type alone is a letter that stands for any other.
+    (path.len() > 1).then(|| Owner { name: path.join("::"), short: identifier(&path.join("_")), sure: true })
+}
+
 /// The type of what a function gives back.
 pub fn dropped_type(full: &str) -> Option<String> {
     Some(identifier(&title(dropped(full)?)))
@@ -599,6 +619,17 @@ mod tests {
 
     fn both(symbol: &str) -> (String, String) {
         readable(symbol).unwrap_or_else(|| panic!("cannot read {symbol}"))
+    }
+
+    #[test]
+    fn methods_belong_to_their_type() {
+        let of = |n: &str| owner(n).map(|o| o.name);
+        for name in ["<shop::Square as shop::Shape>::area", "shop::Square::new", "<shop::Square>::new", "<&shop::Square as core::fmt::Debug>::fmt", "shop::Square::new::{closure#0}", "<shop::Square<u32>>::new"] {
+            assert_eq!(of(name).as_deref(), Some("shop::Square"), "{name}");
+        }
+        for name in ["shop::main", "shop::store::find", "<T as shop::Shape>::area", "core::ptr::drop_glue::<shop::Item>", "<[u8] as shop::Shape>::area"] {
+            assert_eq!(of(name), None, "{name}");
+        }
     }
 
     #[test]

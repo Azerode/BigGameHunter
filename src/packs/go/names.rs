@@ -1,6 +1,7 @@
 //! Names of Go functions, such as `net/http.(*Server).Serve.func1`.
 
 use crate::image::{Made, Maker};
+use crate::packs::Owner;
 /// First part of the packages of the standard library.
 const STANDARD: &[&str] = &[
     "archive", "arena", "bufio", "bytes", "cmp", "compress", "container", "context", "crypto", "database", "debug",
@@ -113,9 +114,41 @@ pub fn readable(symbol: &str) -> Option<(String, String)> {
     Some((crate::model::identifier(&format!("{package}.{short}")), full))
 }
 
+/// The type that a method belongs to, such as `main.Square` for
+/// `main.(*Square).Name`, also when the function is inside the method.
+pub fn owner(symbol: &str) -> Option<Owner> {
+    let (_, full) = readable(symbol)?;
+    let (path, rest) = split(&full)?;
+    let rest = without_types(rest);
+    let mut parts = rest.split('.');
+    let (first, next) = (parts.next()?, parts.next()?);
+    let pointer = first.strip_prefix("(*").and_then(|t| t.strip_suffix(')'));
+    // `total.func1` is inside a function, and `init.0` is one of several.
+    let numbered = ["func", "gowrap", "deferwrap", ""].iter().any(|w| next.strip_prefix(w).is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())));
+    if first.is_empty() || pointer.is_none() && (numbered || next.is_empty()) {
+        return None;
+    }
+    let own = pointer.unwrap_or(first);
+    let package = path.rsplit('/').next().unwrap_or(path);
+    Some(Owner { name: format!("{path}.{own}"), short: crate::model::identifier(&format!("{package}.{own}")), sure: true })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn methods_belong_to_their_type() {
+        let of = |n: &str| owner(n).map(|o| (o.name, o.short));
+        let square = Some(("main.Square".to_string(), "main_Square".to_string()));
+        for name in ["main.(*Square).Name", "main.Square.Area", "main.Square.Area-fm", "main.(*Square).Name.func1", "main.(*Square[go.shape.int]).Name"] {
+            assert_eq!(of(name), square, "{name}");
+        }
+        assert_eq!(of("net/http.(*Server).Serve").unwrap().0, "net/http.Server");
+        for name in ["main.total", "main.total.func1", "main.init.0", "main.worker.gowrap1", "main.worker.func1-range2", "main.glob..func1", "puts"] {
+            assert_eq!(of(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn names_keep_their_package() {

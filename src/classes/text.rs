@@ -23,6 +23,12 @@ pub fn pages(program: &Program) -> Vec<(String, Vec<Line>)> {
     std::iter::once(first).chain(order.iter().filter(|c| !classes.list[**c].elsewhere).map(|c| (classes.list[*c].name.clone(), w.page(*c)))).collect()
 }
 
+/// The first line of the page of each class, by name.
+pub(super) fn headings(program: &Program) -> BTreeMap<&str, String> {
+    let w = Writer { program, classes: &program.classes, functions: BTreeMap::new() };
+    program.classes.list.iter().map(|c| (c.name.as_str(), w.heading(c))).collect()
+}
+
 struct Writer<'a> {
     program: &'a Program,
     classes: &'a Classes,

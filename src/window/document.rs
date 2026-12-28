@@ -2,11 +2,13 @@
 
 use super::code;
 use super::edit::Rename;
-use crate::view::{ItemKind, ShownItem, View};
+use crate::view::{ItemKind, ShownGroup, ShownItem, View};
 use std::collections::{BTreeSet, HashMap};
 
 /// Most results that a search shows.
 pub const MOST_HITS: usize = 1000;
+
+const WHOLE: &str = "Whole program";
 
 pub struct Document {
     pub view: View,
@@ -17,17 +19,45 @@ pub struct Document {
     by_name: HashMap<String, usize>,
     /// Functions of a .NET program that each instruction calls.
     by_site: HashMap<u64, Vec<usize>>,
-    /// Header, then what the source says before the first function.
-    data: Vec<String>,
+    /// Lines of the header, then an empty one.
+    header: Vec<String>,
+    /// Lines of the source before the first function, or all of them when the
+    /// functions are inside classes.
+    first: usize,
     /// Functions of `view`, by first line.
     order: Vec<usize>,
+    /// The class of each function that has one.
+    class_of: Vec<Option<usize>>,
+    /// What the page of each class is made of.
+    classes: Vec<Vec<Piece>>,
+}
+
+/// Lines of a page that come from the same place.
+struct Piece {
+    /// Line of the page where it starts.
+    at: usize,
+    count: usize,
+    from: From,
+}
+
+enum From {
+    /// Said by the page itself.
+    Text(String),
+    /// From this line of the header.
+    Header(usize),
+    /// From this line of the source.
+    Source(usize),
 }
 
 /// What the window shows at one time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Function(usize),
+    /// A class with all its methods.
+    Class(usize),
     Data,
+    /// The header, then all of the source.
+    Whole,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,12 +112,105 @@ impl Document {
         let mut order: Vec<usize> = (0..view.functions.len()).filter(|&i| view.functions[i].lines.1 > 0).collect();
         order.sort_by_key(|&i| view.functions[i].lines);
         let first = order.first().map_or(lines.len(), |&i| view.functions[i].lines.0);
-        let data = if view.managed {
-            view.source.lines().map(str::to_string).collect()
-        } else {
-            view.header.lines().chain([""]).chain(view.source.lines().take(first)).map(str::to_string).collect()
+        let count = view.source.lines().count();
+        let first = if view.managed { count } else { first.min(count) };
+        let header: Vec<String> = view.header.lines().chain([""]).filter(|_| !view.managed).map(str::to_string).collect();
+        let mut class_of = vec![None; view.functions.len()];
+        for (i, g) in view.groups.iter().enumerate() {
+            g.members.iter().filter_map(|m| by_address.get(m)).for_each(|&f| class_of[f] = Some(i));
+        }
+        let mut out = Document { view, warnings, lines, by_address, by_name, by_site, header, first, order, class_of, classes: Vec::new() };
+        out.classes = out.class_pages();
+        out
+    }
+
+    /// What the page of each class shows: the class as the source has it, or
+    /// what it is based on, its variables, and its functions.
+    fn class_pages(&self) -> Vec<Vec<Piece>> {
+        // `struct Shape {` and the lines after it, by name.
+        let mut structures: HashMap<&str, (usize, usize)> = HashMap::new();
+        let mut open: Option<(&str, usize)> = None;
+        for (i, line) in self.header.iter().enumerate() {
+            if let Some(name) = line.strip_prefix("struct ").and_then(|l| l.strip_suffix(" {")) {
+                open = Some((name, i));
+            } else if let Some((name, start)) = open.filter(|_| line.starts_with('}')) {
+                structures.insert(name, (start, i + 1 - start));
+                open = None;
+            }
+        }
+        let page = |g: &ShownGroup| {
+            let mut out: Vec<Piece> = Vec::new();
+            let mut add = |from: From, count: usize| {
+                let at = out.last().map_or(0, |p| p.at + p.count);
+                out.push(Piece { at, count, from });
+            };
+            if self.view.managed {
+                add(From::Source(g.lines.0), g.lines.1);
+                return out;
+            }
+            add(From::Text(format!("// {}", g.about)), 1);
+            if let Some(&(first, count)) = structures.get(g.short.as_str()) {
+                add(From::Header(first), count);
+            }
+            for f in g.members.iter().filter_map(|m| self.function(*m)) {
+                let (first, count) = self.view.functions[f].lines;
+                if count > 0 {
+                    add(From::Text(String::new()), 1);
+                    add(From::Source(first), count);
+                }
+            }
+            out
         };
-        Document { view, warnings, lines, by_address, by_name, by_site, data, order }
+        self.view.groups.iter().map(page).collect()
+    }
+
+    pub fn class_of(&self, function: usize) -> Option<usize> {
+        self.class_of.get(function).copied().flatten()
+    }
+
+    /// The function or the shared part that a line of a page belongs to, and its
+    /// line there. What a page says by itself is at a line that no page has.
+    pub fn home(&self, page: Page, line: usize) -> (Page, usize) {
+        let from_source = |line: usize| match self.owner(line) {
+            Some(f) => (Page::Function(f), line - self.view.functions[f].lines.0),
+            None if self.view.managed => (Page::Data, line),
+            None if line < self.first => (Page::Data, self.header.len() + line),
+            None => (Page::Data, usize::MAX),
+        };
+        match page {
+            Page::Function(_) => (page, line),
+            Page::Data if self.view.managed => from_source(line),
+            Page::Data => (page, line),
+            Page::Whole => match line.checked_sub(self.header.len()) {
+                Some(line) => from_source(line),
+                None => (Page::Data, line),
+            },
+            Page::Class(_) => match self.piece(page, line) {
+                Some((From::Source(first), more)) => from_source(first + more),
+                Some((From::Header(first), more)) => (Page::Data, first + more),
+                _ => (Page::Data, usize::MAX),
+            },
+        }
+    }
+
+    /// Where a line of the page of a class comes from: the piece, and the line
+    /// inside it.
+    fn piece(&self, page: Page, line: usize) -> Option<(&From, usize)> {
+        let Page::Class(c) = page else { return None };
+        let pieces = self.classes.get(c)?;
+        let p = &pieces[pieces.partition_point(|p| p.at <= line).checked_sub(1)?];
+        (line < p.at + p.count).then_some((&p.from, line - p.at))
+    }
+
+    /// Parts of the source that a page shows: line of the page, first line of
+    /// the source, and number of lines.
+    fn shown(&self, page: Page) -> Vec<(usize, usize, usize)> {
+        match page {
+            Page::Function(f) => vec![(0, self.view.functions[f].lines.0, self.view.functions[f].lines.1)],
+            Page::Class(c) => self.classes[c].iter().filter_map(|p| if let From::Source(first) = p.from { Some((p.at, first, p.count)) } else { None }).collect(),
+            Page::Data => vec![(self.header.len(), 0, self.first)],
+            Page::Whole => vec![(self.header.len(), 0, self.lines.len())],
+        }
     }
 
     pub fn function(&self, addr: u64) -> Option<usize> {
@@ -123,7 +246,9 @@ impl Document {
     pub fn length(&self, page: Page) -> usize {
         match page {
             Page::Function(f) => self.view.functions[f].lines.1,
-            Page::Data => self.data.len(),
+            Page::Class(c) => self.classes[c].last().map_or(0, |p| p.at + p.count),
+            Page::Data => self.header.len() + self.first,
+            Page::Whole => self.header.len() + self.lines.len(),
         }
     }
 
@@ -131,13 +256,30 @@ impl Document {
         match page {
             Page::Function(f) => {
                 let first = self.view.functions[f].lines.0;
-                let text = self.source_line(first + line);
-                // What is inside a class starts at the left here.
-                let deep = if self.view.managed { indent(self.source_line(first)) } else { 0 };
-                &text[deep.min(indent(text))..]
+                self.at_the_left(first, first + line)
             }
-            Page::Data => self.data.get(line).map_or("", String::as_str),
+            Page::Class(_) => match self.piece(page, line) {
+                Some((From::Text(text), _)) => text,
+                Some((From::Header(first), more)) => self.header_line(first + more),
+                Some((From::Source(first), more)) => self.at_the_left(*first, first + more),
+                None => "",
+            },
+            Page::Data | Page::Whole => match line.checked_sub(self.header.len()) {
+                Some(line) => self.source_line(line),
+                None => self.header_line(line),
+            },
         }
+    }
+
+    /// A line of the source, where what is inside a class starts at the left.
+    fn at_the_left(&self, first: usize, line: usize) -> &str {
+        let text = self.source_line(line);
+        let deep = if self.view.managed { indent(self.source_line(first)) } else { 0 };
+        &text[deep.min(indent(text))..]
+    }
+
+    fn header_line(&self, line: usize) -> &str {
+        self.header.get(line).map_or("", String::as_str)
     }
 
     fn source_line(&self, line: usize) -> &str {
@@ -148,21 +290,23 @@ impl Document {
 
     /// Instructions behind a line of a page.
     pub fn addresses(&self, page: Page, line: usize) -> &[u64] {
-        let line = match page {
-            Page::Function(f) => self.view.functions[f].lines.0 + line,
-            Page::Data if self.view.managed => line,
-            Page::Data => return &[],
+        let line = match self.home(page, line) {
+            (Page::Function(f), line) => self.view.functions[f].lines.0 + line,
+            (_, line) if self.view.managed => line,
+            _ => return &[],
         };
         self.view.links.binary_search_by_key(&line, |l| l.0).map_or(&[], |i| &self.view.links[i].1)
     }
 
     /// Lines of a page that come from an instruction.
     pub fn lines_of(&self, page: Page, addr: u64) -> BTreeSet<usize> {
-        let Page::Function(f) = page else { return BTreeSet::new() };
-        let (first, length) = self.view.functions[f].lines;
-        let from = self.view.links.partition_point(|l| l.0 < first);
-        let inside = self.view.links[from..].iter().take_while(|l| l.0 < first + length);
-        inside.filter(|l| l.1.contains(&addr)).map(|l| l.0 - first).collect()
+        let mut out = BTreeSet::new();
+        for (at, first, length) in self.shown(page) {
+            let from = self.view.links.partition_point(|l| l.0 < first);
+            let inside = self.view.links[from..].iter().take_while(|l| l.0 < first + length);
+            out.extend(inside.filter(|l| l.1.contains(&addr)).map(|l| l.0 - first + at));
+        }
+        out
     }
 
     /// Titles of the groups that a function is in.
@@ -174,13 +318,15 @@ impl Document {
     pub fn name(&self, page: Page) -> &str {
         match page {
             Page::Function(f) => &self.view.functions[f].name,
+            Page::Class(c) => &self.view.groups[c].name,
             Page::Data => self.everything(),
+            Page::Whole => WHOLE,
         }
     }
 
     /// The name of the page that is not about one function.
     pub fn everything(&self) -> &'static str {
-        if self.view.managed { "Whole program" } else { "Data and types" }
+        if self.view.managed { WHOLE } else { "Data and types" }
     }
 
     /// First line of the C of a function, without its comments.
@@ -201,13 +347,14 @@ impl Document {
 
     /// The declaration of a global variable, as the header gives it.
     pub fn global(&self, name: &str) -> Option<String> {
-        let lines = self.data.iter().filter_map(|l| l.strip_prefix("extern "));
+        let lines = self.header.iter().filter_map(|l| l.strip_prefix("extern "));
         let mut mine = lines.filter(|l| code::parts(l, &|_| false).iter().any(|p| p.1 == name));
         mine.next().map(|l| l.trim_end_matches(';').to_string())
     }
 
     /// Where a comment about a line goes: its instruction, or the function.
     pub fn commented(&self, page: Page, line: usize, known: impl Fn(u64) -> bool) -> Option<u64> {
+        let (page, line) = self.home(page, line);
         if self.view.managed {
             return self.commented_item(page, line, known);
         }
@@ -226,13 +373,14 @@ impl Document {
     fn source_place(&self, page: Page, line: usize) -> usize {
         match page {
             Page::Function(f) => self.view.functions[f].lines.0 + line,
-            Page::Data => line,
+            _ => line,
         }
     }
 
     /// What a name in a line of a .NET program stands for. Many members share
     /// a name, so what the line declares or uses decides.
     pub fn item(&self, page: Page, line: usize, name: &str) -> Option<&ShownItem> {
+        let (page, line) = self.home(page, line);
         let name = name.trim_start_matches('@');
         let all: Vec<&ShownItem> = self.view.items.iter().filter(|i| i.name == name).collect();
         let place = self.source_place(page, line) as u64;
@@ -242,12 +390,9 @@ impl Document {
         declared().or_else(used).or(all.first().filter(|_| all.len() == 1)).copied()
     }
 
-    /// The method that a line of a .NET program belongs to.
+    /// The function that a line of a page belongs to.
     pub fn method(&self, page: Page, line: usize) -> Option<usize> {
-        match page {
-            Page::Function(f) => Some(f),
-            Page::Data => self.owner(line),
-        }
+        if let (Page::Function(f), _) = self.home(page, line) { Some(f) } else { None }
     }
 
     /// Whether a method of a .NET program has a variable of this name.
@@ -349,6 +494,10 @@ impl Document {
         let matches = |t: &str| t.to_lowercase().contains(&wanted);
         for (i, f) in self.view.functions.iter().enumerate().filter(|(_, f)| f.own && matches(&f.name)) {
             out.push(Hit { kind: "function", text: f.name.clone(), place: format!("0x{:x}", f.addr), page: Page::Function(i), line: None });
+        }
+        // The types of a .NET program are among the items.
+        for (i, g) in self.view.groups.iter().enumerate().filter(|(_, g)| !self.view.managed && matches(&g.name)) {
+            out.push(Hit { kind: "class", text: g.name.clone(), place: format!("{} functions", g.members.len()), page: Page::Class(i), line: None });
         }
         for i in self.view.items.iter().filter(|i| matches(&i.name)) {
             // Those with code are already there.

@@ -161,6 +161,7 @@ pub fn target(d: &Document, page: Page, line: usize, word: &Word) -> Option<Targ
     if word.member {
         return None;
     }
+    let (page, _) = d.home(page, line);
     if let Some(f) = d.named(&word.text) {
         return Some(Target::Function(d.view.functions[f].addr));
     }
@@ -169,7 +170,7 @@ pub fn target(d: &Document, page: Page, line: usize, word: &Word) -> Option<Targ
     }
     match page {
         Page::Function(f) => Some(Target::Local(d.view.functions[f].addr, word.text.clone())),
-        Page::Data => None,
+        _ => None,
     }
 }
 

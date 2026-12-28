@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with the window to choose files.
+Last update: 28 December 2026, with the classes in the list of functions and the whole program on one page.
 
 - **[Next](#next)**: what comes first
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
@@ -16,11 +16,9 @@ Priorities:
 
 ## Next
 
-Asked for on 28 December 2026, in the order in which they are planned:
+Asked for on 28 December 2026:
 
-1. [ ] **Classes in the list of functions**, as one more level: a class opens to show its methods. Choosing the class shows it whole, choosing a method shows only that one. For C#, C++ and VB6 (forms, modules and classes), then for the types of Go, Rust and Free Pascal that have methods. Programs without classes keep the list of today
-2. [ ] **The whole program on one page**, to scroll from the start to the end. All the languages can have it, since the source is already written in one piece; P-Code of VB6 has no code to show
-3. [ ] **Graph of the calls**: it starts at `main`, or at another function that the user chooses, with a box for each function that it calls. Opening a box shows the functions that this one calls, and so on, one level at a time. A function can also be shown in the source from its box
+1. [ ] **Graph of the calls**: it starts at `main`, or at another function that the user chooses, with a box for each function that it calls. Opening a box shows the functions that this one calls, and so on, one level at a time. A function can also be shown in the source from its box
 
 ## For all programs
 
@@ -65,12 +63,14 @@ Asked for on 28 December 2026, in the order in which they are planned:
 - [ ] **P1** Window: selecting and copying a part of the text. A button copies the whole function
 - [ ] **P1** Very large programs take minutes and gigabytes: this application itself, 27 MB with 40,000 functions, takes 3 to 5 minutes and 3 GB with four processors. The types and the functions that call each other are still read one after the other, and nothing is shown before the end
 - [ ] **P1** Window: remembering the size, the last files and the place. Nothing is written for now
+- [ ] **P2** Classes in the list: namespaces are not a level of their own, and a method that the compiler copied into its callers has no function to show. A class cannot be exported alone
 - [ ] **P2** Types of local variables. Those of parameters come from the declaration of their function
 - [ ] **P2** Window: raw bytes, sections, and the machine code that belongs to no function
 - [ ] **P2** Window: list of all the comments and names of the project, and several changes at once
 - [ ] **P2** Calls through a pointer in the list of who calls what, and search with patterns
 - [ ] **P2** Source written as several files, by feature or module. Everything is in one `program.c` for now
 - [ ] **P2** Signature of the Windows program, so that Windows does not warn before the first start, and an icon
+- [ ] **P3** Whole program on one page: past about 700,000 lines, the scrolling is less exact. Code of libraries is not in it, as in the source that is written to files
 - [ ] **P3** Window to choose files: it is laid out as the one of Windows, but it is not the one of the system. It cannot make, rename or delete a folder, and does not show the network or the last files
 - [ ] **P3** Window: opened on one real Windows computer, but its tabs were only tried on virtual screens, and never with Wayland
 - [ ] **P3** Projects: enumerations, bit fields, structures passed by value or declared inside another one
@@ -116,6 +116,7 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 - [ ] **P2** Fields that are objects themselves, or arrays: they appear as separate numbers and addresses
 - [ ] **P2** Classes without any virtual method: only their names are in the symbols, and they are not in the list of classes
 - [ ] **P2** Without the description of the classes (`-fno-rtti`, `/GR-`), a class that inherits from several others keeps only the first one, and a base that the compiler optimised away is not found
+- [ ] **P3** Classes in the list: names made by GCC and Clang do not tell a class from a namespace. One with only static methods, and that no other function mentions, stays outside the classes
 - [ ] **P3** Library: the size of the streams of Visual C++ is not known, so those of a function stay arrays of bytes. Neither is anything in programs that contain the library, unless they have symbols
 - [ ] **P3** Library: `std_cout` keeps an address for name (`g_40b338`) in 32-bit programs made with MinGW
 - [ ] **P3** Exceptions: where a `try` starts and ends is only known by its calls, so a line just before or after may have been inside. Objects that an exception destroys are not shown
@@ -159,6 +160,7 @@ The project, the forms, the events and the code are read. What is left:
 - [ ] **P1** `For Each` and `For` with variants appear as calls, such as `ForEachVar(…)`, with variables of the runtime
 - [ ] **P1** `On Error GoTo` appears as `if (OnError(1)) { … }`, with the code of the label inside. `Resume` only as a call
 - [ ] **P2** Arrays of the program and structures (`Type`) appear with their descriptor and their offsets
+- [ ] **P2** The list groups the functions by form, module and class, but the page of one starts at its functions: its variables are not described
 - [ ] **P2** Programs compiled to P-Code: the project and the forms are shown, but not the code
 - [ ] **P2** Controls of other makers: their name, their type, their position and their events are shown, but not their own properties. For those made by the project itself, some events are only a number
 - [ ] **P3** A value kept in a temporary variable to be passed by its address stays on its own line: `local1 = 5; f(&local1)`

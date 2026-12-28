@@ -2,6 +2,9 @@
 
 mod common;
 
+use bgh::classes::groups::groups;
+use bgh::image::Image;
+use bgh::model::Program;
 use common::{compile, compile_visual, installed, makes_visual, scratch};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -122,6 +125,28 @@ fn names_of_the_source_are_kept() {
         assert_eq!(std::fs::read_to_string(out.join("classes.txt")).unwrap(), all);
         assert!(bgh(&["identify"], &file).contains("C++"));
         assert!(bgh(&["classes", "--json"], &file).contains("\"draw::Circle\""));
+    }
+}
+
+/// The methods of a class are together, by the names of the symbols or by what
+/// the program says of its classes.
+#[test]
+fn functions_are_grouped_by_class() {
+    let dir = scratch("classes-groups");
+    for compiler in compilers() {
+        for flags in [&["-O1"][..], &["-O1", "-s"]] {
+            let file = dir.join(format!("{compiler}{}.exe", flags.len()));
+            compile(compiler, flags, &source(), &file).unwrap();
+            let program = Program::analyse(Image::load(&std::fs::read(&file).unwrap()).unwrap());
+            let all = groups(&program);
+            let circle = all.iter().find(|g| g.name == "draw::Circle").unwrap_or_else(|| panic!("{}: {all:?}", file.display()));
+            assert_eq!(circle.about.as_deref(), Some("class draw::Circle : draw::Shape"));
+            let names: Vec<&str> = circle.members.iter().map(|m| program.functions[m].name.as_str()).collect();
+            assert_eq!(names[0], "draw_Circle_constructor", "what creates it comes first: {names:?}");
+            assert!(names.len() >= 4 && names.iter().all(|n| n.starts_with("draw_Circle_")), "{names:?}");
+            // `draw` is only a namespace.
+            assert!(all.iter().all(|g| g.name != "draw" && !g.members.is_empty()));
+        }
     }
 }
 

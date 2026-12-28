@@ -3,7 +3,7 @@
 
 use crate::commands::{json, text, Answer, Request};
 use crate::json::Json;
-use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownInsn, View};
+use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownGroup, ShownInsn, View};
 use bgh::decompile::{decompile, Called, Decompiler, Link, Output, SourceFile, Summary};
 use bgh::features::subject::Subject;
 use bgh::features::triggers::Trigger;
@@ -48,6 +48,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         lines: places.get(&f.addr).copied().unwrap_or_default(),
         code: f.code.iter().map(|(a, i)| insn(program, f, *a, i)).collect(),
     });
+    let groups = bgh::classes::groups::groups(program).into_iter();
     let view = View {
         program: program.project.program,
         managed: false,
@@ -66,6 +67,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         behaviours,
         forms,
         classes: bgh::classes::text::pages(program),
+        groups: groups.map(|g| ShownGroup { about: g.about.unwrap_or_else(|| g.name.clone()), name: g.name, short: g.short, lines: (0, 0), members: g.members }).collect(),
     };
     (view, output.refused)
 }
