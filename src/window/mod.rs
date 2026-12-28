@@ -8,6 +8,8 @@ mod files;
 mod graph;
 mod list;
 mod places;
+mod recent;
+mod select;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +23,8 @@ use edit::{Editing, Question, Target};
 use eframe::egui::{self, Key, Modifiers, PointerButton, RichText, Sense, TextStyle, Ui};
 use files::Purpose;
 use list::{class_row, function_row, listed_rows, Listed, Row};
+use recent::{Memory, Recent};
+use select::{Picker, Selection, Side};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,6 +80,10 @@ impl Part {
 pub struct Asked {
     pub program: PathBuf,
     pub project: Option<Project>,
+    /// Chosen in the window, not found next to the program.
+    pub symbols: Option<PathBuf>,
+    /// More libraries to recognise.
+    pub signatures: Vec<PathBuf>,
 }
 
 /// Characters of a line that are drawn. A few lines are enormous tables.
@@ -84,10 +92,14 @@ const WIDEST: usize = 2000;
 /// Opens the window and returns when it is closed.
 pub fn run(files: Option<(PathBuf, Option<PathBuf>)>, asker: Asker) -> Result<(), String> {
     system::leave_console();
-    let viewport = egui::ViewportBuilder::default().with_title("BigGameHunter").with_app_id("biggamehunter").with_inner_size([1280.0, 800.0]);
+    let memory = Memory::load();
+    let (width, height) = memory.size.unwrap_or((1280, 800));
+    let viewport = egui::ViewportBuilder::default().with_title("BigGameHunter").with_app_id("biggamehunter");
+    let viewport = viewport.with_inner_size([width as f32, height as f32]).with_maximized(memory.maximized);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     let create = move |cc: &eframe::CreationContext| {
         let mut app = App::new(Arc::new(asker));
+        app.memory = memory;
         if let Some((program, project)) = files {
             app.open(&cc.egui_ctx, program, project);
         }
@@ -104,12 +116,21 @@ pub fn run(files: Option<(PathBuf, Option<PathBuf>)>, asker: Asker) -> Result<()
     Err(format!("{problem}. `bgh --help` lists the commands that need no window"))
 }
 
+/// Files that say more about the program that is open.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Extras {
+    symbols: Option<PathBuf>,
+    signatures: Vec<PathBuf>,
+}
+
 struct Loading {
     asked: Asked,
     /// The file of the project.
     path: Option<PathBuf>,
     /// The same program again, after a change.
     again: bool,
+    /// The symbols and signatures before these ones, which may be wrong.
+    before: Option<Extras>,
     since: Instant,
     stop: Arc<AtomicBool>,
     answer: Receiver<Opened>,
@@ -142,6 +163,12 @@ enum Action {
     Alone(Part),
     /// Something that the list of files gave.
     Chosen(PathBuf, Purpose),
+    /// One of the last programs.
+    Again(Recent),
+    /// Forgets the last programs.
+    Forget,
+    /// Reads the program without the symbols and signatures that were chosen.
+    WithoutExtras,
     CloseProject,
     Close,
     Save,
@@ -163,6 +190,8 @@ enum Action {
     Back,
     Forward,
     Search,
+    Copy,
+    SelectAll,
 }
 
 struct App {
@@ -176,6 +205,12 @@ struct App {
     exported: Option<String>,
     error: Option<String>,
     program: Option<PathBuf>,
+    extras: Extras,
+    memory: Memory,
+    /// The program that was open when the user asked to forget the last ones.
+    forgotten: Option<PathBuf>,
+    /// The part of the text that is selected.
+    selection: Option<Selection>,
     edit: Editing,
     /// The last changes are not in the C yet.
     stale: bool,
@@ -233,6 +268,10 @@ impl App {
             exported: None,
             error: None,
             program: None,
+            extras: Extras::default(),
+            memory: Memory::default(),
+            forgotten: None,
+            selection: None,
             edit: Editing::default(),
             stale: false,
             can_undo: false,
@@ -276,15 +315,68 @@ impl App {
             Err(e) => return self.error = Some(e),
         };
         self.browser.open = false;
-        self.start(ctx, Asked { program, project }, path, false);
+        self.start(ctx, Asked { program, project, ..Asked::default() }, path, false);
     }
 
     /// Reads the same program again with the changes.
     fn update(&mut self, ctx: &egui::Context) {
         if let Some(program) = self.program.clone() {
             self.stale = true;
-            self.start(ctx, Asked { program, project: Some(self.edit.project.clone()) }, None, true);
+            let Extras { symbols, signatures } = self.extras.clone();
+            self.start(ctx, Asked { program, project: Some(self.edit.project.clone()), symbols, signatures }, None, true);
         }
+    }
+
+    /// Reads the program again with other symbols or signatures.
+    fn use_extras(&mut self, ctx: &egui::Context, extras: Extras) {
+        self.browser.open = false;
+        if self.document.is_none() || extras == self.extras {
+            return;
+        }
+        // Those of a reading that is not over were not tried yet.
+        let tried = self.loading.as_mut().and_then(|l| l.before.take());
+        let before = tried.unwrap_or_else(|| self.extras.clone());
+        self.error = None;
+        self.extras = extras;
+        self.update(ctx);
+        if let Some(l) = &mut self.loading {
+            l.before = Some(before);
+        }
+    }
+
+    /// Opens one of the last programs, with the files that it was read with.
+    fn open_again(&mut self, ctx: &egui::Context, recent: Recent) {
+        self.error = None;
+        self.can_undo = false;
+        if !recent.program.is_file() {
+            self.memory.recent.retain(|r| r.program != recent.program);
+            self.memory.save();
+            return self.error = Some(format!("{} is not there any more", recent.program.display()));
+        }
+        // What was deleted since is left out, and said.
+        let (project, lost) = match recent.project.as_deref().map(read_project).transpose() {
+            Ok(project) => (project, None),
+            Err(e) => (None, Some(e)),
+        };
+        let path = recent.project.filter(|_| lost.is_none());
+        let there = |f: &PathBuf| f.is_file();
+        let (symbols, signatures) = (recent.symbols.filter(there), recent.signatures.into_iter().filter(there).collect());
+        self.browser.open = false;
+        self.start(ctx, Asked { program: recent.program, project, symbols, signatures }, path, false);
+        self.error = lost;
+    }
+
+    /// Remembers the program that is open, and where the user is in it.
+    fn remember(&mut self) {
+        let (Some(d), Some(program)) = (&self.document, &self.program) else { return };
+        if self.forgotten.as_ref() == Some(program) {
+            return;
+        }
+        let known = self.memory.find(program).and_then(|r| r.place);
+        let place = if let Page::Function(f) = self.page { Some(d.view.functions[f].addr) } else { known };
+        let Extras { symbols, signatures } = self.extras.clone();
+        self.memory.add(Recent { program: program.clone(), project: self.edit.path.clone(), symbols, signatures, place });
+        self.memory.save();
     }
 
     fn start(&mut self, ctx: &egui::Context, asked: Asked, path: Option<PathBuf>, again: bool) {
@@ -297,7 +389,7 @@ impl App {
             let _ = send.send((asker.open)(&copy, flag));
             ctx.request_repaint();
         });
-        self.loading = Some(Loading { asked, path, again, since: Instant::now(), stop, answer });
+        self.loading = Some(Loading { asked, path, again, before: None, since: Instant::now(), stop, answer });
     }
 
     fn stop(&mut self) {
@@ -318,7 +410,12 @@ impl App {
             Ok((view, warnings)) if loading.again => self.refresh(Document::new(view, warnings)),
             Ok((view, warnings)) => self.show(loading, Document::new(view, warnings)),
             Err(e) => {
-                self.can_undo = loading.again;
+                self.can_undo = loading.again && loading.before.is_none();
+                if let Some(before) = loading.before {
+                    // What is shown was made with the ones before.
+                    self.extras = before;
+                    self.stale = false;
+                }
                 self.error = Some(format!("{}: {e}", loading.path.unwrap_or(loading.asked.program).display()));
             }
         }
@@ -331,13 +428,16 @@ impl App {
             (Some(d), Page::Function(f)) if same => document.function(d.view.functions[f].addr).map(Page::Function),
             _ => None,
         };
-        let start = before.unwrap_or_else(|| document.start());
+        self.remember();
+        let last = self.memory.find(&loading.asked.program).and_then(|r| document.function(r.place?)).map(Page::Function);
+        let start = before.or(last).unwrap_or_else(|| document.start());
         self.tab = if document.warnings.is_empty() { Tab::Calls } else { Tab::Messages };
         // Without a function of its own, a program would look empty.
         self.show_all = !document.view.functions.iter().any(|f| f.own);
         let project = loading.asked.project.unwrap_or_else(|| Project { program: document.view.program, ..Project::default() });
         self.edit = Editing::new(project, loading.path);
         self.document = Some(document);
+        self.extras = Extras { symbols: loading.asked.symbols, signatures: loading.asked.signatures };
         self.program = Some(loading.asked.program);
         self.stale = false;
         self.exported = None;
@@ -353,6 +453,8 @@ impl App {
         self.history.clear();
         self.at = 0;
         self.go(start, None);
+        self.forgotten = None;
+        self.remember();
     }
 
     /// Shows the same program after a change, at the same place.
@@ -419,6 +521,7 @@ impl App {
         match crate::replace(&path, self.edit.project.write().as_bytes()) {
             Ok(()) => {
                 self.edit.is_saved(path);
+                self.remember();
                 self.error = None;
                 if let Some(action) = self.after_save.take() {
                     self.proceed(ctx, action);
@@ -443,7 +546,8 @@ impl App {
             self.error = None;
             let (send, answer) = mpsc::channel();
             let stop = Arc::new(AtomicBool::new(false));
-            let asked = Asked { program, project: Some(self.edit.project.clone()) };
+            let Extras { symbols, signatures } = self.extras.clone();
+            let asked = Asked { program, project: Some(self.edit.project.clone()), symbols, signatures };
             let (asker, ctx, flag) = (self.asker.clone(), ctx.clone(), stop.clone());
             std::thread::spawn(move || {
                 let done = (asker.export)(&asked, command, &folder, flag);
@@ -498,6 +602,7 @@ impl App {
                 Some(p) => format!("{name}-{}{}", p.value.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect::<String>(), if p.for_ai { "-for-ai" } else { "" }),
                 None => format!("{name}-src"),
             },
+            Purpose::Symbols | Purpose::Signatures => String::new(),
             _ => format!("{name}.bgh"),
         };
         let near = self.edit.path.as_deref().filter(|_| purpose != Purpose::Program).or(program);
@@ -518,6 +623,7 @@ impl App {
 
     fn place(&mut self, page: Page, line: Option<usize>) {
         self.word = None;
+        self.selection = None;
         self.page = page;
         self.lines.clear();
         self.insns.clear();
@@ -557,7 +663,7 @@ impl App {
     }
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
-        let leaves = matches!(action, Action::Chosen(_, Purpose::Program | Purpose::Project) | Action::CloseProject | Action::Close);
+        let leaves = matches!(action, Action::Chosen(_, Purpose::Program | Purpose::Project) | Action::CloseProject | Action::Close | Action::Again(_));
         if leaves && self.edit.unsaved() {
             self.leaving = Some(action);
         } else {
@@ -589,6 +695,20 @@ impl App {
             },
             Action::Chosen(path, Purpose::SaveProject) => self.write(ctx, path),
             Action::Chosen(folder, Purpose::Export) => self.export(ctx, folder),
+            Action::Chosen(file, Purpose::Symbols) => self.use_extras(ctx, Extras { symbols: Some(file), ..self.extras.clone() }),
+            Action::Chosen(file, Purpose::Signatures) => {
+                let mut extras = self.extras.clone();
+                extras.signatures.retain(|f| *f != file);
+                extras.signatures.push(file);
+                self.use_extras(ctx, extras);
+            }
+            Action::WithoutExtras => self.use_extras(ctx, Extras::default()),
+            Action::Again(recent) => self.open_again(ctx, recent),
+            Action::Forget => {
+                self.memory.recent.clear();
+                self.memory.save();
+                self.forgotten = self.program.clone();
+            }
             Action::CloseProject => {
                 if let Some(program) = self.program.clone() {
                     self.open(ctx, program, None);
@@ -650,6 +770,15 @@ impl App {
             Action::Back if self.at > 0 => self.travel(self.at - 1),
             Action::Forward if self.at + 1 < self.history.len() => self.travel(self.at + 1),
             Action::Back | Action::Forward => {}
+            Action::Copy => {
+                if let Some(text) = self.selected() {
+                    ctx.copy_text(text);
+                }
+            }
+            Action::SelectAll => {
+                let count = self.document.as_ref().map_or(0, |d| d.length(self.page));
+                self.selection = (count > 0).then(|| Selection::lines(Side::Source, count));
+            }
             Action::Search => {
                 self.hits = self.document.as_ref().map(|d| d.search(&self.wanted)).unwrap_or_default();
                 self.tab = Tab::Search;
@@ -663,13 +792,40 @@ impl App {
         self.place(page, line);
     }
 
+    /// The text to copy: what is selected, or else the line of the last click.
+    fn selected(&self) -> Option<String> {
+        let d = self.document.as_ref()?;
+        let Some(s) = self.selection.as_ref().filter(|s| !s.is_empty()) else {
+            let lines: Vec<&str> = self.lines.iter().map(|&l| d.line(self.page, l)).collect();
+            return (!lines.is_empty()).then(|| lines.join("\n"));
+        };
+        let f = self.current();
+        Some(match s.side {
+            Side::Source => s.text(|l| d.line(self.page, l)),
+            Side::Graph => s.text(|l| d.line(Page::Function(f.unwrap_or_default()), l)),
+            Side::Machine => {
+                let code = f.map_or(&[][..], |f| &d.view.functions[f].code);
+                s.text(|l| code.get(l).map_or("", |i| &i.text))
+            }
+        })
+    }
+
     fn keys(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let typing = ctx.egui_wants_keyboard_input();
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::O) {
                 actions.push(Action::Browse(Purpose::Program));
             }
             if i.consume_key(Modifiers::COMMAND, Key::S) {
                 actions.push(Action::Save);
+            }
+            if !typing && !self.browser.open {
+                if i.events.iter().any(|e| matches!(e, egui::Event::Copy)) {
+                    actions.push(Action::Copy);
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::A) {
+                    actions.push(Action::SelectAll);
+                }
             }
             if i.consume_key(Modifiers::COMMAND, Key::F) {
                 self.focus_search = true;
@@ -684,7 +840,13 @@ impl App {
                 }
             }
             if let Some(file) = i.raw.dropped_files.first().map(|f| f.path().to_path_buf()) {
-                let purpose = if is_project(&file) { Purpose::Project } else { Purpose::Program };
+                let end = file.extension().unwrap_or_default().to_ascii_lowercase();
+                let purpose = match end.to_str() {
+                    Some("bgh") => Purpose::Project,
+                    Some("pdb" | "debug") if self.document.is_some() => Purpose::Symbols,
+                    Some("sig") if self.document.is_some() => Purpose::Signatures,
+                    _ => Purpose::Program,
+                };
                 actions.push(Action::Chosen(file, purpose));
             }
         });
@@ -725,6 +887,7 @@ impl App {
             actions.push(Action::Close);
         }
         self.title(&ctx);
+        self.measure(&ctx);
         egui::Panel::top("bar").show(ui, |ui| self.bar(ui, &mut actions));
         if self.document.is_some() {
             egui::Panel::bottom("details").resizable(true).default_size(180.0).min_size(60.0).show(ui, |ui| self.details(ui, &mut actions));
@@ -754,6 +917,15 @@ impl App {
         if self.titled != title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.titled = title;
+        }
+    }
+
+    /// Follows the size of the window, for the next time.
+    fn measure(&mut self, ctx: &egui::Context) {
+        let (size, maximized) = ctx.input(|i| (i.viewport().inner_rect.map(|r| r.size()), i.viewport().maximized));
+        self.memory.maximized = maximized.unwrap_or(self.memory.maximized);
+        if let Some(size) = size.filter(|s| !self.memory.maximized && s.x >= 1.0 && s.y >= 1.0) {
+            self.memory.size = Some((size.x.round() as u32, size.y.round() as u32));
         }
     }
 
@@ -840,7 +1012,31 @@ impl App {
         entry(project, "Close the project", "", Action::CloseProject);
         let export = format!("Export the {}…", self.document.as_ref().map_or("C", language));
         entry(open && !self.stale, &export, "", Action::Browse(Purpose::Export));
+        entry(open, "Open symbols…", "", Action::Browse(Purpose::Symbols));
+        entry(self.document.as_ref().is_some_and(|d| !d.view.managed), "Add signatures of a library…", "", Action::Browse(Purpose::Signatures));
+        entry(self.extras != Extras::default(), "Remove the symbols and signatures", "", Action::WithoutExtras);
         entry(open && !self.stale, "Export for an AI…", "", Action::Alone(Part { option: "", value: String::new(), for_ai: true }));
+        ui.add_enabled_ui(!self.memory.recent.is_empty(), |ui| {
+            ui.menu_button("Last programs", |ui| {
+                self.last(ui, actions);
+                ui.separator();
+                if ui.button("Forget them").on_hover_text("The list is only on this computer").clicked() {
+                    actions.push(Action::Forget);
+                }
+            })
+        });
+    }
+
+    /// The last programs, by name.
+    fn last(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        for r in &self.memory.recent {
+            let name = |f: &Path| f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let project = r.project.as_ref().map_or(String::new(), |p| format!("  ({})", name(p)));
+            let button = ui.button(shortened(&format!("{}{project}", name(&r.program))));
+            if button.on_hover_text(r.program.display().to_string()).clicked() {
+                actions.push(Action::Again(r.clone()));
+            }
+        }
     }
 
     fn edit_menu(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -851,6 +1047,9 @@ impl App {
         };
         entry(self.edit.can_undo(), "Undo", "Ctrl+Z", Action::Undo);
         entry(self.edit.can_redo(), "Redo", "Ctrl+Y", Action::Redo);
+        let selected = self.selection.as_ref().is_some_and(|s| !s.is_empty());
+        entry(selected || !self.lines.is_empty(), "Copy", "Ctrl+C", Action::Copy);
+        entry(self.document.is_some(), "Select all the text", "Ctrl+A", Action::SelectAll);
         entry(self.document.as_ref().is_some_and(|d| !d.view.managed), "Structures…", "", Action::Structures);
         ui.weak("Right click on a name, an instruction\nor a function to change it.");
     }
@@ -887,6 +1086,11 @@ impl App {
             ui.add_space(8.0);
             if self.loading.is_none() && ui.button("Choose a program").clicked() {
                 actions.push(Action::Browse(Purpose::Program));
+            }
+            if self.loading.is_none() && !self.memory.recent.is_empty() {
+                ui.add_space(16.0);
+                ui.weak("Last programs");
+                self.last(ui, actions);
             }
         });
     }
@@ -1015,12 +1219,13 @@ impl App {
         }
         let digits = count.to_string().len();
         let (page, lines) = (self.page, &self.lines);
+        let selection = &mut self.selection;
         let (word, opened, project) = (&mut self.word, &mut self.menu, &self.edit.project);
         rows(ui, ("c", page_id(page)), count, self.show_line.take(), |ui, line| {
             let text = shortened(d.line(page, line));
             let parts = code::parts_of(&text, d.view.managed, &|w| d.target(page, line, w).is_some());
             let marked = word.as_ref().filter(|w| !w.member).map(|w| w.text.as_str());
-            let (answer, under) = row(ui, &format!("{:>digits$}", line + 1), &parts, lines.contains(&line), marked);
+            let (answer, under) = row(ui, &format!("{:>digits$}", line + 1), &parts, lines.contains(&line), marked, Some(Picker { selection, side: Side::Source, line }));
             let name = under.and_then(|c| code::name_at(&parts, c));
             if answer.secondary_clicked() {
                 *word = name.clone();
@@ -1048,7 +1253,7 @@ impl App {
     fn machine(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let Some(d) = &self.document else { return };
         if self.page == Page::Graph {
-            return beside_the_graph(ui, d, self.graph.chosen(d), actions);
+            return beside_the_graph(ui, d, self.graph.chosen(d), &mut self.selection, actions);
         }
         let Some(f) = self.current() else {
             ui.label("Machine code appears here for functions. Choose a line of one.");
@@ -1060,12 +1265,12 @@ impl App {
             ui.label(RichText::new(format!("0x{:x}, found by: {}", function.addr, function.found)).weak());
         });
         ui.separator();
-        let insns = &self.insns;
+        let (insns, selection) = (&self.insns, &mut self.selection);
         rows(ui, ("machine", f), function.code.len(), self.show_insn.take(), |ui, i| {
             let insn = &function.code[i];
             let text = shortened(&insn.text);
             let parts = code::insn_parts(&text);
-            let (answer, under) = row(ui, &format!("{:x}", insn.addr), &parts, insns.contains(&insn.addr), None);
+            let (answer, under) = row(ui, &format!("{:x}", insn.addr), &parts, insns.contains(&insn.addr), None, Some(Picker { selection, side: Side::Machine, line: i }));
             answer.context_menu(|ui| {
                 if ui.add(egui::Button::new("Comment…").shortcut_text(";")).clicked() {
                     actions.push(Action::Ask(Question::Comment(insn.addr)));
@@ -1135,6 +1340,8 @@ impl eframe::App for App {
 /// thread that waits for it, which needs a moment.
 impl Drop for App {
     fn drop(&mut self) {
+        self.remember();
+        self.memory.save();
         if let Some(l) = self.loading.take() {
             l.stop.store(true, Ordering::Relaxed);
             let _ = l.answer.recv_timeout(Duration::from_secs(2));
@@ -1301,7 +1508,7 @@ fn rows(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, count: usize, s
 
 /// Draws one line with its number or address, and returns the character under
 /// the pointer, if there is one.
-fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool, marked: Option<&str>) -> (egui::Response, Option<usize>) {
+fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool, marked: Option<&str>, picker: Option<Picker>) -> (egui::Response, Option<usize>) {
     let font = TextStyle::Monospace.resolve(ui.style());
     let height = ui.text_style_height(&TextStyle::Monospace) + 2.0;
     let weak = ui.visuals().weak_text_color();
@@ -1309,7 +1516,8 @@ fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool, marked:
     let text = ui.painter().layout_job(code::job(parts, &font, ui.visuals(), marked));
     let margin = label.size().x + 14.0;
     let width = (margin + text.size().x + 8.0).max(ui.available_width());
-    let (rect, answer) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let sense = if picker.is_some() { Sense::click_and_drag() } else { Sense::click() };
+    let (rect, answer) = ui.allocate_exact_size(egui::vec2(width, height), sense);
     let start = rect.min + egui::vec2(margin, 1.0);
     let under = |p: egui::Pos2| {
         let inside = p.x >= start.x && p.x < start.x + text.size().x;
@@ -1326,6 +1534,9 @@ fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool, marked:
     if over.is_some() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    if let Some(mut picker) = picker {
+        picker.row(ui, &answer, start, &text);
+    }
     ui.painter().galley(rect.min + egui::vec2(4.0, 1.0), label, weak);
     let plain = ui.visuals().text_color();
     ui.painter().galley(start, text.clone(), plain);
@@ -1334,7 +1545,7 @@ fn row(ui: &mut Ui, label: &str, parts: &[(Kind, &str)], selected: bool, marked:
 }
 
 /// The source of the function whose box is chosen.
-fn beside_the_graph(ui: &mut Ui, d: &Document, chosen: Option<usize>, actions: &mut Vec<Action>) {
+fn beside_the_graph(ui: &mut Ui, d: &Document, chosen: Option<usize>, selection: &mut Option<Selection>, actions: &mut Vec<Action>) {
     let Some(f) = chosen else {
         ui.label("Choose a box to see its source here.");
         return;
@@ -1355,7 +1566,7 @@ fn beside_the_graph(ui: &mut Ui, d: &Document, chosen: Option<usize>, actions: &
     rows(ui, ("beside", f), d.length(page), None, |ui, line| {
         let text = shortened(d.line(page, line));
         let parts = code::parts_of(&text, d.view.managed, &|w| d.target(page, line, w).is_some());
-        let (answer, _) = row(ui, &format!("{:>digits$}", line + 1), &parts, false, None);
+        let (answer, _) = row(ui, &format!("{:>digits$}", line + 1), &parts, false, None, Some(Picker { selection, side: Side::Graph, line }));
         if answer.clicked() {
             actions.push(Action::Go(page, Some(line)));
         }
@@ -1529,7 +1740,7 @@ fn results(ui: &mut Ui, d: &Document, hits: &[Hit], actions: &mut Vec<Action>) {
         let hit = &hits[i];
         let label = format!("{:<9}{:<36.35}", hit.kind, hit.place);
         let text = shortened(&hit.text.replace('\n', " "));
-        if row(ui, &label, &code::parts_of(&text, d.view.managed, &functions), false, None).0.clicked() {
+        if row(ui, &label, &code::parts_of(&text, d.view.managed, &functions), false, None, None).0.clicked() {
             actions.push(Action::Go(hit.page, hit.line));
         }
     });
