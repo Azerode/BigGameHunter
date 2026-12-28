@@ -6,7 +6,7 @@ name: Release
 on:
   workflow_dispatch:
   pull_request:
-    paths: [.github/workflows/release.yml, tools/package.py, Cargo.toml, Cargo.lock]
+    paths: [.github/workflows/release.yml, tools/package.py, src/memory.rs, Cargo.toml, Cargo.lock]
 
 permissions:
   contents: read
@@ -51,6 +51,13 @@ jobs:
           kill \$!
           END
           xvfb-run -s '-screen 0 1280x800x24' bash open.sh
+      # A very large program: this one, within the limits that everybody has.
+      - name: Read this program with itself
+        run: |
+          for bgh in try/*-linux-x64/bgh try/*-command-line/bgh; do
+            time $bgh decompile try/*-linux-x64/bgh --out itself --force
+            test -s itself/program.c
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
@@ -88,6 +95,16 @@ jobs:
           $title = $window.MainWindowTitle
           Stop-Process $window
           if ($title -ne 'where.exe - BigGameHunter') { throw "the program was not shown: '$title'" }
+      # A very large program: this one, within the limits that everybody has.
+      - name: Read this program with itself
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bgh = (Get-Item try\*\bgh.exe).FullName
+          $taken = Measure-Command { & $bgh decompile $bgh --out try\itself | Out-Host }
+          "It took $([int]$taken.TotalSeconds) seconds"
+          if (-not (Get-Item try\itself\program.c).Length) { throw 'nothing was written' }
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
