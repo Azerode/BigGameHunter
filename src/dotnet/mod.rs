@@ -23,6 +23,7 @@ pub mod shape;
 pub mod signature;
 pub mod simplify;
 pub mod tables;
+pub mod texts;
 pub mod tree;
 pub mod triggers;
 mod unless;

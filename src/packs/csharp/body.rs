@@ -15,6 +15,7 @@ use crate::dotnet::lift::AGAIN;
 use crate::dotnet::signature::Type;
 use crate::dotnet::shape::INNER;
 use crate::dotnet::simplify::{simplify, uses_var};
+use crate::dotnet::texts::TEXTS;
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, Member, MethodRef};
 use std::cell::{Cell, RefCell};
@@ -1097,12 +1098,20 @@ impl<'p, 'a> Writer<'p, 'a> {
     }
 
     fn switch(&mut self, e: &Expr, sections: &[Section], out: &mut Lines) {
+        // The numbers of the sections can stand for texts.
+        let (e, texts) = match &e.kind {
+            Kind::Helper(TEXTS, args) => (&args[0], &args[1..]),
+            _ => (e, &[][..]),
+        };
         let text = format!("switch ({})", self.p.text(e));
         self.head(text, e, out);
         out.open();
         for s in sections {
             for v in &s.values {
-                let value = self.p.typer().to(Expr::int(*v, 0), &e.ty);
+                let value = match texts.get(*v as usize) {
+                    Some(text) => text.clone(),
+                    None => self.p.typer().to(Expr::int(*v, 0), &e.ty),
+                };
                 out.line(&format!("case {}:", self.p.text(&value)));
             }
             if s.default {

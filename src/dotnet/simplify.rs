@@ -76,6 +76,10 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
     }
     thread(body, lifted, &regions);
     s.drop_unreachable(lifted);
+    if super::texts::restore(body, lifted) {
+        s.drop_unreachable(lifted);
+        s.recount(lifted);
+    }
     loop {
         while s.join_blocks(lifted, &regions) {}
         let before = lifted.blocks.values().map(|b| b.stmts.len()).sum::<usize>();
