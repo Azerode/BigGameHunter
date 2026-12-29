@@ -1847,6 +1847,20 @@ impl Printer<'_> {
                 return quote(&text);
             }
         }
+        if let [Expr::Select(c, a, b, _), others @ ..] = values {
+            // One choice between two texts, not two choices between their parts.
+            let parts: Option<Vec<(&Expr, &Expr)>> = others
+                .iter()
+                .map(|e| match e {
+                    Expr::Select(d, x, y, _) if d == c => Some((&**x, &**y)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(others) = parts {
+                let (x, y): (Vec<&Expr>, Vec<&Expr>) = std::iter::once((&**a, &**b)).chain(others).unzip();
+                return format!("{} ? {} : {}", self.condition(c).at(TERNARY + 1), self.whole(&x), self.whole(&y));
+            }
+        }
         if matches!(values, [Expr::Const(1, _), Expr::Const(0, _)]) {
             return "\"\"".into();
         }
@@ -2699,6 +2713,18 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let mut nodes = structure(&body.func);
     super::phrases::find(files.cx, &body.func, &mut nodes);
     let places = Places::find(files.cx, files.joined, body, typed);
+    let mut typed = typed.clone();
+    let text = &files.cx.program.image.told.types.text;
+    for set in &places.sets {
+        for (i, v) in set.vars.iter().enumerate().filter_map(|(i, v)| Some((i, (*v)?))) {
+            match i {
+                0 if Some(&set.t) != text.as_ref() => {}
+                0 => typed.vars[v] = CType::Int(1, true).pointer(),
+                _ => typed.vars[v] = int(body.func.word, true),
+            }
+        }
+    }
+    let typed = &typed;
     let (mut names, object_names, unused) = choose_names(files, body, typed, &nodes, &places);
     let set_names = name_sets(&places, &mut names, &unused, body);
     let printer = Printer {

@@ -38,6 +38,7 @@ pub struct Usage {
     pub indexed: bool,
 }
 
+#[derive(Clone)]
 pub struct Typed {
     pub vars: Vec<CType>,
     /// Element type of each stack object.

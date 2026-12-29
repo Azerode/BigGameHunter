@@ -379,15 +379,25 @@ pub struct Decompiler<'a> {
 
 impl<'a> Decompiler<'a> {
     pub fn new(program: &'a Program, only: Option<&BTreeSet<u64>>) -> Decompiler<'a> {
-        let order = callees_first(program, only);
+        let mut order = callees_first(program, only, &BTreeMap::new());
         let changes = build::changed_registers(program, &order);
         let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new(), asked: BTreeMap::new() };
         cx.instances = objects::instances(&cx, order.iter().map(|a| &program.functions[a]));
-        for addr in &order {
-            let mut found = imports::through_pointers(&cx, &program.functions[addr]);
-            cx.calls.imports.append(&mut found.imports);
-            cx.calls.members.append(&mut found.members);
-            cx.calls.functions.append(&mut found.functions);
+        let mut followed: BTreeSet<u64> = BTreeSet::new();
+        loop {
+            for addr in order.iter().filter(|a| followed.insert(**a)) {
+                let mut found = imports::through_pointers(&cx, &program.functions[addr]);
+                cx.calls.imports.append(&mut found.imports);
+                cx.calls.members.append(&mut found.members);
+                cx.calls.functions.append(&mut found.functions);
+            }
+            // Those reached only through a pointer are read as well.
+            let all = callees_first(program, only, &cx.calls.functions);
+            if all.len() == order.len() {
+                break;
+            }
+            order = all;
+            cx.changes = build::changed_registers(program, &order);
         }
         cx.asked = several::asked(&cx);
         if program.image.abi == Abi::X86 {
@@ -783,7 +793,8 @@ fn groups(cx: &Context, order: &[u64]) -> Vec<Vec<u64>> {
 }
 
 /// Functions to decompile, called functions before their callers.
-fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
+/// `pointers` has the functions that some calls reach through a pointer.
+fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>, pointers: &BTreeMap<u64, u64>) -> Vec<u64> {
     let own: Vec<&Function> = program.own_functions().collect();
     let read = program.image.told.silent_library;
     let library = program.functions.values().filter(|f| read && f.library && f.forwards.is_none() && program.behind(f.addr).is_none());
@@ -801,7 +812,7 @@ fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
             let calls = f.instructions().filter(|i| matches!(i.name, "call" | "jmp"));
             let targets = calls.flat_map(|i| match i.target() {
                 Some(t) => vec![t],
-                None => methods_called(program, i.addr),
+                None => pointers.get(&i.addr).copied().into_iter().chain(methods_called(program, i.addr)).collect(),
             });
             targets.filter(|t| read_set.contains(t)).collect()
         };
