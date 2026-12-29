@@ -511,6 +511,14 @@ impl<'a, 'b> Hidden<'a, 'b> {
                 needed.get_mut(m).unwrap().extend(more);
             }
         }
+        // Those that lead to each one, which it has to be visible from.
+        let mut users: BTreeMap<usize, BTreeSet<usize>> = all.keys().map(|m| (*m, BTreeSet::from([*m]))).collect();
+        for _ in 0..all.len() {
+            for (m, others) in &calls {
+                let from = users[m].clone();
+                others.iter().for_each(|o| if let Some(u) = users.get_mut(o) { u.extend(&from) });
+            }
+        }
         // A function can be inside another one, and use its variables.
         let owner = |all: &BTreeMap<usize, Lambda>, m: usize| all.iter().find(|(o, l)| **o != m && needed[&m].iter().any(|v| l.own.contains(v))).map(|(o, _)| *o);
         while let Some((m, o)) = {
@@ -519,11 +527,11 @@ impl<'a, 'b> Hidden<'a, 'b> {
         } {
             let l = all.remove(&m).unwrap();
             let body = &mut all.get_mut(&o).unwrap().body;
-            let left = put_local(body, &needed[&m], l, &self.vars);
+            let left = put_local(body, &needed[&m], &users[&m], l, &self.vars);
             body.extend(left.map(|l| Stmt::Local(Box::new(l))));
         }
         for (m, l) in all {
-            let left = put_local(code, &needed[&m], l, &self.vars);
+            let left = put_local(code, &needed[&m], &users[&m], l, &self.vars);
             code.extend(left.map(|l| Stmt::Local(Box::new(l))));
         }
     }
@@ -570,15 +578,15 @@ fn called(code: &[Stmt]) -> BTreeSet<usize> {
 }
 
 /// The variables that only exist in one block of a list, when the function that
-/// uses them is only called there too.
-fn only_in(code: &[Stmt], block: &[Stmt], needed: &BTreeSet<VarId>, l: &Lambda) -> BTreeSet<VarId> {
+/// uses them is only called there too, and those that lead to it.
+fn only_in(code: &[Stmt], block: &[Stmt], needed: &BTreeSet<VarId>, users: &BTreeSet<usize>) -> BTreeSet<VarId> {
     let count = |code: &[Stmt], v: VarId| {
         let mut all = Vec::new();
         code.iter().filter(|s| !matches!(s, Stmt::Local(_))).for_each(|s| all_uses(s, &mut all));
         all.iter().filter(|w| **w == v).count()
     };
-    let calls = |s: &&Stmt| !matches!(s, Stmt::Local(_)) && called(std::slice::from_ref(*s)).contains(&l.method);
-    if !called(block).contains(&l.method) || code.iter().filter(calls).count() != 1 {
+    let calls = |s: &&Stmt| !matches!(s, Stmt::Local(_)) && !called(std::slice::from_ref(*s)).is_disjoint(users);
+    if called(block).is_disjoint(users) || code.iter().filter(calls).count() != 1 {
         return BTreeSet::new();
     }
     needed.iter().copied().filter(|v| count(block, *v) > 0 && count(block, *v) == count(code, *v)).collect()
@@ -586,18 +594,18 @@ fn only_in(code: &[Stmt], block: &[Stmt], needed: &BTreeSet<VarId>, l: &Lambda) 
 
 /// Puts a function in the innermost list where all that it needs exists. Gives
 /// it back when none is found.
-fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, l: Lambda, vars: &[Var]) -> Option<Lambda> {
+fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, users: &BTreeSet<usize>, l: Lambda, vars: &[Var]) -> Option<Lambda> {
     let mut l = Some(l);
     for i in 0..code.len() {
         for n in 0..code[i].blocks().len() {
             let block = code[i].blocks()[n];
             let opened = opens(block, needed) || matches!(&code[i], Stmt::Foreach(v, ..) | Stmt::Using(Some(v), ..) if needed.contains(v));
-            let there = if opened { BTreeSet::new() } else { only_in(code, block, needed, l.as_ref()?) };
+            let there = if opened { BTreeSet::new() } else { only_in(code, block, needed, users) };
             if !opened && there.is_empty() {
                 continue;
             }
             let block = code[i].blocks_mut().swap_remove(n);
-            l = put_local(block, needed, l?, vars);
+            l = put_local(block, needed, users, l?, vars);
             if l.is_some() && (opened || there.iter().any(|v| starts_with(block, *v, vars))) {
                 block.extend(l.take().map(|l| Stmt::Local(Box::new(l))));
             }
@@ -606,7 +614,7 @@ fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, l: Lambda, vars: &[
     }
     lambdas_mut(code, &mut |inner| {
         if l.is_some() && (inner.params.iter().any(|p| needed.contains(p)) || opens(&inner.body, needed)) {
-            l = put_local(&mut inner.body, needed, l.take().unwrap(), vars);
+            l = put_local(&mut inner.body, needed, users, l.take().unwrap(), vars);
             inner.body.extend(l.take().map(|l| Stmt::Local(Box::new(l))));
         }
     });

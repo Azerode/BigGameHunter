@@ -260,7 +260,7 @@ impl Reader<'_, '_> {
             if !matches!(c.kind, Protection::Finally | Protection::Fault) {
                 waiting.insert(c.handler.0, vec![Value::Unknown]);
             }
-            if let Protection::Filter(at) = c.kind {
+            if let Protection::Filter(at, _) = c.kind {
                 waiting.insert(at, vec![Value::Unknown]);
             }
         }

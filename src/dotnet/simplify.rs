@@ -92,6 +92,10 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
         }
         s.tidy_all(lifted);
     }
+    // A number alone does nothing.
+    for b in lifted.blocks.values_mut() {
+        b.stmts.retain(|e| !matches!(e.kind, Kind::Int(_) | Kind::Null | Kind::Default));
+    }
     // Some blocks are only empty by now.
     thread(body, lifted, &regions);
     s.drop_unreachable(lifted);
@@ -434,7 +438,7 @@ impl Simplifier<'_, '_> {
             let protected = regions[at].iter().filter(|p| *p % 3 == 0).map(|p| &body.clauses[p / 3]);
             answers.push(
                 protected
-                    .flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f) = c.kind { Some(f) } else { None }])
+                    .flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f, _) = c.kind { Some(f) } else { None }])
                     .flatten()
                     .filter_map(|h| place.get(&h).copied())
                     .collect(),

@@ -99,7 +99,7 @@ impl Finder<'_> {
 
     fn keeper(&self, clause: usize) -> Option<Keeper> {
         let c = &self.body.clauses[clause];
-        if !matches!(c.kind, Protection::Catch(_) | Protection::Filter(_)) {
+        if !matches!(c.kind, Protection::Catch(_) | Protection::Filter(..)) {
             return None;
         }
         let mut blocks = self.blocks.range(c.handler.0..c.handler.1).map(|b| b.1);
@@ -368,7 +368,14 @@ impl Finder<'_> {
         let first = self.keeper(clause)?;
         let (number, _) = first.number?;
         let all: Vec<(usize, Keeper)> = (0..self.body.clauses.len()).filter(|i| self.body.clauses[*i].body == body).filter_map(|i| Some((i, self.keeper(i)?))).filter(|(_, k)| k.next == first.next && k.number.is_some_and(|n| n.0 == number)).collect();
-        let other = self.decided(first.next, number, 0);
+        let mut other = self.decided(first.next, number, 0);
+        // A block that only jumps is not a place of its own.
+        while let Some(Block { stmts, end: End::Goto(t), .. }) = self.blocks.get(&other) {
+            if !stmts.is_empty() || *t <= other || self.limit(other, *t).is_none_or(|l| *t >= l) {
+                break;
+            }
+            other = *t;
+        }
         let mut starts: Vec<(usize, u32, Vec<VarId>)> = Vec::new();
         for (i, k) in &all {
             let start = self.decided(first.next, number, k.number?.1);
@@ -477,9 +484,9 @@ fn return_at_once(body: &Body, lifted: &mut Lifted, vars: &[Var]) {
 fn filters(body: &Body, lifted: &mut Lifted, vars: &mut Vec<Var>, own: &mut BTreeSet<VarId>) -> Filters {
     let mut out = Filters::new();
     for (i, c) in body.clauses.iter().enumerate() {
-        let Protection::Filter(start) = c.kind else { continue };
+        let Protection::Filter(start, end) = c.kind else { continue };
         let Some(caught) = lifted.caught.get(&start).copied() else { continue };
-        let range = start..c.handler.0;
+        let range = start..end;
         let mut names = vec![caught];
         let mut ty = None;
         for (v, value) in lifted.blocks.range(range.clone()).flat_map(|b| &b.1.stmts).filter_map(filled) {
@@ -496,7 +503,7 @@ fn filters(body: &Body, lifted: &mut Lifted, vars: &mut Vec<Var>, own: &mut BTre
         names.drain(..first);
         let (Some(last), Some(ty)) = (names.iter().copied().rfind(in_code), ty) else { continue };
         let elsewhere = lifted.blocks.iter().filter(|(at, _)| !range.contains(at)).flat_map(|b| &b.1.stmts).filter_map(filled).any(|f| f.0 == last && f.1.kind != Kind::Null);
-        let new = if elsewhere || vars[last].ty != ty {
+        let new = if elsewhere || vars[last].ty != ty || !matches!(vars[last].origin, Origin::Local(_)) {
             vars.push(Var { origin: Origin::Local(usize::MAX), ty: ty.clone(), shared: false, pinned: false, captured: false, temporary: false, name: None, names: Vec::new() });
             own.insert(vars.len() - 1);
             vars.len() - 1
@@ -528,7 +535,13 @@ pub fn protect(body: &mut Body, lifted: &mut Lifted, vars: &mut Vec<Var>, own: &
     let mut clause = 0;
     while clause < body.clauses.len() {
         let f = Finder { filters: &filters, body, blocks: &lifted.blocks, caught: &lifted.caught, defs: values(lifted) };
-        let Some(change) = f.catches(clause).or_else(|| f.finally(clause)) else {
+        let ch = f.catches(clause).or_else(|| f.finally(clause));
+        if std::env::var("DBGW").is_ok() {
+            if clause == 0 { for (at, b) in &lifted.blocks { eprintln!("  {at:x} {:?} {:x?}", b.stmts.iter().filter_map(filled).map(|f| (f.0, match &f.1.kind { Kind::Int(n) => format!("#{n}"), Kind::Var(v) => format!("v{v}"), Kind::Cast(c) | Kind::As(c) => format!("cast {:?}", if let Kind::Var(v) = c.kind { v } else { 999 }), _ => "?".into() })).collect::<Vec<_>>(), b.end.exits()); } }
+            eprintln!("clause {clause} {:x?} {:?}: {}", (body.clauses[clause].body, body.clauses[clause].handler), body.clauses[clause].kind, ch.is_some());
+            if let Some(c) = &ch { eprintln!("   {:x?} ends {:x?} caught {:x?}", c.clauses, c.ends.iter().map(|e| (e.0, e.1.exits())).collect::<Vec<_>>(), c.caught); }
+        }
+        let Some(change) = ch else {
             clause += 1;
             continue;
         };
@@ -582,5 +595,6 @@ pub fn protect(body: &mut Body, lifted: &mut Lifted, vars: &mut Vec<Var>, own: &
         }
         remove_unreachable(lifted);
         clause += 1;
-    }    return_at_once(body, lifted, vars);
+    }
+    return_at_once(body, lifted, vars);
 }

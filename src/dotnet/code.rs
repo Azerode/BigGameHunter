@@ -50,8 +50,8 @@ pub struct Insn {
 pub enum Protection {
     /// A row of a table with the type of the exception.
     Catch(u32),
-    /// Place of the code that decides.
-    Filter(u32),
+    /// Start and end of the code that decides.
+    Filter(u32, u32),
     Finally,
     Fault,
 }
@@ -271,7 +271,7 @@ fn clause(bytes: &[u8], at: usize, wide: bool) -> Clause {
     let last = n(if wide { 20 } else { 8 }, 4);
     let kind = match flags & 7 {
         0 => Protection::Catch(last),
-        1 => Protection::Filter(last),
+        1 => Protection::Filter(last, parts[2]),
         2 => Protection::Finally,
         _ => Protection::Fault,
     };

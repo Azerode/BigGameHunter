@@ -351,7 +351,7 @@ impl Machine<'_, '_, '_> {
                 self.lifted.blocks.get_mut(at).unwrap().end = End::Goto(no);
             }
         }
-        self.straighten(BOTH);
+        self.straighten(-1);
         self.shorten(&waited);
         // What the end of the method frees.
         let mut blocks = std::mem::take(&mut self.lifted.blocks);
@@ -531,7 +531,7 @@ impl Machine<'_, '_, '_> {
             // An answer to an exception starts inside the same `try` as what it protects.
             for c in &self.body.clauses {
                 if let Some(state) = out.get(&(0, c.body.0, 0)).copied() {
-                    let filter = if let Protection::Filter(f) = c.kind { Some(f) } else { None };
+                    let filter = if let Protection::Filter(f, _) = c.kind { Some(f) } else { None };
                     waiting.extend(filter.into_iter().chain([c.handler.0]).map(|h| ((0, h, 0), state)).filter(|(k, _)| !out.contains_key(k) && pieces.contains_key(k)));
                 }
             }
@@ -566,7 +566,7 @@ impl Machine<'_, '_, '_> {
                 return Err("a protected part without code");
             }
             let kind = match c.kind {
-                Protection::Filter(f) => Protection::Filter(*number.get(&(unit, f, 0)).ok_or("a filter without code")?),
+                Protection::Filter(f, _) => Protection::Filter(*number.get(&(unit, f, 0)).ok_or("a filter without code")?, handler.0),
                 kind => kind,
             };
             out.push(Clause { kind, body, handler });
@@ -913,7 +913,7 @@ impl Machine<'_, '_, '_> {
                 }
             }
             let place = at & !AGAIN;
-            let answers = self.body.clauses.iter().filter(|c| (c.body.0..c.body.1).contains(&place)).flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f) = c.kind { Some(f) } else { None }]).flatten();
+            let answers = self.body.clauses.iter().filter(|c| (c.body.0..c.body.1).contains(&place)).flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f, _) = c.kind { Some(f) } else { None }]).flatten();
             let next: Vec<u32> = if stopped { answers.collect() } else { b.end.exits().into_iter().chain(answers).collect() };
             waiting.extend(next.into_iter().filter(|t| self.lifted.blocks.contains_key(t) && seen.insert(*t)).map(|t| (t, 0)));
         }

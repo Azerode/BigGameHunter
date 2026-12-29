@@ -103,7 +103,7 @@ impl Flow<'_> {
     /// Clauses that protect the same range and are written together.
     fn group(&self, clause: usize, inside: &[usize]) -> Vec<usize> {
         let c = &self.body.clauses;
-        let is_catch = |i: usize| matches!(c[i].kind, Protection::Catch(_) | Protection::Filter(_));
+        let is_catch = |i: usize| matches!(c[i].kind, Protection::Catch(_) | Protection::Filter(..));
         let same = (0..c.len()).filter(|i| c[*i].body == c[clause].body && !inside.iter().any(|p| p / 3 == *i));
         if is_catch(clause) { same.filter(|i| is_catch(*i)).collect() } else { vec![clause] }
     }
@@ -289,7 +289,7 @@ impl Flow<'_> {
                     let var = self.caught.get(&c.handler.0).copied();
                     catches.push(Catch { ty: var.map(|v| self.vars[v].ty.clone()), var, when: None, body: self.level(&answer, c.handler.0, around) });
                 }
-                Protection::Filter(at) => {
+                Protection::Filter(at, _) => {
                     let mut var = self.caught.get(&c.handler.0).copied();
                     let code = self.level(&with(i * 3 + 2), at, Around::default());
                     let asked = self.caught.get(&at).copied();
