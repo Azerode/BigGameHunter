@@ -2,6 +2,7 @@
 
 use super::hidden::local_name;
 use super::names::{bare, valid};
+use super::tuples::PARTS;
 use crate::dotnet::signature::Type;
 use crate::dotnet::tree::*;
 use crate::dotnet::Assembly;
@@ -53,6 +54,7 @@ fn in_expr(e: &Expr, v: Wanted) -> First {
                 First::Nothing
             }
         }
+        Kind::Assign(place, value) if matches!(place.kind, Kind::Helper(PARTS, _)) => then(in_expr(value, v), || in_expr(place, v)),
         Kind::Both(a, b) if when_true(a, v) == First::Written => in_expr(a, v),
         Kind::Both(a, b) | Kind::Either(a, b) | Kind::OrElse(a, b) | Kind::Unless(a, b) => then(in_expr(a, v), || if in_expr(b, v) == First::Read { First::Read } else { First::Nothing }),
         Kind::Choose(three) => then(in_expr(&three[0], v), || either([in_expr(&three[1], v), in_expr(&three[2], v)])),

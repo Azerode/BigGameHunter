@@ -275,6 +275,47 @@ pub fn mark(ty: &mut Type, flags: &mut dyn Iterator<Item = bool>) {
     }
 }
 
+/// Gives their names to values that go together, as an attribute lists them:
+/// those of one type first, then those of the types inside.
+fn name_parts(a: &Assembly, ty: &mut Type, names: &mut dyn Iterator<Item = Option<String>>) {
+    match ty {
+        Type::Named(id, args) => {
+            let (space, name, _) = a.names_of(*id);
+            if space == "System" && name.starts_with("ValueTuple`") {
+                // The last of eight has the others inside.
+                let mut own = args.len();
+                let mut rest = args.get(7);
+                while let Some(Type::Named(_, more)) = rest {
+                    own += more.len() - 1;
+                    rest = more.get(7);
+                }
+                let own: Vec<Option<String>> = names.take(own).collect();
+                args.set_names(own.into_iter().take(args.len()).collect());
+            }
+            args.iter_mut().for_each(|t| name_parts(a, t, names));
+        }
+        Type::Array(t, _) | Type::Ref(t) | Type::Pointer(t) => name_parts(a, t, names),
+        _ => {}
+    }
+}
+
+/// What the attributes of a declaration add to its type.
+struct Told {
+    dynamic: Option<Vec<bool>>,
+    names: Option<Vec<Option<String>>>,
+}
+
+impl Told {
+    fn add(self, a: &Assembly, ty: &mut Type) {
+        if let Some(flags) = self.dynamic {
+            mark(ty, &mut flags.into_iter());
+        }
+        if let Some(names) = self.names {
+            name_parts(a, ty, &mut names.into_iter());
+        }
+    }
+}
+
 impl Assembly<'_> {
     /// Whether the program uses this at all.
     fn has_sites(&self) -> bool {
@@ -321,54 +362,91 @@ impl Assembly<'_> {
         self.late = late;
     }
 
-    /// What the attribute says about something, for `mark`.
-    fn dynamic_parts(&self, table: u8, row: u32) -> Option<Vec<bool>> {
+    /// What the attributes say about the type of something.
+    fn told(&self, table: u8, row: u32) -> Option<Told> {
         use super::attributes::Value;
+        let of = |name: &str| self.has_attribute(table, row, "System.Runtime.CompilerServices", name);
+        let (is_dynamic, is_named) = (of("DynamicAttribute"), of("TupleElementNamesAttribute"));
+        if row == 0 || !is_dynamic && !is_named {
+            return None;
+        }
         let all = self.attributes(table, row);
-        let found = all.iter().find(|m| self.is(&m.made_by.owner, "System.Runtime.CompilerServices", "DynamicAttribute"))?;
-        Some(match found.values.first() {
+        let find = |name: &str| all.iter().find(|m| self.is(&m.made_by.owner, "System.Runtime.CompilerServices", name)).map(|m| m.values.first());
+        let dynamic = find("DynamicAttribute").map(|v| match v {
             Some(Value::List(_, items)) => items.iter().map(|v| matches!(v, Value::Bool(true))).collect(),
             _ => vec![true],
-        })
+        });
+        let names = find("TupleElementNamesAttribute").and_then(|v| match v {
+            Some(Value::List(_, items)) => Some(items.iter().map(|v| if let Value::Text(t) = v { Some(t.clone()) } else { None }).collect()),
+            _ => None,
+        });
+        Some(Told { dynamic, names })
     }
 
-    /// Finds the types that the source called `dynamic`.
-    pub(super) fn mark_dynamic(&mut self) {
-        if !self.library_types.iter().any(|t| t.name == "DynamicAttribute") {
+    /// Finds the types that the source called `dynamic`, and the names of the
+    /// values that go together.
+    pub(super) fn complete_types(&mut self) {
+        if !self.library_types.iter().any(|t| matches!(t.name.as_str(), "DynamicAttribute" | "TupleElementNamesAttribute")) {
             return;
         }
-        let parts = |a: &Self, table, row| a.dynamic_parts(table, row).map(Vec::into_iter);
         for i in 0..self.fields.len() {
-            if let Some(mut p) = parts(self, tables::FIELD, i as u32 + 1) {
-                mark(&mut self.fields[i].ty, &mut p);
+            if let Some(told) = self.told(tables::FIELD, i as u32 + 1) {
+                let mut ty = self.fields[i].ty.clone();
+                told.add(self, &mut ty);
+                self.fields[i].ty = ty;
             }
         }
         for i in 0..self.methods.len() {
             for n in 0..self.methods[i].signature.params.len() {
                 let row = self.methods[i].params.get(n).map_or(0, |p| p.row);
-                if let Some(mut p) = parts(self, tables::PARAM, row).filter(|_| row != 0) {
-                    mark(&mut self.methods[i].signature.params[n], &mut p);
+                if let Some(told) = self.told(tables::PARAM, row) {
+                    let mut ty = self.methods[i].signature.params[n].clone();
+                    told.add(self, &mut ty);
+                    self.methods[i].signature.params[n] = ty;
                 }
             }
             let row = self.methods[i].result.as_ref().map_or(0, |p| p.row);
-            if let Some(mut p) = parts(self, tables::PARAM, row).filter(|_| row != 0) {
-                mark(&mut self.methods[i].signature.returns, &mut p);
+            if let Some(told) = self.told(tables::PARAM, row) {
+                let mut ty = self.methods[i].signature.returns.clone();
+                told.add(self, &mut ty);
+                self.methods[i].signature.returns = ty;
             }
         }
+        // Each row gives one interface to a type, in the order of its list.
+        let mut before: BTreeMap<usize, usize> = BTreeMap::new();
+        for row in 1..=self.tables.count(tables::INTERFACE) {
+            let owner = (self.tables.cell(tables::INTERFACE, row, 0) as usize).wrapping_sub(1);
+            let n = before.entry(owner).or_insert(0);
+            let known = self.types.get(owner).and_then(|t| t.interfaces.get(*n)).cloned();
+            *n += 1;
+            if let (Some(told), Some(mut ty)) = (self.told(tables::INTERFACE, row), known) {
+                told.add(self, &mut ty);
+                self.types[owner].interfaces[*n - 1] = ty;
+            }
+        }
+        // What answers for an interface names it again.
+        for t in &mut self.types {
+            t.overrides.iter_mut().for_each(|o| t.interfaces.iter().for_each(|i| drop(o.1.owner.learn(i))));
+        }
         for t in 0..self.types.len() {
-            if let Some(mut p) = parts(self, tables::TYPE_DEF, t as u32 + 1) {
-                if let Some(base) = &mut self.types[t].base {
-                    mark(base, &mut p);
-                }
+            if let (Some(told), Some(mut base)) = (self.told(tables::TYPE_DEF, t as u32 + 1), self.types[t].base.clone()) {
+                told.add(self, &mut base);
+                self.types[t].base = Some(base);
             }
             for n in 0..self.types[t].properties.len() {
-                if let Some(mut p) = parts(self, tables::PROPERTY, self.types[t].properties[n].row) {
-                    mark(&mut self.types[t].properties[n].signature.returns, &mut p);
+                let p = &self.types[t].properties[n];
+                if let Some(told) = self.told(tables::PROPERTY, p.row) {
+                    let mut ty = p.signature.returns.clone();
+                    told.add(self, &mut ty);
+                    self.types[t].properties[n].signature.returns = ty;
                 }
             }
             for n in 0..self.types[t].events.len() {
-                if let Some(mut p) = parts(self, tables::EVENT, self.types[t].events[n].row) {
-                    mark(&mut self.types[t].events[n].ty, &mut p);
+                let e = &self.types[t].events[n];
+                if let Some(told) = self.told(tables::EVENT, e.row) {
+                    let mut ty = e.ty.clone();
+                    told.add(self, &mut ty);
+                    self.types[t].events[n].ty = ty;
                 }
             }
         }

@@ -2,6 +2,8 @@
 
 use super::tables::{self, compressed, Row};
 use std::collections::BTreeSet;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 /// A class, structure, interface or enumeration: its place in the program, or
 /// in the list of those that it takes from libraries.
@@ -9,6 +11,73 @@ use std::collections::BTreeSet;
 pub enum TypeId {
     Own(usize),
     Library(usize),
+}
+
+/// What a generic type receives. Several values together can also have a name
+/// each, that the intermediate code does not know: only declarations tell them.
+/// So types with other names are still equal.
+#[derive(Debug, Clone, Default)]
+pub struct Args {
+    types: Vec<Type>,
+    names: Option<Arc<Vec<Option<String>>>>,
+}
+
+impl Args {
+    /// The same names for other types.
+    fn with(&self, types: Vec<Type>) -> Args {
+        Args { types, names: self.names.clone() }
+    }
+
+    /// The name of one of the values.
+    pub fn name(&self, n: usize) -> Option<&str> {
+        self.names.as_ref()?.get(n)?.as_deref()
+    }
+
+    pub fn is_named(&self) -> bool {
+        self.names.is_some()
+    }
+
+    pub fn set_names(&mut self, names: Vec<Option<String>>) {
+        self.names = names.iter().any(Option::is_some).then(|| Arc::new(names));
+    }
+}
+
+impl Deref for Args {
+    type Target = Vec<Type>;
+
+    fn deref(&self) -> &Vec<Type> {
+        &self.types
+    }
+}
+
+impl DerefMut for Args {
+    fn deref_mut(&mut self) -> &mut Vec<Type> {
+        &mut self.types
+    }
+}
+
+impl From<Vec<Type>> for Args {
+    fn from(types: Vec<Type>) -> Args {
+        Args { types, names: None }
+    }
+}
+
+impl FromIterator<Type> for Args {
+    fn from_iter<I: IntoIterator<Item = Type>>(all: I) -> Args {
+        Args::from(all.into_iter().collect::<Vec<Type>>())
+    }
+}
+
+impl PartialEq for Args {
+    fn eq(&self, other: &Args) -> bool {
+        self.types == other.types
+    }
+}
+
+impl std::hash::Hash for Args {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.types.hash(state);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -36,7 +105,7 @@ pub enum Type {
     Dynamic,
     /// What `__makeref` gives.
     Reference,
-    Named(TypeId, Vec<Type>),
+    Named(TypeId, Args),
     /// A parameter of a generic type, and one of a generic method.
     Var(u32),
     MethodVar(u32),
@@ -161,12 +230,37 @@ impl Type {
         match self {
             Type::Var(n) => of_type.get(*n as usize).unwrap_or(self).clone(),
             Type::MethodVar(n) => of_method.get(*n as usize).unwrap_or(self).clone(),
-            Type::Named(id, args) => Type::Named(*id, args.iter().map(|a| a.with(of_type, of_method)).collect()),
+            Type::Named(id, args) => Type::Named(*id, args.with(args.iter().map(|a| a.with(of_type, of_method)).collect())),
             Type::Array(t, rank) => Type::Array(again(t), *rank),
             Type::Ref(t) => Type::Ref(again(t)),
             Type::Pointer(t) => Type::Pointer(again(t)),
             Type::Function(s) => Type::Function(Box::new(s.with(of_type, of_method))),
             other => other.clone(),
+        }
+    }
+
+    /// Whether something in the type has names for its values.
+    pub fn is_named(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |t| found |= matches!(t, Type::Named(_, args) if args.is_named()));
+        found
+    }
+
+    /// Takes the names of the same type elsewhere, where this one has none.
+    /// Whether something changed.
+    pub fn learn(&mut self, other: &Type) -> bool {
+        match (self, other) {
+            (Type::Named(a, x), Type::Named(b, y)) if a == b && x.len() == y.len() => {
+                let mut changed = false;
+                if x.names.is_none() && y.names.is_some() {
+                    x.names = y.names.clone();
+                    changed = true;
+                }
+                x.iter_mut().zip(y.iter()).fold(changed, |c, (x, y)| x.learn(y) | c)
+            }
+            (Type::Array(a, m), Type::Array(b, n)) if m == n => a.learn(b),
+            (Type::Ref(a), Type::Ref(b)) | (Type::Pointer(a), Type::Pointer(b)) => a.learn(b),
+            _ => false,
         }
     }
 
@@ -329,7 +423,7 @@ impl<'a> Reader<'a> {
                 let Type::Named(id, _) = base else { return None };
                 let count = self.number()?;
                 let args: Option<Vec<Type>> = (0..count.min(256)).map(|_| self.read()).collect();
-                Type::Named(id, args?)
+                Type::Named(id, Args::from(args?))
             }
             0x16 => Type::Reference,
             0x18 => Type::I,

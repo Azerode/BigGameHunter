@@ -1,6 +1,6 @@
 //! Attributes and constants: values that the tables keep in a compact form.
 
-use super::signature::{Type, TypeId};
+use super::signature::{Args, Type, TypeId};
 use super::tables::{self, compressed, number, Row};
 use super::{Assembly, MethodRef};
 
@@ -100,7 +100,7 @@ impl Assembly<'_> {
         if let Some(p) = super::signature::primitive(space, last) {
             return Some(p);
         }
-        own.chain(library).find(|id| self.names_of(*id).1 == last && self.first_title(*id) == name).map(|id| Type::Named(id, Vec::new()))
+        own.chain(library).find(|id| self.names_of(*id).1 == last && self.first_title(*id) == name).map(|id| Type::Named(id, Args::default()))
     }
 
     fn value(&self, bytes: &mut &[u8], t: &Type) -> Option<Value> {

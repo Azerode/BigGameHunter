@@ -32,7 +32,7 @@ pub mod whole;
 use crate::image::{Arch, Image};
 use code::Body;
 use names::LocalName;
-use signature::{Names, Reader, Signature, Type, TypeId};
+use signature::{Args, Names, Reader, Signature, Type, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tables::{Header, Row, Tables};
 
@@ -216,7 +216,7 @@ impl Names for Known<'_> {
             return Type::Unknown;
         }
         let text = |column| self.tables.text(tables::TYPE_DEF, row.row, column);
-        signature::primitive(&text(2), &text(1)).unwrap_or(Type::Named(TypeId::Own(row.row as usize - 1), Vec::new()))
+        signature::primitive(&text(2), &text(1)).unwrap_or(Type::Named(TypeId::Own(row.row as usize - 1), Args::default()))
     }
 
     fn spec(&self, row: u32) -> &[u8] {
@@ -271,7 +271,7 @@ impl<'a> Assembly<'a> {
         if out.types.is_empty() {
             return Err("this .NET program has no types".into());
         }
-        out.mark_dynamic();
+        out.complete_types();
         out.find_values();
         out.find_described();
         let entry = Row::of_token(entry);
@@ -782,7 +782,7 @@ fn library_types(t: &Tables) -> (Vec<LibraryType>, Vec<Type>) {
                 Some(Row { table: tables::ASSEMBLY_REF, row }) => (None, t.text(tables::ASSEMBLY_REF, row, 6)),
                 Some(Row { table: tables::MODULE, .. }) => {
                     if let Some(i) = own.get(&(space.clone(), name.clone())) {
-                        rows[r as usize - 1] = Some(Type::Named(TypeId::Own(*i), Vec::new()));
+                        rows[r as usize - 1] = Some(Type::Named(TypeId::Own(*i), Args::default()));
                         continue;
                     }
                     (None, String::new())
@@ -799,7 +799,7 @@ fn library_types(t: &Tables) -> (Vec<LibraryType>, Vec<Type>) {
                 out.push(LibraryType { library, ..key });
                 out.len() - 1
             });
-            rows[r as usize - 1] = Some(Type::Named(TypeId::Library(index), Vec::new()));
+            rows[r as usize - 1] = Some(Type::Named(TypeId::Library(index), Args::default()));
         }
     }
     (out, rows.into_iter().map(|t| t.unwrap_or(Type::Unknown)).collect())

@@ -241,16 +241,17 @@ impl<'a, 'b> Hidden<'a, 'b> {
     fn translate(&self, method: usize, lifted: &mut Lifted, vars: &mut [Var]) -> Result<(), Refused> {
         let a = self.a;
         let (m, root) = (&a.methods[method], &a.methods[self.root]);
+        let is_local = is_local(a, method);
         let common = a.types[root.owner].generics.len();
         let count = a.types[m.owner].generics.len();
-        if m.generics.len() > root.generics.len() || count > common + root.generics.len() {
+        if m.generics.len() > root.generics.len() && !is_local || count > common + root.generics.len() {
             return Err("a generic function inside a method");
         }
         if count <= common {
             return Ok(());
         }
-        let of_type: Vec<Type> = (0..count).map(|i| if i < common { Type::Var(i as u32) } else { Type::MethodVar((i - common) as u32) }).collect();
-        let to = |t: &mut Type| *t = t.with(&of_type, &[]);
+        let (of_type, of_method) = Hidden::generics(a, self.root, method);
+        let to = |t: &mut Type| *t = t.with(&of_type, &of_method);
         vars.iter_mut().for_each(|v| to(&mut v.ty));
         for b in lifted.blocks.values_mut() {
             b.stmts.iter_mut().chain(b.end.expr_mut()).for_each(|e| each_type(e, &to));
@@ -539,10 +540,24 @@ impl<'a, 'b> Hidden<'a, 'b> {
     /// The signature of a method taken out of another one, in the terms of
     /// that one.
     pub fn signature(a: &Assembly, root: usize, method: usize) -> Signature {
+        let (of_type, of_method) = Hidden::generics(a, root, method);
+        a.methods[method].signature.with(&of_type, &of_method)
+    }
+
+    /// What the generic types of a method taken out of another one are there:
+    /// those of its class, then its own, which come after those of the other.
+    pub fn generics(a: &Assembly, root: usize, method: usize) -> (Vec<Type>, Vec<Type>) {
         let common = a.types[a.methods[root].owner].generics.len();
         let count = a.types[a.methods[method].owner].generics.len();
-        let of_type: Vec<Type> = (0..count).map(|i| if i < common { Type::Var(i as u32) } else { Type::MethodVar((i - common) as u32) }).collect();
-        a.methods[method].signature.with(&of_type, &[])
+        let of_type = (0..count).map(|i| if i < common { Type::Var(i as u32) } else { Type::MethodVar((i - common) as u32) }).collect();
+        let before = count.saturating_sub(common);
+        (of_type, (0..a.methods[method].generics.len()).map(|n| Type::MethodVar((n + before) as u32)).collect())
+    }
+
+    /// The generic types that a function inside a method has for itself: the
+    /// number of the first one, in its list.
+    pub fn first_generic(a: &Assembly, root: usize, method: usize) -> usize {
+        if a.methods[method].owner == a.methods[root].owner { a.methods[root].generics.len() } else { 0 }
     }
 }
 

@@ -1,7 +1,8 @@
 //! The code of a method, from its instructions to its statements.
 
 use super::coerce::Typer;
-use super::late;
+use super::declare::Declarer;
+use super::{late, tuples};
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
@@ -139,6 +140,7 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
     }
     h.place_locals(&mut stmts);
     late::restore(&mut stmts, &mut h.vars);
+    tuples::restore(h.a, &mut stmts, &mut h.vars);
     let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), is_async, ..Code::default() };
     if h.a.methods[method].name == ".ctor" {
         take_first(h.a, &mut code, &mut stmts);
@@ -908,6 +910,21 @@ impl<'p, 'a> Writer<'p, 'a> {
         }
     }
 
+    /// The variables that the values of a list go in, when its code starts by
+    /// taking each one apart and never needs it whole.
+    fn item_parts(&self, v: VarId, body: &[Stmt]) -> Option<String> {
+        let (Stmt::Do(e), rest) = body.split_first()? else { return None };
+        let (value, places) = tuples::apart(e)?;
+        let mut value = value;
+        while let Kind::Address(p) | Kind::Given(p) | Kind::Deref(p) = &value.kind {
+            value = p;
+        }
+        let mut others = BTreeSet::new();
+        mentioned_in(rest, &mut others);
+        let fresh = places.iter().all(|p| matches!(&p.kind, Kind::Fresh(_)) || matches!(&p.kind, Kind::Given(p) if matches!(p.kind, Kind::Fresh(_))));
+        (value.kind == Kind::Var(v) && fresh && !others.contains(&v)).then(|| format!("({})", places.iter().map(|p| self.p.part(p)).collect::<Vec<_>>().join(", ")))
+    }
+
     /// An expression as a statement.
     fn action(&self, e: &Expr) -> String {
         if let Kind::Unless(object, access) = &e.kind {
@@ -915,9 +932,10 @@ impl<'p, 'a> Writer<'p, 'a> {
                 return format!("if ({test}) {text};");
             }
         }
-        let text = self.p.text(e);
+        let text = self.p.parts(e).unwrap_or_else(|| self.p.text(e));
         let is_statement = match &e.kind {
             Kind::Unless(_, access) => matches!(access.kind, Kind::Call(_)),
+            _ if tuples::apart(e).is_some() => true,
             Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. } | Kind::New(..) | Kind::CallPointer(..) => true,
             Kind::Call(c) => c.object.is_some() || !c.method.name.starts_with("op_") && !text.starts_with("typeof(") && !(c.method.name == "Concat" && !text.ends_with(')')),
             Kind::Helper(..) => e.ty == Type::Void,
@@ -1020,7 +1038,11 @@ impl<'p, 'a> Writer<'p, 'a> {
             }
             Stmt::Foreach(v, e, body) => {
                 let (e, before) = awaited(e);
-                let text = format!("{before}foreach ({} {} in {})", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v], self.p.text(e));
+                let (item, body) = match self.item_parts(*v, body) {
+                    Some(parts) => (parts, &body[1..]),
+                    None => (format!("{} {}", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v]), &body[..]),
+                };
+                let text = format!("{before}foreach ({item} in {})", self.p.text(e));
                 self.head(text, e, out);
                 self.block(body, out);
             }
@@ -1072,6 +1094,12 @@ impl<'p, 'a> Writer<'p, 'a> {
         let root = self.p.scope.method.unwrap_or(l.method);
         let signature = Hidden::signature(a, root, l.method);
         let own = MethodRef { owner: Type::Unknown, name: m.name.clone(), signature: signature.clone(), args: Vec::new(), own: Some(l.method) };
+        let before = self.p.names.inside.replace(Some(l.method));
+        let mut generics = m.generics[Hidden::first_generic(a, root, l.method).min(m.generics.len())..].to_vec();
+        let (of_type, of_method) = Hidden::generics(a, root, l.method);
+        generics.iter_mut().flat_map(|g| &mut g.constraints).for_each(|t| *t = t.with(&of_type, &of_method));
+        let constraints = Declarer::constraints(a, &generics, 0, self.p);
+        let generics = if generics.is_empty() { String::new() } else { format!("<{}>", generics.iter().map(|g| valid(&g.name)).collect::<Vec<_>>().join(", ")) };
         let params: Vec<String> = l
             .params
             .iter()
@@ -1084,10 +1112,11 @@ impl<'p, 'a> Writer<'p, 'a> {
         let name = self.p.local_names.and_then(|n| n.get(&l.method)).cloned().unwrap_or_default();
         out.space();
         let word = if l.is_async { "async " } else { "" };
-        out.push(&format!("{word}{} {name}({})", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
+        out.push(&format!("{word}{} {name}{generics}({}){constraints}", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
         out.open();
         Writer::new(self.p, l.addr).code(&l.body, out);
         out.close("");
+        self.p.names.inside.set(before);
     }
 
     fn conditional(&mut self, s: &Stmt, before: &str, out: &mut Lines) {

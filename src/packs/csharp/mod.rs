@@ -16,6 +16,7 @@ mod names;
 mod print;
 mod record;
 mod sugar;
+mod tuples;
 mod waits;
 
 use super::{Detection, ManagedPack, Manifest};

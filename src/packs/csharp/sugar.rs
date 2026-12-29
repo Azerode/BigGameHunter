@@ -2,6 +2,7 @@
 //! `lock`.
 
 use super::body::all_uses;
+use super::hidden::move_vars;
 use crate::dotnet::signature::{Type, TypeId};
 use crate::dotnet::tree::*;
 use crate::dotnet::Assembly;
@@ -144,6 +145,14 @@ fn replace_one(code: &mut [Stmt], is: &dyn Fn(&Expr) -> bool, by: Expr) -> bool 
     true
 }
 
+/// Uses another variable instead of one.
+fn rename(code: &mut [Stmt], from: VarId, to: VarId) {
+    for s in code {
+        s.exprs_mut().into_iter().for_each(|e| move_vars(e, &|v| if v == from { to } else { v }));
+        s.blocks_mut().into_iter().for_each(|b| rename(b, from, to));
+    }
+}
+
 /// Gives `flag` and the object to `Monitor.Enter`.
 fn enters(s: &Stmt) -> Option<&[Expr]> {
     match s {
@@ -179,9 +188,22 @@ impl Sugar<'_, '_, '_> {
         if !waits && !self.disposes(finally, r, false) || lends(body, r) {
             return false;
         }
-        if count(&code[i..i + 2], r) != self.times[r] {
-            return false;
-        }
+        let here = count(&code[i..i + 2], r);
+        let walks = asked(value, if waits { "GetAsyncEnumerator" } else { "GetEnumerator" }).is_some();
+        let r = match () {
+            _ if here == self.times[r] => r,
+            // Compilers use one variable for several loops. Once freed, nobody
+            // reads it before it has another value.
+            _ if walks && self.a.is_value(&self.vars[r].ty) == Some(true) && !self.vars[r].captured && self.vars[r].name.is_none() => {
+                self.vars.push(self.vars[r].clone());
+                self.times[r] -= here;
+                self.times.push(here);
+                let new = self.vars.len() - 1;
+                rename(&mut code[i..i + 2], r, new);
+                new
+            }
+            _ => return false,
+        };
         let Stmt::Try { body, .. } = code.remove(i + 1) else { unreachable!() };
         let value = into_value(std::mem::replace(&mut code[i], Stmt::Break));
         code[i] = match self.each(r, value, body, waits) {
