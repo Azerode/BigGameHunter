@@ -127,8 +127,12 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 
 ### C# programs
 
-- [ ] **P1** Forms that stay longer than what was written: methods that are both `async` and `yield`, `await` inside `catch` and `finally`, `switch` on texts, patterns, `var (a, b) = …`, names of the elements of tuples, queries with `from` and `select`, generic functions inside methods
-- [ ] **P1** About 1 method in 130 of the libraries of .NET still uses `goto`, and 9 of 110,644 are not complete. They say so
+- [ ] **P1** About 1 method in 135 of the libraries of .NET still uses `goto`, and 9 of 110,531 are not complete. They say so
+- [ ] **P2** Forms that stay longer than what was written: a `switch` on types comes back as several `if (x is Circle circle)`, `switch` expressions and patterns on properties or lists as plain tests, `x == y` between tuples as one test for each value
+- [ ] **P2** Queries with `from` and `select` come back as calls: `.Where(p => p.Age > 20).Select(…)`. They do the same
+- [ ] **P2** Text made from values of a generic type (`"" + value`) shows the test for `null` that the compiler adds
+- [ ] **P3** `switch` on more than 6 texts in programs built with Mono: a dictionary appears instead
+- [ ] **P3** Names of the elements of tuples: only declarations have them. A local variable that nothing named gives a value to keeps `Item1` and `Item2`
 - [ ] **P2** Windows: styles and other lists of resources of WPF that are in a file without a class, windows of Avalonia, MAUI and WinUI, and Windows Forms whose controls are made in a loop
 - [ ] **P2** Window: choosing another library inside a program published as a single file. `--inside NAME` does it from the command line
 - [ ] **P2** Programs compiled in advance to machine code (Native AOT) are shown as C

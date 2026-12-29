@@ -165,7 +165,11 @@ fn known(a: &Assembly, e: &Expr) -> Option<Type> {
 fn learn_args(a: &Assembly, m: &mut MethodRef, args: &mut [Expr]) {
     fn join(open: &Type, actual: &Type, out: &mut [Type]) {
         match (open, actual) {
-            (Type::MethodVar(n), t) => drop(out.get_mut(*n as usize).map(|o| o.learn(t))),
+            (Type::MethodVar(n), t) => {
+                if let Some(o) = out.get_mut(*n as usize) {
+                    o.learn(t);
+                }
+            }
             (Type::Ref(a), Type::Ref(b)) | (Type::Array(a, _), Type::Array(b, _)) => join(a, b, out),
             // `IEnumerable<T>` and `List<T>` have the same parameter.
             (Type::Named(_, a), Type::Named(_, b)) if a.len() == b.len() => a.iter().zip(b.iter()).for_each(|(a, b)| join(a, b, out)),
@@ -183,14 +187,18 @@ fn learn_args(a: &Assembly, m: &mut MethodRef, args: &mut [Expr]) {
             let takes = &a.methods[l.method].signature.params;
             f.iter().zip(takes).for_each(|(open, t)| join(open, t, &mut given));
             if let (Some(Type::MethodVar(n)), Some(Stmt::Return(Some(e), _))) = (f.last(), l.body.last()) {
-                given.get_mut(*n as usize).map(|o| o.learn(&e.ty));
+                if let Some(o) = given.get_mut(*n as usize) {
+                    o.learn(&e.ty);
+                }
             }
         }
     }
     // The other way, for what is written there.
     for (open, e) in m.signature.params.iter().zip(args) {
         if let (Type::MethodVar(n), Kind::New(..)) = (open, &e.kind) {
-            given.get(*n as usize).map(|t| e.ty.learn(t));
+            if let Some(t) = given.get(*n as usize) {
+                e.ty.learn(t);
+            }
         }
     }
     m.args = given;

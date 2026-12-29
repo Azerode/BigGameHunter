@@ -22,7 +22,7 @@ fn build(test: &str, name: &str) -> Option<PathBuf> {
 
 /// The programs of the tests, and whether the compiler of Mono knows enough of
 /// the language for them.
-const PROGRAMS: [(&str, bool); 11] = [
+const PROGRAMS: [(&str, bool); 15] = [
     ("Flow", true),
     ("Values", true),
     ("Objects", true),
@@ -34,6 +34,10 @@ const PROGRAMS: [(&str, bool); 11] = [
     ("Made", false),
     ("Modern", false),
     ("Dynamic", false),
+    ("Long", false),
+    ("Waits", false),
+    ("Tuples", false),
+    ("Patterns", false),
 ];
 
 /// How to compile a program.
@@ -173,6 +177,17 @@ fn sources_read_as_they_were_written() {
             ".Where(x => x.Odd)",
         ]),
         ("Local", &["foreach (int ", ".Where("]),
+        ("Long", &["switch (", "case \"red\":", "await foreach (int ", "is Circle "]),
+        ("Waits", &["throw;", "yield break;", "await using (", " when (", "finally\n"]),
+        ("Tuples", &[
+            "(int min, int max) = Shop.Limits(all);",
+            "(a[i], a[j]) = (a[j], a[i]);",
+            "foreach ((string text, int num) in d)",
+            "public List<(string key, double value)> rows",
+            "p => p.at > 0",
+            ".Limits(all).max",
+        ]),
+        ("Patterns", &[" is int num", " is Circle ", " Largest<T>(T a, T b) where T : IComparable<T>", "T Choose<K>(K x, K y) where K : T"]),
     ] {
         for release in [true, false] {
             let program = dir.join(format!("{name}-{release}.exe"));

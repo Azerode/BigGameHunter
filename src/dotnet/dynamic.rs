@@ -426,7 +426,7 @@ impl Assembly<'_> {
         }
         // What answers for an interface names it again.
         for t in &mut self.types {
-            t.overrides.iter_mut().for_each(|o| t.interfaces.iter().for_each(|i| drop(o.1.owner.learn(i))));
+            t.overrides.iter_mut().for_each(|o| t.interfaces.iter().for_each(|i| _ = o.1.owner.learn(i)));
         }
         for t in 0..self.types.len() {
             if let (Some(told), Some(mut base)) = (self.told(tables::TYPE_DEF, t as u32 + 1), self.types[t].base.clone()) {
