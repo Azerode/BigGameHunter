@@ -268,6 +268,9 @@ pub struct Told {
     /// Nothing but its code tells what the functions of the included library
     /// receive and return.
     pub silent_library: bool,
+    /// Functions of the C library that are in the program, in a language that
+    /// includes them.
+    pub standard: BTreeSet<u64>,
     /// Where some functions keep the calls that they make before they return.
     pub postponed: BTreeMap<u64, Postponed>,
     /// Functions that the compiler added around a single call of the source.

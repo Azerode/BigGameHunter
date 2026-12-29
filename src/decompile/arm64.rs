@@ -514,7 +514,7 @@ impl Lifter<'_> {
             }
             Op::Return(_) => return Flow::Return,
             Op::Trap(..) => {
-                self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
+                self.intrinsic("bgh_trap", Vec::new());
                 return Flow::Stop;
             }
             Op::ThreadPointer { d } => self.set_general(d, 8, Expr::Thread(8)),

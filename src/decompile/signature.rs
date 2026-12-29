@@ -5,7 +5,7 @@ use crate::ctype::{CType, Prototype};
 use crate::image::{Abi, Held, Image, Received, Returned};
 use crate::objects::{is_variant, VARIANT_SIZE};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     /// A register location, see `ir::LOCATIONS`.
     Register(usize),

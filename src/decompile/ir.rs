@@ -243,13 +243,23 @@ pub const HIGH_HALF: u64 = 1 << 63;
 /// for results.
 pub const NO_RESULT: u64 = 1 << 62;
 
+/// Added to the tag of a call: what it left in a register that can hold anything
+/// after a call. Compilers never read it, but they can pass it on when the
+/// function that receives it does not need it.
+pub const UNSET: u64 = 1 << 61;
+
 /// Tag of the random value that guards the stack frame.
 pub const STACK_GUARD: u64 = 1;
 
 impl Expr {
     /// True when both expressions always have the same value.
     pub fn same_value(&self, other: &Expr) -> bool {
-        self == other && !self.any(&mut |e| matches!(e, Expr::Unknown(_, 0) | Expr::Call(_)))
+        self == other && !self.any(&mut |e| matches!(e, Expr::Unknown(_, 0) | Expr::Call(_)) || e.is_unset())
+    }
+
+    /// Only what a call left in a register.
+    pub fn is_unset(&self) -> bool {
+        matches!(self, Expr::Unknown(_, tag) if tag & UNSET != 0)
     }
 
     pub fn int(value: u64, size: u8) -> Expr {

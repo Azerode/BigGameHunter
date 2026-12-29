@@ -747,6 +747,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let foreign = certain || is_import;
                 for r in clobbered(abi) {
                     let first = if matches!(returns, Returns::Float(_)) { VECTOR } else { RAX as usize };
+                    let unset = Expr::Unknown(lifter.func.vars[r].size, insn.addr | UNSET);
                     let pair = second == Some(r) && !foreign && more.as_ref().is_none_or(|m| !m.is_empty());
                     if pair || own && (r != first || returns == Returns::Nothing) {
                         // The other results, and what the call leaves in the rest.
@@ -756,6 +757,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         };
                         let value = match extra {
                             Some(e) => lifter.result(insn.addr, e),
+                            None if more.is_some() => unset,
                             None => Expr::Unknown(lifter.func.vars[r].size, 0),
                         };
                         lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));
@@ -790,6 +792,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         // The tag tells which call may have produced a float.
                         _ if r == VECTOR => Expr::Unknown(8, insn.addr),
                         Returns::Nothing if r == RAX as usize => Expr::Unknown(abi.word(), insn.addr | NO_RESULT),
+                        _ if r != FLAGS => unset,
                         _ => Expr::Unknown(lifter.func.vars[r].size, 0),
                     };
                     lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));
@@ -1763,6 +1766,8 @@ struct Slot {
     reads: usize,
     /// Used like a plain variable: changed in place, compared, or a saved register.
     scalar: bool,
+    /// Holds a parameter, as it came.
+    received: bool,
     /// May be read before any direct write, so something else wrote it.
     outside: bool,
 }
@@ -1806,7 +1811,7 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
         stackargs::widen(func, &|k| escapes.contains_key(&k));
     }
     separate_arguments(func);
-    let slots = collect_slots(func, frame_end);
+    let slots = collect_slots(func, frame_end, cx.program.image.abi);
     let mut objects: Vec<StackObject> = Vec::new();
 
     // Slots accessed with overlapping ranges are kept in memory.
@@ -1861,7 +1866,10 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
         for (&k, s) in slots.range(start + 1..boundary) {
             let adjacent = direct > 0 && k == end;
             let member = s.outside || s.reads == 0 || (adjacent && !s.scalar);
-            if s.scalar && !s.outside || !member {
+            // Optimised code has no reason to keep a parameter that it never
+            // reads: whoever receives the object reads it.
+            let given = told.pairs && s.received && s.reads == 0 && adjacent;
+            if s.scalar && !s.outside && !given || !member {
                 stop = k;
                 break;
             }
@@ -2111,8 +2119,9 @@ fn indexed_bases(func: &Func) -> BTreeSet<i64> {
     indexed.into_iter().filter(|k| others.get(k) == Some(&0)).collect()
 }
 
-fn collect_slots(func: &Func, frame_end: i64) -> BTreeMap<i64, Slot> {
+fn collect_slots(func: &Func, frame_end: i64, abi: Abi) -> BTreeMap<i64, Slot> {
     let mut slots: BTreeMap<i64, Slot> = BTreeMap::new();
+    let arguments = int_registers(abi);
     // Temporaries that hold the value of a slot, and what was computed from it.
     let mut loaded: BTreeMap<VarId, i64> = BTreeMap::new();
     let mut derived: BTreeMap<VarId, i64> = BTreeMap::new();
@@ -2168,6 +2177,7 @@ fn collect_slots(func: &Func, frame_end: i64) -> BTreeMap<i64, Slot> {
                     if matches!(value, Expr::Var(v) if derived.get(v) == Some(k)) {
                         slot.scalar = true;
                     }
+                    slot.received |= id == 0 && entry_register(value).is_some_and(|r| arguments.contains(&r) && !changed.contains(&r));
                     // Saved registers and parameters.
                     if id == 0 && (entry_register(value).is_some_and(|r| !changed.contains(&r)) || matches!(value, Expr::Var(v) if saved.contains(v))) {
                         slot.scalar = true;

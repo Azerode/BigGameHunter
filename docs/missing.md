@@ -44,6 +44,7 @@ Priorities:
 - [ ] **P3** A type declared several times under the same name with different contents keeps only the largest one in PDB files
 - [ ] **P3** Programs optimised for size (`-Os`) are less complete on x64 and x86, about 82%: a register saved only to align the stack can look like a parameter or a result
 - [ ] **P3** Vectorised loops are correct but long
+- [ ] **P2** x64: the instructions on 256 bits (AVX), some of those on 128 bits (SSSE3, SSE4), `cpuid`, and `syscall` in programs without the C library are shown as comments
 - [ ] **P3** ARM64: the SVE and SME instructions of recent processors, half precision numbers, and ARM64EC programs
 - [ ] **P3** ARM64: atomic operations are shown as ordinary reads and writes
 - [ ] **P3** ARM64 programs for Windows were read but never run here, so only their logic was checked, from programs compiled for the test
@@ -98,7 +99,7 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 
 - [ ] **P1** Library: the code that the compiler copied from it into the program, such as adding to a list or to a map, stays there in full
 - [ ] **P1** Library: two variables of different types that share a place on the stack can appear as only one, with fields such as `text1.length` for the other
-- [ ] **P1** An object that receives a wrong class can give parameters that do not exist to a function: 28 functions of `Qt6Core.dll` then have an unknown value
+- [ ] **P1** An object that receives a wrong class can give parameters that do not exist to a function. Its callers then show `0 /* not set */` for them
 - [ ] **P1** Exceptions of 32-bit programs made by Visual C++: they keep their state in another way, so `try` and `catch` are not shown there
 - [ ] **P2** `new` of a class whose constructor was copied into its caller: it appears as `operator_new`, then what the constructor does. `new` of an array, of a list or of a number too. In programs of Visual C++ without symbols, that function has no name either. The test `if (p != NULL)` stays before `delete`
 - [ ] **P2** Library: without symbols, lists, maps and shared pointers are not recognised, because they are not functions of a library. Texts and streams are
@@ -186,11 +187,11 @@ Functions have their name, file, line, parameters and results, constant texts en
 
 ### Rust programs
 
-Functions have readable names when the program has symbols. Without them, the places of the errors give the file and the line. Constant texts end where they should, `println!` and `format!` show what the author wrote with their values, calls to the methods of a trait have a name, and most of the library is left out. What is left:
+Functions have readable names when the program has symbols. Without them, the places of the errors give the file and the line. Constant texts end where they should, `println!` and `format!` show what the author wrote with their values, calls to the methods of a trait have a name, a text is one value, and most of the library is left out. What is left:
 
-- [ ] **P1** Texts and slices: they are still an address and a length, and a list (`Vec`) or a `String` is three numbers
-- [ ] **P1** When a method of a trait is read from its table before the call, or received as a parameter, the call has no name: `((int64_t (*)())a2)(a1)`. There are 691 such calls in `ripgrep`
-- [ ] **P1** About 7 functions in 100 of `ripgrep` are incomplete, 15 in 100 of `typos` and 17 in 100 of `just`: they often have one value that could not be determined
+- [ ] **P1** A list (`Vec`) or a `String` is still three numbers in memory, in an order that each version of the compiler chooses. A slice is an address and a length, or looks like a text when it goes where a text can go
+- [ ] **P2** A function received as a parameter, or kept in a variable, has no name when it is called: `((int64_t (*)())a2)(a1)`. There are 109 such calls in `ripgrep`
+- [ ] **P2** About 1 function in 100 of `ripgrep` is incomplete, 4 in 100 of `typos` and 7 in 100 of `just`: most of them use recent instructions of the processor, or call Linux directly
 - [ ] **P2** Structures, and enumerations such as `Option` and `Result`: they appear as offsets and tests of a number. The program does not keep the names of the fields and of the cases
 - [ ] **P2** Without symbols, the types and the traits of the author have no name: a method is `ptr1->method2(…)`, by its position in the table
 - [ ] **P2** Without symbols, generic functions of the library made for the types of the author cannot be told from the author's. `ripgrep` then has 6,244 functions instead of 3,577

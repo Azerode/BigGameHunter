@@ -60,11 +60,12 @@ Add the module and the pack to `PACKS`, in [`src/packs/mod.rs`](../src/packs/mod
 | --- | --- | --- |
 | `included` | These functions belong to a library: they keep their name, and their code is not written | Pascal, Go, Rust |
 | `silent_library` | The parameters of these functions are found from their code | Pascal, Rust |
+| `standard` | These functions are those of the C library, copied into the program: they have the declaration of C | Rust |
 | `lengths` | Texts of a known length, by address | Pascal, Go, Rust |
 | `written` | Texts that the program stores in another form, such as a length and then the letters | Pascal, Rust |
 | `internal` | Data that describes types. It is announced, and its bytes are not shown | Pascal, Go |
 | `received`, `returned` | Parameters and results of functions with another convention than C | Go |
-| `joined`, `groups`, and `text` and `list` in `types` | Which parameters and results are the parts of one text or one list: they get one name | Go |
+| `joined`, `groups`, and `text` and `list` in `types` | Which parameters and results are the parts of one text or one list: they get one name. With only `text`, they are found from the code | Go, Rust |
 | `types` | Structures, functions and variables that the program describes | Go, Rust |
 | `origins` | The file and the line of a function | Go, Rust |
 

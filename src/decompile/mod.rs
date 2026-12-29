@@ -9,6 +9,7 @@
 
 mod arm64;
 mod arm64_vector;
+mod bits;
 mod build;
 mod caught;
 mod creation;
@@ -43,6 +44,7 @@ pub mod switch;
 mod tables;
 mod tries;
 mod types;
+mod unread;
 mod vector;
 mod whole;
 mod x87;
@@ -343,6 +345,7 @@ struct Facts {
     read: Vec<several::Read>,
     /// Calls whose result is used, with its kind.
     used_results: Vec<(u64, Returns)>,
+    flow: unread::Flow,
 }
 
 /// Where the value in a result register comes from when a function returns.
@@ -353,6 +356,8 @@ struct Leaves {
     left: bool,
     /// Set when the value was computed only to be returned.
     size: Option<u8>,
+    /// The value is the result of a computation with floating point numbers.
+    computed: bool,
     calls: Vec<u64>,
 }
 
@@ -374,15 +379,25 @@ pub struct Decompiler<'a> {
 
 impl<'a> Decompiler<'a> {
     pub fn new(program: &'a Program, only: Option<&BTreeSet<u64>>) -> Decompiler<'a> {
-        let order = callees_first(program, only);
+        let mut order = callees_first(program, only, &BTreeMap::new());
         let changes = build::changed_registers(program, &order);
         let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new(), asked: BTreeMap::new() };
         cx.instances = objects::instances(&cx, order.iter().map(|a| &program.functions[a]));
-        for addr in &order {
-            let mut found = imports::through_pointers(&cx, &program.functions[addr]);
-            cx.calls.imports.append(&mut found.imports);
-            cx.calls.members.append(&mut found.members);
-            cx.calls.functions.append(&mut found.functions);
+        let mut followed: BTreeSet<u64> = BTreeSet::new();
+        loop {
+            for addr in order.iter().filter(|a| followed.insert(**a)) {
+                let mut found = imports::through_pointers(&cx, &program.functions[addr]);
+                cx.calls.imports.append(&mut found.imports);
+                cx.calls.members.append(&mut found.members);
+                cx.calls.functions.append(&mut found.functions);
+            }
+            // Those reached only through a pointer are read as well.
+            let all = callees_first(program, only, &cx.calls.functions);
+            if all.len() == order.len() {
+                break;
+            }
+            order = all;
+            cx.changes = build::changed_registers(program, &order);
         }
         cx.asked = several::asked(&cx);
         if program.image.abi == Abi::X86 {
@@ -412,14 +427,19 @@ impl<'a> Decompiler<'a> {
                 facts.insert(addr, f);
             }
         }
+        let mut leftovers: BTreeSet<u64> = BTreeSet::new();
         for round in 0..2 {
             let mut returns = decide_returns(program, &facts);
+            for addr in &leftovers {
+                returns.insert(*addr, facts[addr].int_result.size.map_or(Returns::Nothing, Returns::Int));
+            }
             for (addr, s) in cx.signatures.iter().filter(|s| s.1.prototype.is_some()) {
                 returns.insert(*addr, s.returns.unwrap_or(Returns::Nothing));
             }
             for (addr, more) in several::decide(&cx, &facts, &mut returns) {
                 if let Some(s) = cx.signatures.get_mut(&addr) {
-                    s.more = Some(more);
+                    // The C library only gives one.
+                    s.more = Some(if program.image.told.standard.contains(&addr) { Vec::new() } else { more });
                 }
             }
             for (addr, r) in &returns {
@@ -444,6 +464,7 @@ impl<'a> Decompiler<'a> {
                     }
                     facts.insert(*addr, f);
                 }
+                leftovers = unread::drop_unread(&mut cx, &facts);
             }
         }
         let own: Vec<u64> = order.iter().copied().filter(|a| !program.functions[a].library).collect();
@@ -772,7 +793,8 @@ fn groups(cx: &Context, order: &[u64]) -> Vec<Vec<u64>> {
 }
 
 /// Functions to decompile, called functions before their callers.
-fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
+/// `pointers` has the functions that some calls reach through a pointer.
+fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>, pointers: &BTreeMap<u64, u64>) -> Vec<u64> {
     let own: Vec<&Function> = program.own_functions().collect();
     let read = program.image.told.silent_library;
     let library = program.functions.values().filter(|f| read && f.library && f.forwards.is_none() && program.behind(f.addr).is_none());
@@ -790,7 +812,7 @@ fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>) -> Vec<u64> {
             let calls = f.instructions().filter(|i| matches!(i.name, "call" | "jmp"));
             let targets = calls.flat_map(|i| match i.target() {
                 Some(t) => vec![t],
-                None => methods_called(program, i.addr),
+                None => pointers.get(&i.addr).copied().into_iter().chain(methods_called(program, i.addr)).collect(),
             });
             targets.filter(|t| read_set.contains(t)).collect()
         };
@@ -982,6 +1004,7 @@ fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: 
         prepared,
         read: if known.is_none() { several::read(cx, &func) } else { Vec::new() },
         used_results,
+        flow: if known.is_none() { unread::follow(cx, &func, &params, &param_vars, returns) } else { unread::Flow::default() },
     };
     let mut body = Body {
         addr: source.addr,
@@ -1129,6 +1152,7 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
             _ => 8,
         };
         out.size = out.size.max(Some(size));
+        out.computed |= value.any(&mut |e| matches!(e, Expr::Cast(Cast::FloatToBits, ..)));
     }
     // `edx` often holds something unrelated: every path must set it.
     if which == 2 && !certain {

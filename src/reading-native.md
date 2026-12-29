@@ -3,6 +3,7 @@
 | What you see | What it means |
 | --- | --- |
 | `sub_401000`, `v1`, `a1`, `array1` | The original name is lost. The first is a function at this address, then come a variable, a parameter and an array |
+| `0 /* not set */` | The function receives something that its caller did not prepare, so it does not read it in this case |
 | `0 /* unknown value */` | The value could not be found. It often does not matter, for example when it is a parameter that nobody reads |
 | `// Incomplete: ...` | Something is missing in this function, and why |
 | `// text made here: "..."` | The program decrypts or builds this text while it runs |
@@ -28,6 +29,9 @@
 | `std_io_stdio__print("total {}\n", &local1)` | `println!("total {n}")`. The addresses of the values come after the text. Programs made before Rust 1.93 have a table instead |
 | `f->methods->write_str(f->out, "draws", 5)` | What `write!(f, "draws")` does in Rust. `f` is the `Formatter`: where the text goes, and the methods for it |
 | `ptr1->method2(value)`, `struct shop_Shape_methods` | A method of a Rust trait, called through a table. With names, the table is `shop_Square_as_shop_Shape` for `Square` as a `Shape`. `drop`, `size` and `alignment` come before the methods. Without names, `trait_methods` is any trait, and `method2` the second method |
+| `write_all(out, "done")`, `str name` | A text of Rust is one value: `name.text` is its address and `name.length` its length. `text(p, n)` makes one from both. A slice of bytes looks the same |
+| `((trait_methods *)a2)->method1(a1)` | A method of a trait whose name is not known: `a1` is the object, and `a2` the table of its methods |
+| `bgh_trap()` | The program stops there at once. Compilers write it where the code can never go |
 | `rust_main` | The `main` of the author in a Rust program without names. The `main` of C only starts the library |
 | `*(int *)a1 == 0x6b6f6f62 /* "book" */` | A text compared as a number, 2, 4 or 8 letters at once. The comment has the letters |
 | `bgh_signs(low, high)` | One bit for each of 16 bytes, set when the byte is negative. Tables such as `HashMap` look at 16 places at once this way |

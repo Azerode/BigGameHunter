@@ -300,6 +300,7 @@ const HELPERS: &[(&str, &str)] = &[
     ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
     ("bgh_bits_double", "static inline double bgh_bits_double(uint64_t n) { double x; memcpy(&x, &n, 8); return x; }"),
     ("bgh_fstatus", "static inline unsigned bgh_fstatus(double x, double y) { return x < y ? 0x100 : x == y ? 0x4000 : x > y ? 0 : 0x4500; }"),
+    ("bgh_trap", "// Stops the program: the compiler knows that this place is never reached, or that\n// the program cannot go on.\nstatic inline void bgh_trap(void) { __builtin_trap(); }"),
     ("bgh_fill16", "static inline void bgh_fill16(void *p, uint16_t x, size_t bytes) { for (size_t i = 0; i < bytes / 2; i++) ((uint16_t *)p)[i] = x; }"),
     ("bgh_fill32", "static inline void bgh_fill32(void *p, uint32_t x, size_t bytes) { for (size_t i = 0; i < bytes / 4; i++) ((uint32_t *)p)[i] = x; }"),
     ("bgh_fill64", "static inline void bgh_fill64(void *p, uint64_t x, size_t bytes) { for (size_t i = 0; i < bytes / 8; i++) ((uint64_t *)p)[i] = x; }"),
@@ -1580,8 +1581,11 @@ impl Printer<'_> {
                 (text, result, usize::MAX)
             }
             Callee::Pointer(p) => {
-                let target = self.exact(p);
+                let target = Some(self.exact(p)).filter(|t| matches!(t.t, CType::Method(_))).or_else(|| self.table_method(c, p));
+                let target = target.unwrap_or_else(|| self.exact(p));
                 match &target.t {
+                    // Its result is not used.
+                    CType::Function if c.size == 0 => (target.at(POSTFIX), CType::Void, 0),
                     CType::Method(result) if c.float && !result.is_float() => (target.at(POSTFIX), CType::Float(c.size), 0),
                     CType::Method(result) if **result != CType::Void || c.size == 0 => {
                         (target.at(POSTFIX), (**result).clone(), 0)
@@ -1622,6 +1626,9 @@ impl Printer<'_> {
             .iter()
             .enumerate()
             .map(|(i, a)| {
+                if a.is_unset() {
+                    return "0 /* not set */".to_string();
+                }
                 let known = match (&c.callee, c.declared(i)) {
                     (_, Some(t)) => Some(t.clone()),
                     (Callee::Address(f), _) => self.files.shared.params.get(&(*f, i)).cloned(),
@@ -1840,6 +1847,23 @@ impl Printer<'_> {
                 return quote(&text);
             }
         }
+        if let [Expr::Select(c, a, b, _), others @ ..] = values {
+            // One choice between two texts, not two choices between their parts.
+            let parts: Option<Vec<(&Expr, &Expr)>> = others
+                .iter()
+                .map(|e| match e {
+                    Expr::Select(d, x, y, _) if d == c => Some((&**x, &**y)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(others) = parts {
+                let (x, y): (Vec<&Expr>, Vec<&Expr>) = std::iter::once((&**a, &**b)).chain(others).unzip();
+                return format!("{} ? {} : {}", self.condition(c).at(TERNARY + 1), self.whole(&x), self.whole(&y));
+            }
+        }
+        if matches!(values, [Expr::Const(1, _), Expr::Const(0, _)]) {
+            return "\"\"".into();
+        }
         if values.iter().all(|e| zero(e)) {
             self.files.header("stddef.h");
             return if values.len() == 2 { "\"\"".into() } else { "NULL".into() };
@@ -1986,6 +2010,34 @@ impl Printer<'_> {
         classes.labels(class, table).into_iter().nth(position)
     }
 
+    /// A method that the code reads from a table and calls at once, when the
+    /// object is next to the address of the table and goes to the method.
+    fn table_method(&self, c: &Call, pointer: &Expr) -> Option<Text> {
+        /// An address, without the constant that is added to it.
+        fn apart(e: &Expr) -> (Option<&Expr>, i64) {
+            match e {
+                Expr::Stack(k) => (None, *k),
+                Expr::Bin(Bin::Add, _, x, n) if n.as_const().is_some() => (Some(x), n.as_const().unwrap_or(0) as i64),
+                e => (Some(e), 0),
+            }
+        }
+        let name = self.files.cx.program.image.told.types.table.as_ref()?;
+        let word = i64::from(self.word());
+        let Expr::Load { addr, size, .. } = pointer else { return None };
+        let (Some(table), at) = apart(addr) else { return None };
+        let Expr::Load { addr: place, .. } = table else { return None };
+        let (base, distance) = apart(place);
+        let beside = |a: &Expr| matches!(a, Expr::Load { addr, .. } if apart(addr) == (base, distance - word));
+        // The address where the result goes can come first.
+        if i64::from(*size) != word || !c.args.iter().take(2).any(beside) {
+            return None;
+        }
+        let fields = &self.files.cx.program.symbols.records.get(name)?.fields;
+        let field = fields.iter().find(|f| f.offset as i64 == at && matches!(f.t, CType::Method(_)))?;
+        let table = self.exact(table).cast(CType::Record(name.clone()).pointer());
+        Some(Text::new(format!("{}->{}", table.at(POSTFIX), field.name), POSTFIX, field.t.clone()))
+    }
+
     /// The method that a virtual call goes to: `shape->methods->area`.
     fn method(&self, site: u64, pointer: &Expr) -> (String, CType) {
         let cx = self.files.cx;
@@ -2040,6 +2092,11 @@ impl Printer<'_> {
                 self.update(&place, &old, value).unwrap_or_else(|| {
                     format!("{} = {};", place.s, self.assigned(value, &place.t).s)
                 })
+            }
+            // Nothing uses the result.
+            Stmt::Eval(Expr::Call(c), _) if matches!(c.callee, Callee::Pointer(_)) && self.files.cx.family(c.site).is_none() => {
+                let call = Call { size: 0, ..(**c).clone() };
+                format!("{};", self.expr(&Expr::Call(Box::new(call))).s)
             }
             Stmt::Eval(e, _) => format!("{};", self.expr(e).s),
             Stmt::Asm(addr, text) => {
@@ -2533,6 +2590,8 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
         header.push_str("\n// Operations without a C operator.\n");
         for (name, text) in HELPERS {
             if helpers.contains(name) {
+                let types = &cx.program.image.told.types;
+                let text = types.text.as_ref().map_or(text.to_string(), |t| text.replace("struct string", &t.name()));
                 let _ = writeln!(header, "{text}");
             }
         }
@@ -2654,6 +2713,18 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
     let mut nodes = structure(&body.func);
     super::phrases::find(files.cx, &body.func, &mut nodes);
     let places = Places::find(files.cx, files.joined, body, typed);
+    let mut typed = typed.clone();
+    let text = &files.cx.program.image.told.types.text;
+    for set in &places.sets {
+        for (i, v) in set.vars.iter().enumerate().filter_map(|(i, v)| Some((i, (*v)?))) {
+            match i {
+                0 if Some(&set.t) != text.as_ref() => {}
+                0 => typed.vars[v] = CType::Int(1, true).pointer(),
+                _ => typed.vars[v] = int(body.func.word, true),
+            }
+        }
+    }
+    let typed = &typed;
     let (mut names, object_names, unused) = choose_names(files, body, typed, &nodes, &places);
     let set_names = name_sets(&places, &mut names, &unused, body);
     let printer = Printer {
@@ -3024,7 +3095,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node], place
             let prefix = match &typed.vars[v] {
                 CType::Pointer(t) if **t == CType::Char => "str",
                 CType::Pointer(_) => "ptr",
-                CType::Function => "func",
+                CType::Function | CType::Method(_) => "func",
                 CType::Float(_) => "x",
                 CType::Char => "c",
                 _ => "v",
@@ -3242,7 +3313,9 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             let points = |(i, v): (usize, &u64)| image.is_address(addr + i as u64 * step, *v);
             if values.iter().enumerate().any(points) && values.iter().enumerate().all(|(i, v)| *v == 0 || points((i, v))) {
                 let text = values.iter().filter(|v| **v != 0).all(|v| string_at(image, *v).is_some());
-                element = if text { CType::Char.pointer() } else { CType::Void.pointer() };
+                if text || !matches!(element, CType::Method(_)) {
+                    element = if text { CType::Char.pointer() } else { CType::Void.pointer() };
+                }
                 for v in values.iter().filter(|v| **v != 0 && !text) {
                     let known = program.functions.contains_key(v) || out.contains_key(v) || string_at(image, *v).is_some();
                     let inside = program.object_containing(*v).unwrap_or(*v);

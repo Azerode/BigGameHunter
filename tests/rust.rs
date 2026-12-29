@@ -189,7 +189,7 @@ fn check_drawing(file: &Path) {
 
 /// `Display` for the orders.
 fn check_method(file: &Path, code: &str, x86: bool) {
-    has(file, code, &["\"the end\", 7)"]);
+    has(file, code, &["\"the end\")"]);
     if !x86 {
         has(file, code, &["core_fmt_Formatter *f)", "bool drawing_Order_fmt("]);
         has(file, &header(file), &["struct core_fmt_Formatter {", "fmt_Write_methods *methods;\n", "(*write_str)();\n", "(*write_char)();\n"]);
@@ -210,13 +210,44 @@ fn traits_and_formats_have_types() {
     check_program("drawing.rs", "rust-types-others", &others, &["-O"], &check_drawing);
 }
 
+/// A text is an address and a length, which go together everywhere.
+fn check_texts(file: &Path) {
+    let code = decompiled(file);
+    let has = |part: &str, texts: &[&str]| has(file, part, texts);
+    // Two numbers are not a text, although they are next to each other.
+    let spread = around(&code, "// texts::spread\n");
+    assert!(!spread.contains("str ") && !spread.contains("text("), "{}: a text in\n{spread}", file.display());
+    let main = around(&code, "// texts::main\n");
+    has(main, &["\"engine\", ", "\"left wing\", "]);
+    if file.to_string_lossy().contains("i686") {
+        return;
+    }
+    has(around(&code, "// texts::describe\n"), &["\nstr texts_describe(", "\"nothing to say\";", "\"take care\"", "\"stop here\""]);
+    let report = around(&code, "// texts::report\n");
+    has(report, &["texts_report(", ", str a2, ", "texts_describe("]);
+    // What writes the text receives it, also when a register has its address.
+    let calls = report.lines().filter(|l| l.contains("rite(") || l.contains("write_all"));
+    for call in calls {
+        assert!(call.matches(", ").count() >= 1, "{}: `{call}` lost its text in\n{report}", file.display());
+    }
+    has(&header(file), &["struct str {\n    char *text;\n"]);
+}
+
+#[test]
+fn texts_are_one_value() {
+    let here = if cfg!(windows) { &[][..] } else { &[None] };
+    check_program("texts.rs", "rust-texts", here, &["-O"], &check_texts);
+    let others = ["aarch64-unknown-linux-gnu", "x86_64-pc-windows-gnu", "i686-unknown-linux-gnu"].map(Some);
+    check_program("texts.rs", "rust-texts-others", &others, &["-O"], &check_texts);
+}
+
 /// Without names, the shapes are still there.
 fn check_drawing_stripped(file: &Path) {
     let code = decompiled(file);
     let has = |part: &str, texts: &[&str]| has(file, part, texts);
     has(&code, &["(a1) * 72.0;", "\"again\"", "/* \"photogra\" */"]);
     if !file.to_string_lossy().contains("i686") {
-        has(&code, &["\"the end\", 7)", "\"clear\"", "\"stop\""]);
+        has(&code, &["\"the end\")", "\"clear\"", "\"stop\""]);
     }
     if has_formats() {
         has(&code, &["\"moves by {} and {}\", &local", "\"draws\", ", "\"move {} {}\", &local"]);

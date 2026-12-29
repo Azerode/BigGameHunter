@@ -95,6 +95,20 @@ double mixed(int a, double b, float c, long long d)
     return a * b - c + (double)d;
 }
 
+/* Processors divide and multiply bytes with instructions of their own. */
+int bytes(u8 a, u8 b, signed char c, signed char d)
+{
+    if (b == 0 || d == 0)
+        __builtin_trap();
+    return (u8)(a / b) + (u8)(a % b) * 3 + (signed char)(c / d) * 5 + (u8)(a * b) * 7 + (signed char)(c % d) * 11;
+}
+
+/* The bits that leave one half enter the other one. */
+u64 across(u64 high, u64 low, int n)
+{
+    return n ? high << n | low >> (64 - n) : high;
+}
+
 int main(void)
 {
     int samples[] = {0, 1, -1, 99, -99, 123456, -2147483647};
@@ -107,6 +121,8 @@ int main(void)
     printf("%d %d %d %d\n", compare(1, 2), compare(2, 1), compare(1, 1), compare(NAN, 1));
     printf("%.3f %.3f %.3f\n", mixed(3, 1.5, 0.25f, -7), fabs(-3.25), sqrt(16.0));
     printf("%d %u %d\n", (int)3.99, (u32)-1 >> 28, (int)(signed char)200);
+    printf("%d %d\n", bytes(200, 7, -100, 9), bytes(13, 13, 127, -1));
+    printf("%llu %llu\n", across(1234567890123ull, ~0ull / 3, 13), across(77, 1ull << 63, 1));
     printf("%d %d\n", (u16)70000, (short)40000);
     return 0;
 }

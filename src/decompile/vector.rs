@@ -362,6 +362,12 @@ impl Lifter<'_> {
             return Some(());
         }
         let size = lane_size(name)?;
+        // The usual ways to fill a register with ones or zeros do not read it.
+        if x == y && matches!(&name[..name.len() - 1], "pcmpeq" | "pcmpgt" | "psub") {
+            let value = if name.starts_with("pcmpeq") { mask(size) } else { 0 };
+            self.set_lanes(n, size, vec![Expr::int(value, size); 16 / usize::from(size)]);
+            return Some(());
+        }
         let select = |c: Expr, a: Expr, b: Expr| Expr::Select(Box::new(c), Box::new(a), Box::new(b), size);
         let operation: Box<dyn Fn(Expr, Expr) -> Expr> = match &name[..name.len() - 1] {
             "padd" => Box::new(|a, b| Expr::bin(Bin::Add, size, a, b)),
