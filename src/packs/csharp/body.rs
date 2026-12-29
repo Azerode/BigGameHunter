@@ -5,7 +5,7 @@ use super::late;
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
-use super::sugar::Sugar;
+use super::sugar::{Sugar, AWAIT};
 use super::locals::{declare_inside, mentioned, mentioned_in, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Made, Printer};
@@ -53,6 +53,12 @@ impl Code {
         let stmts = vec![Stmt::Throw(Some(Expr::new(Kind::Null, Type::Null, 0)), 0)];
         Code { method, addr, stmts, is_stub: true, ..Code::default() }
     }
+}
+
+/// The list of a loop or the value of a `using`, and the word before it when it
+/// waits.
+fn awaited(e: &Expr) -> (&Expr, &'static str) {
+    if let Kind::Helper(AWAIT, args) = &e.kind { (&args[0], "await ") } else { (e, "") }
 }
 
 /// Whether a method returns `ref readonly`.
@@ -126,7 +132,7 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
     let returns = h.a.methods[method].signature.returns.clone();
     let opened = h.open(method, plain)?;
     let addr = opened.body.addr;
-    let is_async = matches!(opened.form, Form::Async(_));
+    let is_async = matches!(opened.form, Form::Async(_) | Form::AsyncIterator);
     let (mut stmts, own) = statements(h, opened, &returns);
     if !plain {
         h.check(&stmts)?;
@@ -148,7 +154,7 @@ pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<St
     let returns = match &opened.form {
         Form::Plain => returns,
         Form::Async(ty) => ty,
-        Form::Iterator => &Type::Void,
+        Form::Iterator | Form::AsyncIterator => &Type::Void,
     };
     let lifted = &mut opened.lifted;
     let known = h.vars.len();
@@ -177,7 +183,7 @@ pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<St
     Sugar { a, vars: &mut vars, times }.list(&mut stmts);
     own.extend(known..vars.len());
     fix(&Typer { a, vars: &vars }, &mut stmts, returns);
-    if opened.form == Form::Iterator {
+    if matches!(opened.form, Form::Iterator | Form::AsyncIterator) {
         let mut gives = false;
         stmts.iter().for_each(|s| s.walk(&mut |s| gives |= matches!(s, Stmt::Do(Expr { kind: Kind::Yield(_), .. }))));
         stops(&mut stmts);
@@ -1013,14 +1019,16 @@ impl<'p, 'a> Writer<'p, 'a> {
                 self.block(body, out);
             }
             Stmt::Foreach(v, e, body) => {
-                let text = format!("foreach ({} {} in {})", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v], self.p.text(e));
+                let (e, before) = awaited(e);
+                let text = format!("{before}foreach ({} {} in {})", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v], self.p.text(e));
                 self.head(text, e, out);
                 self.block(body, out);
             }
             Stmt::Using(v, e, body) => {
+                let (e, before) = awaited(e);
                 let text = match v {
-                    Some(v) => format!("using ({} = {})", self.declaration(*v, None), self.p.text(e)),
-                    None => format!("using ({})", self.p.text(e)),
+                    Some(v) => format!("{before}using ({} = {})", self.declaration(*v, None), self.p.text(e)),
+                    None => format!("{before}using ({})", self.p.text(e)),
                 };
                 self.head(text, e, out);
                 self.block(body, out);

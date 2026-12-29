@@ -92,6 +92,9 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
         }
         s.tidy_all(lifted);
     }
+    // Some blocks are only empty by now.
+    thread(body, lifted, &regions);
+    s.drop_unreachable(lifted);
     s.share_returns(lifted);
     while s.join_blocks(lifted, &regions) || *returns == Type::Bool && s.join_answers(lifted, &regions) {}
     for e in lifted.blocks.values_mut().flat_map(|b| b.stmts.iter_mut().chain(b.end.expr_mut())) {

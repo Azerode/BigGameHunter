@@ -6,6 +6,15 @@ use crate::dotnet::signature::{Type, TypeId};
 use crate::dotnet::tree::*;
 use crate::dotnet::Assembly;
 
+/// Around the list of a `foreach` or the value of a `using` that waits for
+/// something at each step.
+pub const AWAIT: &str = "await";
+
+/// What an `await` waits for.
+fn waited(e: &Expr) -> Option<&Expr> {
+    if let Kind::Await(e) = &e.kind { Some(e) } else { None }
+}
+
 pub struct Sugar<'a, 'b, 'v> {
     pub a: &'a Assembly<'b>,
     pub vars: &'v mut Vec<Var>,
@@ -166,7 +175,8 @@ impl Sugar<'_, '_, '_> {
             return false;
         }
         // `using` does not let others change its variable.
-        if !self.disposes(finally, r) || lends(body, r) {
+        let waits = self.disposes(finally, r, true);
+        if !waits && !self.disposes(finally, r, false) || lends(body, r) {
             return false;
         }
         if count(&code[i..i + 2], r) != self.times[r] {
@@ -174,19 +184,25 @@ impl Sugar<'_, '_, '_> {
         }
         let Stmt::Try { body, .. } = code.remove(i + 1) else { unreachable!() };
         let value = into_value(std::mem::replace(&mut code[i], Stmt::Break));
-        code[i] = match self.each(r, value, body) {
+        code[i] = match self.each(r, value, body, waits) {
             Ok(s) => s,
             Err((value, body)) => {
                 let named = count(&body, r) > 0;
+                let (ty, at) = (value.ty.clone(), value.at);
+                let value = if waits { Expr::new(Kind::Helper(AWAIT, vec![value]), ty, at) } else { value };
                 Stmt::Using(named.then_some(r), value, body)
             }
         };
         true
     }
 
-    /// Whether some code only frees a variable.
-    fn disposes(&self, code: &[Stmt], r: VarId) -> bool {
-        let frees = |s: &Stmt, v: VarId| matches!(s, Stmt::Do(e) if asked(e, "Dispose").is_some_and(|o| is_var(o, v)));
+    /// Whether some code only frees a variable, and `waits` for that.
+    fn disposes(&self, code: &[Stmt], r: VarId, waits: bool) -> bool {
+        let freed = |e: &Expr, v: VarId| match waited(e).filter(|_| waits) {
+            Some(e) => asked(e, "DisposeAsync").is_some_and(|o| is_var(o, v)),
+            None => !waits && asked(e, "Dispose").is_some_and(|o| is_var(o, v)),
+        };
+        let frees = |s: &Stmt, v: VarId| matches!(s, Stmt::Do(e) if freed(e, v));
         let tested = |s: &Stmt, v: VarId| match s {
             Stmt::If(c, yes, no) if no.is_empty() => {
                 let is_set = match &c.kind {
@@ -210,14 +226,22 @@ impl Sugar<'_, '_, '_> {
 
     /// A loop on the values that an object gives one by one. Gives its parts
     /// back when it is something else.
-    fn each(&mut self, r: VarId, value: Expr, mut body: Vec<Stmt>) -> Result<Stmt, (Expr, Vec<Stmt>)> {
-        let steps = |c: &Expr| asked(c, "MoveNext").is_some_and(|o| is_var(o, r));
+    fn each(&mut self, r: VarId, value: Expr, mut body: Vec<Stmt>, waits: bool) -> Result<Stmt, (Expr, Vec<Stmt>)> {
+        let steps = |c: &Expr| match waited(c).filter(|_| waits) {
+            Some(c) => asked(c, "MoveNextAsync").is_some_and(|o| is_var(o, r)),
+            None => !waits && asked(c, "MoveNext").is_some_and(|o| is_var(o, r)),
+        };
+        // The other one can receive what cancels the loop.
+        let is_start = match &value.kind {
+            Kind::Call(c) if waits => c.method.name == "GetAsyncEnumerator" && c.object.is_some() && matches!(&c.args[..], [] | [Expr { kind: Kind::Default, .. }]),
+            _ => !waits && asked(&value, "GetEnumerator").is_some(),
+        };
         let is_loop = match &body[..] {
             [Stmt::While(c, _)] => steps(c),
             [Stmt::If(c, yes, no)] => steps(c) && no.is_empty() && ends(yes) && !breaks(yes),
             _ => false,
         };
-        if !is_loop || asked(&value, "GetEnumerator").is_none() || self.vars[r].captured || count(&body, r) != 2 {
+        if !is_loop || !is_start || self.vars[r].captured || count(&body, r) != 2 {
             return Err((value, body));
         }
         let current = |e: &Expr| asked(e, "Current").or(asked(e, "get_Current")).is_some_and(|o| is_var(o, r));
@@ -234,7 +258,9 @@ impl Sugar<'_, '_, '_> {
             Kind::Call(c) => (c.object.unwrap(), c.method.owner),
             _ => unreachable!("`asked` found it"),
         };
-        Ok(Stmt::Foreach(v, self.as_owner(list, owner, at), inside))
+        let list = self.as_owner(list, owner, at);
+        let ty = list.ty.clone();
+        Ok(Stmt::Foreach(v, if waits { Expr::new(Kind::Helper(AWAIT, vec![list]), ty, at) } else { list }, inside))
     }
 
     /// The method of an interface is not always the one that `foreach` would
@@ -294,7 +320,7 @@ impl Sugar<'_, '_, '_> {
         }
         let body = vec![code.remove(i + 1)];
         let value = into_value(std::mem::replace(&mut code[i], Stmt::Break));
-        match self.each(r, value, body) {
+        match self.each(r, value, body, false) {
             Ok(s) => {
                 code[i] = s;
                 true

@@ -463,7 +463,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
         self.depth += 1;
         self.absorbed.insert(method);
         let opened = self.open(method, false)?;
-        let (addr, params, is_async) = (opened.body.addr, opened.params.clone(), matches!(opened.form, Form::Async(_)));
+        let (addr, params, is_async) = (opened.body.addr, opened.params.clone(), matches!(opened.form, Form::Async(_) | Form::AsyncIterator));
         let returns = Hidden::signature(a, self.root, method).returns;
         let (body, own) = super::body::statements(self, opened, &returns);
         for v in &own {
