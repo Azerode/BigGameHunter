@@ -239,19 +239,19 @@ impl<'a> Declarer<'a> {
         if shown.is_empty() { String::new() } else { format!("<{}>", shown.join(", ")) }
     }
 
-    fn constraints(&self, all: &[Generic], skip: usize, p: &Printer) -> String {
+    pub fn constraints(a: &Assembly, all: &[Generic], skip: usize, p: &Printer) -> String {
         let mut out = String::new();
         for g in &all[skip.min(all.len())..] {
             let mut parts = Vec::new();
             let is_struct = g.flags & 8 != 0;
-            let unmanaged = self.a.has_attribute(tables::GENERIC_PARAM, g.row, "System.Runtime.CompilerServices", "IsUnmanagedAttribute");
+            let unmanaged = a.has_attribute(tables::GENERIC_PARAM, g.row, "System.Runtime.CompilerServices", "IsUnmanagedAttribute");
             if g.flags & 4 != 0 {
                 parts.push("class".to_string());
             }
             if is_struct {
                 parts.push(if unmanaged { "unmanaged" } else { "struct" }.to_string());
             }
-            for c in g.constraints.iter().filter(|c| !self.a.is(c, "System", "ValueType") && **c != Type::Object) {
+            for c in g.constraints.iter().filter(|c| !a.is(c, "System", "ValueType") && **c != Type::Object) {
                 parts.push(p.ty(c));
             }
             if g.flags & 0x10 != 0 && !is_struct {
@@ -291,7 +291,7 @@ impl<'a> Declarer<'a> {
             out.names(a.item_address(Item::Type(index)));
             return self.enumeration(index, &format!("{access}enum {name}"), &p, out);
         }
-        let constraints = self.constraints(&t.generics, skip, &p);
+        let constraints = Self::constraints(a, &t.generics, skip, &p);
         if a.is_delegate(index) {
             if let Some(m) = t.methods.clone().find(|m| a.methods[*m].name == "Invoke") {
                 let p = self.printer(Some(index), Some(m));
@@ -831,7 +831,7 @@ impl<'a> Declarer<'a> {
         };
         // Those of a method that replaces another one come from it.
         let own_constraints = self.explicit(method).is_none() && (a.is_interface(m.owner) || m.flags & flag::VIRTUAL == 0 || m.flags & flag::NEW != 0);
-        let constraints = if own_constraints { self.constraints(&m.generics, 0, &p) } else { String::new() };
+        let constraints = if own_constraints { Self::constraints(a, &m.generics, 0, &p) } else { String::new() };
         let is_unsafe = p.is_unsafe.get();
         let head = |word: bool| {
             // `unsafe` comes after the access.

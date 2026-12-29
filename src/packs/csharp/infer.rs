@@ -1,6 +1,7 @@
 //! What a call can leave out: the class of a method that extends another type,
 //! and the types that the compiler finds by itself from the arguments.
 
+use super::hidden::local_name;
 use super::library;
 use crate::dotnet::signature::{Type, TypeId};
 use crate::dotnet::tables;
@@ -52,10 +53,13 @@ struct Found<'a, 'b> {
     right: &'a [Type],
 }
 
-/// Whether the arguments of a generic method are enough to know its types.
-pub fn deducible(a: &Assembly, m: &MethodRef, args: &[Expr]) -> bool {
-    let open = &m.signature.params;
-    if m.args.is_empty() || args.len() != open.len() {
+/// Whether the arguments of a generic method are enough to know its types,
+/// after the first ones that it takes from the method around it.
+pub fn deducible(a: &Assembly, m: &MethodRef, args: &[Expr], inherited: usize) -> bool {
+    // Those inside a method also receive the variables that they share.
+    let shared = if local_name(&m.name).is_some() { m.signature.params.len().saturating_sub(args.len()) } else { 0 };
+    let open = &m.signature.params[..m.signature.params.len() - shared];
+    if m.args.len() <= inherited || args.len() != open.len() {
         return false;
     }
     let mut found = Found { a, known: vec![None; m.args.len()], right: &m.args };
@@ -73,7 +77,7 @@ pub fn deducible(a: &Assembly, m: &MethodRef, args: &[Expr]) -> bool {
             }
         }
     }
-    found.known.iter().zip(&m.args).all(|(k, t)| k.as_ref() == Some(t))
+    found.known.iter().zip(&m.args).skip(inherited).all(|(k, t)| k.as_ref() == Some(t))
 }
 
 fn has_open(t: &Type) -> bool {
@@ -108,7 +112,7 @@ impl Found<'_, '_> {
             },
             (Type::Ref(o), Type::Ref(t)) | (Type::Pointer(o), Type::Pointer(t)) => self.join(o, t),
             (Type::Array(o, n), Type::Array(t, m)) => n == m && self.join(o, t),
-            (Type::Named(id, open), Type::Named(other, given)) if self.a.names_of(*id) == self.a.names_of(*other) => open.iter().zip(given).all(|(o, t)| self.join(o, t)),
+            (Type::Named(id, open), Type::Named(other, given)) if self.a.names_of(*id) == self.a.names_of(*other) => open.iter().zip(given.iter()).all(|(o, t)| self.join(o, t)),
             (Type::Named(id, open), t) => match self.above(t, *id, 0) {
                 Some(given) => open.iter().zip(&given).all(|(o, t)| self.join(o, t)),
                 // The other arguments may be enough.
@@ -126,7 +130,7 @@ impl Found<'_, '_> {
         let name = self.a.names_of(wanted);
         if let Type::Named(id, args) = t {
             if self.a.names_of(*id) == name {
-                return Some(args.clone());
+                return Some(args.to_vec());
             }
         }
         if let Some(def) = self.a.own(t) {

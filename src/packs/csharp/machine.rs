@@ -6,7 +6,8 @@
 //! so the tests on it have a known answer. Each place that stops leads straight
 //! to the place where the code goes on.
 
-use super::hidden::{closure_of, each, is_this, known, move_vars, remove_unreachable, source_name, values, Hidden, Refused};
+use super::waits::protect;
+use super::hidden::{closure_of, each, is_this, known, move_vars, remove_unreachable, source_name, values, without_circles, Hidden, Refused};
 use crate::dotnet::code::{Body, Clause, Protection};
 use crate::dotnet::lift::{Block, End, Lifted, AGAIN};
 use crate::dotnet::signature::{Type, TypeId};
@@ -23,15 +24,24 @@ pub enum Form {
     Async(Type),
     /// It gives values one by one.
     Iterator,
+    /// The same, and it waits between them.
+    AsyncIterator,
 }
 
 const STATE: [&str; 2] = ["<>1__state", "$State"];
 const CURRENT: [&str; 2] = ["<>2__current", "$Current"];
+/// In a method with both `yield` and `await`: the answer to the one that asks
+/// for a value, whether that one wants to stop, and what cancels the method.
+const PROMISE: [&str; 1] = ["<>v__promiseOfValueOrEnd"];
+const DISPOSE: [&str; 1] = ["<>w__disposeMode"];
+const TOKENS: [&str; 1] = ["<>x__combinedTokens"];
 const BUILDER: [&str; 2] = ["<>t__builder", "$Builder"];
 
 /// Before the first piece of a method with `await`, and of one with `yield`.
 const NOT_STARTED: i64 = -1;
 const FIRST: i64 = 0;
+/// The same for one with both, whose numbers for `yield` go down from the next.
+const BOTH: i64 = -3;
 
 /// A type that the compiler made for one method.
 pub fn is_machine(a: &Assembly, index: usize) -> bool {
@@ -84,8 +94,8 @@ pub fn follow(h: &mut Hidden, index: usize, lifted: &Lifted) -> Result<(Body, Li
     let a = h.a;
     let named = |names: &[&str]| a.types[index].fields.clone().any(|f| names.contains(&a.fields[f].name.as_str()));
     let (gives, waits) = (named(&CURRENT), named(&BUILDER));
-    if gives == waits {
-        return Err("a method with both `yield` and `await`");
+    if !gives && !waits {
+        return Err("a method that stops in an unusual way");
     }
     given_params(h, index, lifted)?;
     let method = a.types[index].methods.clone().find(|m| a.methods[*m].name == "MoveNext").ok_or("a method without code")?;
@@ -93,7 +103,10 @@ pub fn follow(h: &mut Hidden, index: usize, lifted: &Lifted) -> Result<(Body, Li
     let mut m = Machine { h, index, body, lifted, own, defs: HashMap::new(), states: BTreeSet::new() };
     m.defs = values(&m.lifted);
     m.find_states();
-    let form = if gives {
+    let form = if gives && waits {
+        m.both()?;
+        Form::AsyncIterator
+    } else if gives {
         m.yields()?;
         Form::Iterator
     } else {
@@ -101,6 +114,9 @@ pub fn follow(h: &mut Hidden, index: usize, lifted: &Lifted) -> Result<(Body, Li
     };
     m.drop_states()?;
     m.fields()?;
+    if waits {
+        protect(&mut m.body, &mut m.lifted, &mut m.h.vars, &mut m.own);
+    }
     m.clean_up();
     m.h.absorbed.extend(a.types[index].methods.clone());
     Ok((m.body, m.lifted, m.own, form))
@@ -293,6 +309,63 @@ impl Machine<'_, '_, '_> {
         }
     }
 
+    // `yield` and `await`.
+
+    fn both(&mut self) -> Result<(), Refused> {
+        let promised = |m: &Self, e: &Expr, method: &str| matches!(&e.kind, Kind::Call(c) if c.method.name == method && c.object.as_ref().is_some_and(|o| m.is_field(o, &PROMISE)));
+        let outer = self.body.clauses.iter().position(|c| matches!(c.kind, Protection::Catch(_)) && self.lifted.blocks.get(&c.handler.0).is_some_and(|b| self.lifted.blocks.range(super::waits::between(c.handler)).any(|(_, b)| b.stmts.iter().any(|e| promised(self, e, "SetException"))) && !b.stmts.is_empty()));
+        self.drop_clause(outer.ok_or("a method that waits in an unusual way")?);
+        let places: Vec<u32> = self.lifted.blocks.keys().copied().collect();
+        // The method ends, or `yield break` leaves the `try` that it is in.
+        for at in &places {
+            let b = &self.lifted.blocks[at];
+            let stops = |e: &Expr| matches!(&e.kind, Kind::Assign(place, value) if self.is_field(place, &DISPOSE) && matches!(known(&self.defs, value).kind, Kind::Int(1)));
+            let Some(i) = b.stmts.iter().position(|e| stops(e) || promised(self, e, "SetResult") && matches!(&e.kind, Kind::Call(c) if matches!(c.args[..], [Expr { kind: Kind::Int(0), .. }]))) else { continue };
+            let place = b.stmts[i].at;
+            let b = self.lifted.blocks.get_mut(at).unwrap();
+            b.stmts.truncate(i);
+            b.end = End::Return(None, place);
+        }
+        for at in &places {
+            let stmts = &self.lifted.blocks[at].stmts;
+            let Some((stop, state)) = stmts.iter().enumerate().find_map(|(i, e)| Some((i, self.sets_state(e)??)).filter(|s| s.1 < BOTH)) else { continue };
+            let value = stmts[..stop].iter().rposition(|e| matches!(&e.kind, Kind::Assign(place, _) if self.is_field(place, &CURRENT))).ok_or("a method that stops in an unusual way")?;
+            let next = self.resumed(state)?;
+            let b = self.lifted.blocks.get_mut(at).unwrap();
+            b.stmts.truncate(stop);
+            let e = &mut b.stmts[value];
+            let Kind::Assign(place, value) = std::mem::replace(&mut e.kind, Kind::Null) else { unreachable!() };
+            *e = Expr::new(Kind::Yield(Some(value)), place.ty, e.at);
+            b.end = End::Goto(next);
+        }
+        let mut waited = Vec::new();
+        for at in &places {
+            waited.extend(self.await_at(*at));
+        }
+        // Nobody wants to stop, and nothing cancels.
+        for at in &places {
+            let End::Test(c, yes, no) = &self.lifted.blocks[at].end else { continue };
+            let (c, no) = if let Kind::Not(c) = &c.kind { (&**c, *yes) } else { (c, *no) };
+            let c = if let Kind::Truth(c) = &c.kind { c } else { c };
+            if self.is_field(c, &DISPOSE) || self.is_field(c, &TOKENS) {
+                self.lifted.blocks.get_mut(at).unwrap().end = End::Goto(no);
+            }
+        }
+        self.straighten(-1);
+        self.shorten(&waited);
+        // What the end of the method frees.
+        let mut blocks = std::mem::take(&mut self.lifted.blocks);
+        for b in blocks.values_mut() {
+            b.stmts.retain(|e| match &e.kind {
+                Kind::Assign(place, _) => !self.is_field(place, &CURRENT) && !self.is_field(place, &DISPOSE) && !self.is_field(place, &TOKENS),
+                Kind::Call(c) if c.method.name == "Complete" => !c.object.as_ref().is_some_and(|o| self.is_field(o, &BUILDER)),
+                _ => true,
+            });
+        }
+        self.lifted.blocks = blocks;
+        Ok(())
+    }
+
     // `yield`.
 
     fn yields(&mut self) -> Result<(), Refused> {
@@ -373,6 +446,7 @@ impl Machine<'_, '_, '_> {
             let (body, lifted, own) = self.h.raw(*method, false)?;
             let main = std::mem::replace(&mut self.lifted, lifted);
             self.defs.extend(values(&self.lifted));
+            without_circles(&mut self.defs);
             let first = self.lifted.blocks.get(&0).ok_or("a `finally` without code")?;
             let parent = first.stmts.iter().find_map(|e| self.sets_state(e)).flatten().ok_or("a `finally` that is not clear")?;
             around.insert(*state, parent);
@@ -458,7 +532,7 @@ impl Machine<'_, '_, '_> {
             // An answer to an exception starts inside the same `try` as what it protects.
             for c in &self.body.clauses {
                 if let Some(state) = out.get(&(0, c.body.0, 0)).copied() {
-                    let filter = if let Protection::Filter(f) = c.kind { Some(f) } else { None };
+                    let filter = if let Protection::Filter(f, _) = c.kind { Some(f) } else { None };
                     waiting.extend(filter.into_iter().chain([c.handler.0]).map(|h| ((0, h, 0), state)).filter(|(k, _)| !out.contains_key(k) && pieces.contains_key(k)));
                 }
             }
@@ -493,7 +567,7 @@ impl Machine<'_, '_, '_> {
                 return Err("a protected part without code");
             }
             let kind = match c.kind {
-                Protection::Filter(f) => Protection::Filter(*number.get(&(unit, f, 0)).ok_or("a filter without code")?),
+                Protection::Filter(f, _) => Protection::Filter(*number.get(&(unit, f, 0)).ok_or("a filter without code")?, handler.0),
                 kind => kind,
             };
             out.push(Clause { kind, body, handler });
@@ -626,8 +700,11 @@ impl Machine<'_, '_, '_> {
         let answers: Vec<usize> = b.stmts.iter().enumerate().skip(kept).filter(|(_, e)| filled(e).is_some_and(|f| answered(&self.defs, f.1) == test || test.ty.is_dynamic() && f.1.kind == Kind::Var(awaiter))).map(|(i, _)| i).collect();
         // The result is read just after.
         let mut target = there;
-        while let Some(End::Goto(t)) = self.lifted.blocks.get(&target).filter(|b| b.stmts.is_empty()).map(|b| &b.end) {
-            target = *t;
+        for _ in 0..50 {
+            match self.lifted.blocks.get(&target).filter(|b| b.stmts.is_empty()).map(|b| &b.end) {
+                Some(End::Goto(t)) => target = *t,
+                _ => break,
+            }
         }
         let w = self.h.vars.len();
         let mut found = false;
@@ -767,6 +844,18 @@ impl Machine<'_, '_, '_> {
     fn clean_up(&mut self) {
         // The object is often in a local variable.
         self.defs = values(&self.lifted);
+        // Structures are cleared through their address.
+        for e in self.lifted.blocks.values_mut().flat_map(|b| &mut b.stmts) {
+            let Kind::Assign(place, value) = &mut e.kind else { continue };
+            let Kind::Deref(inner) = &place.kind else { continue };
+            if value.kind == Kind::Default {
+                if let Kind::Address(whole) | Kind::Given(whole) = &known(&self.defs, inner).kind {
+                    if let Kind::Var(_) = whole.kind {
+                        *place = whole.clone();
+                    }
+                }
+            }
+        }
         if let Some(this) = self.h.this {
             let same: BTreeSet<VarId> = self.defs.iter().filter(|(v, value)| matches!(self.h.vars[**v].origin, Origin::Local(_)) && known(&self.defs, value).kind == Kind::Var(this)).map(|(v, _)| *v).collect();
             for b in self.lifted.blocks.values_mut() {
@@ -828,7 +917,7 @@ impl Machine<'_, '_, '_> {
                 }
             }
             let place = at & !AGAIN;
-            let answers = self.body.clauses.iter().filter(|c| (c.body.0..c.body.1).contains(&place)).flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f) = c.kind { Some(f) } else { None }]).flatten();
+            let answers = self.body.clauses.iter().filter(|c| (c.body.0..c.body.1).contains(&place)).flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f, _) = c.kind { Some(f) } else { None }]).flatten();
             let next: Vec<u32> = if stopped { answers.collect() } else { b.end.exits().into_iter().chain(answers).collect() };
             waiting.extend(next.into_iter().filter(|t| self.lifted.blocks.contains_key(t) && seen.insert(*t)).map(|t| (t, 0)));
         }

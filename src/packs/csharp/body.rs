@@ -1,11 +1,12 @@
 //! The code of a method, from its instructions to its statements.
 
 use super::coerce::Typer;
-use super::late;
+use super::declare::Declarer;
+use super::{late, patterns, tuples};
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
-use super::sugar::Sugar;
+use super::sugar::{Sugar, AWAIT};
 use super::locals::{declare_inside, mentioned, mentioned_in, natural, unique, Places};
 use super::names::{valid, Names, Scope};
 use super::print::{mark_given, Made, Printer};
@@ -15,6 +16,7 @@ use crate::dotnet::lift::AGAIN;
 use crate::dotnet::signature::Type;
 use crate::dotnet::shape::INNER;
 use crate::dotnet::simplify::{simplify, uses_var};
+use crate::dotnet::texts::TEXTS;
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, Member, MethodRef};
 use std::cell::{Cell, RefCell};
@@ -52,6 +54,12 @@ impl Code {
         let stmts = vec![Stmt::Throw(Some(Expr::new(Kind::Null, Type::Null, 0)), 0)];
         Code { method, addr, stmts, is_stub: true, ..Code::default() }
     }
+}
+
+/// The list of a loop or the value of a `using`, and the word before it when it
+/// waits.
+fn awaited(e: &Expr) -> (&Expr, &'static str) {
+    if let Kind::Helper(AWAIT, args) = &e.kind { (&args[0], "await ") } else { (e, "") }
 }
 
 /// Whether a method returns `ref readonly`.
@@ -125,13 +133,15 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
     let returns = h.a.methods[method].signature.returns.clone();
     let opened = h.open(method, plain)?;
     let addr = opened.body.addr;
-    let is_async = matches!(opened.form, Form::Async(_));
+    let is_async = matches!(opened.form, Form::Async(_) | Form::AsyncIterator);
     let (mut stmts, own) = statements(h, opened, &returns);
     if !plain {
         h.check(&stmts)?;
     }
     h.place_locals(&mut stmts);
     late::restore(&mut stmts, &mut h.vars);
+    patterns::restore(h.a, &mut stmts, &h.vars);
+    tuples::restore(h.a, &mut stmts, &mut h.vars);
     let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), is_async, ..Code::default() };
     if h.a.methods[method].name == ".ctor" {
         take_first(h.a, &mut code, &mut stmts);
@@ -147,7 +157,7 @@ pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<St
     let returns = match &opened.form {
         Form::Plain => returns,
         Form::Async(ty) => ty,
-        Form::Iterator => &Type::Void,
+        Form::Iterator | Form::AsyncIterator => &Type::Void,
     };
     let lifted = &mut opened.lifted;
     let known = h.vars.len();
@@ -176,7 +186,7 @@ pub fn statements(h: &mut Hidden, mut opened: Opened, returns: &Type) -> (Vec<St
     Sugar { a, vars: &mut vars, times }.list(&mut stmts);
     own.extend(known..vars.len());
     fix(&Typer { a, vars: &vars }, &mut stmts, returns);
-    if opened.form == Form::Iterator {
+    if matches!(opened.form, Form::Iterator | Form::AsyncIterator) {
         let mut gives = false;
         stmts.iter().for_each(|s| s.walk(&mut |s| gives |= matches!(s, Stmt::Do(Expr { kind: Kind::Yield(_), .. }))));
         stops(&mut stmts);
@@ -901,6 +911,21 @@ impl<'p, 'a> Writer<'p, 'a> {
         }
     }
 
+    /// The variables that the values of a list go in, when its code starts by
+    /// taking each one apart and never needs it whole.
+    fn item_parts(&self, v: VarId, body: &[Stmt]) -> Option<String> {
+        let (Stmt::Do(e), rest) = body.split_first()? else { return None };
+        let (value, places) = tuples::apart(e)?;
+        let mut value = value;
+        while let Kind::Address(p) | Kind::Given(p) | Kind::Deref(p) = &value.kind {
+            value = p;
+        }
+        let mut others = BTreeSet::new();
+        mentioned_in(rest, &mut others);
+        let fresh = places.iter().all(|p| matches!(&p.kind, Kind::Fresh(_)) || matches!(&p.kind, Kind::Given(p) if matches!(p.kind, Kind::Fresh(_))));
+        (value.kind == Kind::Var(v) && fresh && !others.contains(&v)).then(|| format!("({})", places.iter().map(|p| self.p.part(p)).collect::<Vec<_>>().join(", ")))
+    }
+
     /// An expression as a statement.
     fn action(&self, e: &Expr) -> String {
         if let Kind::Unless(object, access) = &e.kind {
@@ -908,9 +933,10 @@ impl<'p, 'a> Writer<'p, 'a> {
                 return format!("if ({test}) {text};");
             }
         }
-        let text = self.p.text(e);
+        let text = self.p.parts(e).unwrap_or_else(|| self.p.text(e));
         let is_statement = match &e.kind {
             Kind::Unless(_, access) => matches!(access.kind, Kind::Call(_)),
+            _ if tuples::apart(e).is_some() => true,
             Kind::Assign(..) | Kind::Compound { .. } | Kind::Step { .. } | Kind::New(..) | Kind::CallPointer(..) => true,
             Kind::Call(c) => c.object.is_some() || !c.method.name.starts_with("op_") && !text.starts_with("typeof(") && !(c.method.name == "Concat" && !text.ends_with(')')),
             Kind::Helper(..) => e.ty == Type::Void,
@@ -1012,14 +1038,20 @@ impl<'p, 'a> Writer<'p, 'a> {
                 self.block(body, out);
             }
             Stmt::Foreach(v, e, body) => {
-                let text = format!("foreach ({} {} in {})", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v], self.p.text(e));
+                let (e, before) = awaited(e);
+                let (item, body) = match self.item_parts(*v, body) {
+                    Some(parts) => (parts, &body[1..]),
+                    None => (format!("{} {}", self.p.var_ty(&self.p.vars[*v].ty), self.p.var_names[*v]), &body[..]),
+                };
+                let text = format!("{before}foreach ({item} in {})", self.p.text(e));
                 self.head(text, e, out);
                 self.block(body, out);
             }
             Stmt::Using(v, e, body) => {
+                let (e, before) = awaited(e);
                 let text = match v {
-                    Some(v) => format!("using ({} = {})", self.declaration(*v, None), self.p.text(e)),
-                    None => format!("using ({})", self.p.text(e)),
+                    Some(v) => format!("{before}using ({} = {})", self.declaration(*v, None), self.p.text(e)),
+                    None => format!("{before}using ({})", self.p.text(e)),
                 };
                 self.head(text, e, out);
                 self.block(body, out);
@@ -1063,6 +1095,12 @@ impl<'p, 'a> Writer<'p, 'a> {
         let root = self.p.scope.method.unwrap_or(l.method);
         let signature = Hidden::signature(a, root, l.method);
         let own = MethodRef { owner: Type::Unknown, name: m.name.clone(), signature: signature.clone(), args: Vec::new(), own: Some(l.method) };
+        let before = self.p.names.inside.replace(Some(l.method));
+        let mut generics = m.generics[Hidden::first_generic(a, root, l.method).min(m.generics.len())..].to_vec();
+        let (of_type, of_method) = Hidden::generics(a, root, l.method);
+        generics.iter_mut().flat_map(|g| &mut g.constraints).for_each(|t| *t = t.with(&of_type, &of_method));
+        let constraints = Declarer::constraints(a, &generics, 0, self.p);
+        let generics = if generics.is_empty() { String::new() } else { format!("<{}>", generics.iter().map(|g| valid(&g.name)).collect::<Vec<_>>().join(", ")) };
         let params: Vec<String> = l
             .params
             .iter()
@@ -1075,10 +1113,11 @@ impl<'p, 'a> Writer<'p, 'a> {
         let name = self.p.local_names.and_then(|n| n.get(&l.method)).cloned().unwrap_or_default();
         out.space();
         let word = if l.is_async { "async " } else { "" };
-        out.push(&format!("{word}{} {name}({})", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
+        out.push(&format!("{word}{} {name}{generics}({}){constraints}", self.p.ty(&signature.returns), params.join(", ")), vec![l.addr]);
         out.open();
         Writer::new(self.p, l.addr).code(&l.body, out);
         out.close("");
+        self.p.names.inside.set(before);
     }
 
     fn conditional(&mut self, s: &Stmt, before: &str, out: &mut Lines) {
@@ -1097,12 +1136,20 @@ impl<'p, 'a> Writer<'p, 'a> {
     }
 
     fn switch(&mut self, e: &Expr, sections: &[Section], out: &mut Lines) {
+        // The numbers of the sections can stand for texts.
+        let (e, texts) = match &e.kind {
+            Kind::Helper(TEXTS, args) => (&args[0], &args[1..]),
+            _ => (e, &[][..]),
+        };
         let text = format!("switch ({})", self.p.text(e));
         self.head(text, e, out);
         out.open();
         for s in sections {
             for v in &s.values {
-                let value = self.p.typer().to(Expr::int(*v, 0), &e.ty);
+                let value = match texts.get(*v as usize) {
+                    Some(text) => text.clone(),
+                    None => self.p.typer().to(Expr::int(*v, 0), &e.ty),
+                };
                 out.line(&format!("case {}:", self.p.text(&value)));
             }
             if s.default {

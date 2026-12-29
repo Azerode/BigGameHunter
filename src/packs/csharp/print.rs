@@ -3,16 +3,19 @@
 use super::body::Writer;
 use super::coerce::Typer;
 use super::lines::Lines;
+use super::patterns::IS;
+use super::tuples::{self, PARTS};
 use super::names::{bare, valid, Names, Scope};
 use crate::dotnet::attributes::Value;
 use crate::dotnet::signature::{Type, TypeId, DYNAMIC};
 use super::library;
+use super::hidden::Hidden;
 use super::infer::{deducible, extends};
 use crate::dotnet::made::CLONE;
 use crate::dotnet::simplify::same;
 use crate::dotnet::tables;
 use crate::dotnet::tree::*;
-use crate::dotnet::{Assembly, Member, MethodRef};
+use crate::dotnet::{Assembly, FieldRef, Member, MethodRef};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -288,6 +291,7 @@ impl Printer<'_> {
             Kind::Float(n) => (float(*n, &e.ty), if *n < 0.0 { UNARY } else { PRIMARY }),
             Kind::Text(t) => (quoted(t), PRIMARY),
             Kind::Var(v) => (self.var_names[*v].clone(), PRIMARY),
+            Kind::Field(Some(object), f) if self.part_name(object, f).is_some() => (format!("{}.{}", self.at(object, PRIMARY), self.part_name(object, f).unwrap_or_default()), PRIMARY),
             Kind::Field(object, f) => {
                 let name = f.own.map_or_else(|| valid(&f.name), |i| self.names.fields[i].clone());
                 (self.member(object.as_deref(), &f.owner, false, &name, ""), PRIMARY)
@@ -331,7 +335,7 @@ impl Printer<'_> {
                 (format!("{}({})", self.at(f, PRIMARY), args.join(", ")), PRIMARY)
             }
             Kind::New(m, args) => {
-                let text = self.new_object(m, args);
+                let text = self.named_parts(m, args, &e.ty).unwrap_or_else(|| self.new_object(m, args));
                 let level = if text.starts_with(['(', '-']) { UNARY } else { PRIMARY };
                 (text, level)
             }
@@ -339,6 +343,12 @@ impl Printer<'_> {
                 Ok(text) => (text, PRIMARY),
                 Err((test, text)) => (format!("{test} ? {text} : null"), CHOICE),
             },
+            Kind::Helper(IS, all) => match &all[1].kind {
+                Kind::Given(place) if !matches!(place.kind, Kind::Fresh(_)) => (format!("({} = {} as {}) != null", self.text(place), self.at(&all[0], ORDER), self.ty(&all[1].ty)), EQUAL),
+                Kind::Given(place) if place.kind == Kind::Fresh(None) => (format!("{} is {}", self.settled(&all[0], ORDER), self.ty(&all[1].ty)), ORDER),
+                _ => (format!("{} is {}", self.settled(&all[0], ORDER), self.text(&all[1])), ORDER),
+            },
+            Kind::Helper(PARTS, all) => (format!("({})", all.iter().map(|p| self.part(p)).collect::<Vec<_>>().join(", ")), PRIMARY),
             Kind::Filled(base, items) => self.filled(base, items),
             Kind::Fresh(v) => (format!("{} {}", self.var_ty(&e.ty), v.map_or("_", |v| &self.var_names[v])), PRIMARY),
             Kind::Itself => (ITSELF.into(), PRIMARY),
@@ -429,6 +439,45 @@ impl Printer<'_> {
             Kind::Helper(name, args) => self.helper(name, args, &e.ty),
             Kind::Lost(why) => two_comment(why),
         }
+    }
+
+    /// The name of a value inside another one, when its type tells it.
+    fn part_name(&self, object: &Expr, f: &FieldRef) -> Option<String> {
+        let Type::Named(_, args) = object.ty.target().unwrap_or(&object.ty) else { return None };
+        let n = f.name.strip_prefix("Item").filter(|_| args.is_named() && is_tuple(self.a, &f.owner))?;
+        args.name(n.parse::<usize>().ok()?.checked_sub(1)?).map(valid)
+    }
+
+    /// `(name: value, other: value)`, where the names are not those of the values.
+    fn named_parts(&self, m: &MethodRef, args: &[Expr], ty: &Type) -> Option<String> {
+        let Type::Named(_, names) = ty else { return None };
+        if !names.is_named() || !is_tuple(self.a, &m.owner) || args.len() != names.len() || args.iter().any(|e| self.is_null(e)) {
+            return None;
+        }
+        let one = |(i, e): (usize, &Expr)| {
+            let text = self.argument(e, m, i, args.len());
+            match names.name(i).map(valid) {
+                Some(n) if text != n && !text.ends_with(&format!(".{n}")) => format!("{n}: {text}"),
+                _ => text,
+            }
+        };
+        Some(format!("({})", args.iter().enumerate().map(one).collect::<Vec<_>>().join(", ")))
+    }
+
+    /// One of several places that receive the parts of a value.
+    pub fn part(&self, e: &Expr) -> String {
+        match &e.kind {
+            Kind::Fresh(None) => "_".into(),
+            Kind::Given(p) => self.at(p, ASSIGN),
+            _ => self.at(e, ASSIGN),
+        }
+    }
+
+    /// `(a, b) = value`.
+    pub fn parts(&self, e: &Expr) -> Option<String> {
+        let (value, places) = tuples::apart(e)?;
+        let places: Vec<String> = places.iter().map(|p| self.part(p)).collect();
+        Some(format!("({}) = {}", places.join(", "), self.at(value, ASSIGN)))
     }
 
     fn lambda(&self, l: &Lambda) -> String {
@@ -647,13 +696,12 @@ impl Printer<'_> {
     /// Whether a type accepts `null`, so that `as` can give it.
     fn can_be_null(&self, t: &Type) -> bool {
         const CLASS: u32 = 4;
-        let list = match t {
-            Type::Var(_) => self.scope.ty.map(|t| &self.a.types[t].generics),
-            Type::MethodVar(_) => self.scope.method.map(|m| &self.a.methods[m].generics),
+        let generic = match t {
+            Type::Var(n) => self.scope.ty.and_then(|t| self.a.types[t].generics.get(*n as usize)),
+            Type::MethodVar(n) => self.names.of_method(*n, self.scope),
             t => return self.a.is_value(t) == Some(false),
         };
-        let (Type::Var(n) | Type::MethodVar(n)) = t else { return false };
-        list.and_then(|g| g.get(*n as usize)).is_some_and(|g| g.flags & CLASS != 0 || g.constraints.iter().any(|c| self.a.is_value(c) == Some(false) && !self.is_interface(c)))
+        generic.is_some_and(|g| g.flags & CLASS != 0 || g.constraints.iter().any(|c| self.a.is_value(c) == Some(false) && !self.is_interface(c)))
     }
 
     /// Whether C# only converts between these types through `object`.
@@ -761,18 +809,24 @@ impl Printer<'_> {
 
     /// The name of a method with what comes before it.
     pub fn method_name(&self, object: Option<&Expr>, m: &MethodRef, direct: bool) -> String {
-        let is_local = m.own.is_some_and(|i| self.local_names.is_some_and(|l| l.contains_key(&i)));
-        let name = self.bare_name(object, m, direct);
-        if is_local { name } else { name + &self.given(m) }
+        self.bare_name(object, m, direct) + &self.given(m)
+    }
+
+    /// How many generic types a function inside a method takes from it, before
+    /// its own.
+    fn inherited(&self, m: &MethodRef) -> usize {
+        let local = m.own.filter(|i| self.local_names.is_some_and(|l| l.contains_key(i)));
+        local.zip(self.scope.method).map_or(0, |(m, root)| Hidden::first_generic(self.a, root, m))
     }
 
     /// The types that a generic method receives.
     fn given(&self, m: &MethodRef) -> String {
+        let args = &m.args[self.inherited(m).min(m.args.len())..];
         // The compiler finds by itself the types that have no name.
-        if m.args.is_empty() || m.args.iter().any(|a| self.names.is_nameless(a)) {
+        if args.is_empty() || m.args.iter().any(|a| self.names.is_nameless(a)) {
             return String::new();
         }
-        format!("<{}>", m.args.iter().map(|a| self.ty(a)).collect::<Vec<_>>().join(", "))
+        format!("<{}>", args.iter().map(|a| self.ty(a)).collect::<Vec<_>>().join(", "))
     }
 
     /// The name of a method without the types that it receives.
@@ -857,7 +911,7 @@ impl Printer<'_> {
         if let Some(o) = c.object.as_ref().filter(|_| m.name.is_empty() || m.name == "Invoke" && self.is_delegate(&m.owner)) {
             return (format!("{}({})", self.at(o, PRIMARY), args.join(", ")), PRIMARY);
         }
-        let given = if deducible(self.a, m, &c.args) { String::new() } else { self.given(m) };
+        let given = if deducible(self.a, m, &c.args, self.inherited(m)) { String::new() } else { self.given(m) };
         let is_local = m.own.is_some_and(|i| self.local_names.is_some_and(|l| l.contains_key(&i)));
         if !is_local && extends(self.a, m, &c.args, &self.names.extensions) {
             if let Type::Named(id, _) = &m.owner {
@@ -870,7 +924,7 @@ impl Printer<'_> {
             args.remove(0);
             return (format!("{}.{name}{given}({})", self.at(&c.args[0], PRIMARY), args.join(", ")), PRIMARY);
         }
-        (format!("{}{}({})", self.bare_name(c.object.as_ref(), m, c.direct), if is_local { "" } else { &given }, args.join(", ")), PRIMARY)
+        (format!("{}{}({})", self.bare_name(c.object.as_ref(), m, c.direct), given, args.join(", ")), PRIMARY)
     }
 
     fn is_delegate(&self, t: &Type) -> bool {

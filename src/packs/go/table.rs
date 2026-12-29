@@ -392,6 +392,8 @@ impl Module {
 /// constants come after it, and the program does not say where they start.
 fn last_type(image: &Image, start: u64, end: u64) -> Option<u64> {
     let word = u64::from(image.abi.word());
+    // Damage can put the end billions of bytes further.
+    let end = end.min(start + image.bytes_at(start).len() as u64);
     let start = start.next_multiple_of(word);
     let last = (0..end.checked_sub(start)? / word).rev().map(|n| start + n * word).find(|a| is_type(image, start, *a))?;
     Some(last + 4 * word + 16)

@@ -83,7 +83,7 @@ pub fn regions(body: &Body, at: u32) -> Vec<usize> {
     let place = at & !AGAIN;
     let mut out = Vec::new();
     for (i, c) in body.clauses.iter().enumerate() {
-        let filter = if let Protection::Filter(f) = c.kind { (f, c.handler.0) } else { (0, 0) };
+        let filter = if let Protection::Filter(from, to) = c.kind { (from, to) } else { (0, 0) };
         let within = |r: (u32, u32)| (r.0..r.1).contains(&place);
         let parts = [within(c.body) && (at & AGAIN == 0 || c.body.0 != place), within(c.handler), within(filter)];
         out.extend((0..3).filter(|k| parts[*k]).map(|k| i * 3 + k));
@@ -174,7 +174,7 @@ fn leaders(body: &Body) -> BTreeSet<u32> {
     }
     for c in &body.clauses {
         out.extend([c.body.0, c.body.1, c.handler.0, c.handler.1]);
-        if let Protection::Filter(at) = c.kind {
+        if let Protection::Filter(at, _) = c.kind {
             out.insert(at);
         }
     }
@@ -193,7 +193,7 @@ impl Lifter<'_, '_> {
         for c in &body.clauses {
             let (starts, ty): (Vec<u32>, Type) = match c.kind {
                 Protection::Catch(token) => (vec![c.handler.0], self.type_token(token)),
-                Protection::Filter(at) => (vec![c.handler.0, at], Type::Object),
+                Protection::Filter(at, _) => (vec![c.handler.0, at], Type::Object),
                 _ => {
                     entry.insert(c.handler.0, Vec::new());
                     waiting.push(c.handler.0);

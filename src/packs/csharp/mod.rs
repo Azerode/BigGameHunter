@@ -16,6 +16,9 @@ mod names;
 mod print;
 mod record;
 mod sugar;
+mod patterns;
+mod tuples;
+mod waits;
 
 use super::{Detection, ManagedPack, Manifest};
 use crate::decompile::{Link, Output, SourceFile};

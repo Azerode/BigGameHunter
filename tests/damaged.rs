@@ -325,9 +325,9 @@ fn damaged_dotnet_programs_never_crash() {
     let dir = common::scratch("damaged-dotnet");
     let mut originals = Vec::new();
     for compiler in common::DotNet::all() {
-        for (name, release) in [("Flow", true), ("Values", false), ("Objects", true), ("Unsafe", false), ("Sugar", true), ("Lambdas", false), ("Modern", true), ("Made", true), ("Machines", true), ("Dynamic", true), ("Features", true), ("Window", true)] {
-            let out = dir.join(format!("{name}-{}.exe", compiler.name));
-            if matches!(name, "Modern" | "Made" | "Machines" | "Dynamic") && compiler.is_old() {
+        for (name, release) in [("Flow", true), ("Values", false), ("Objects", true), ("Unsafe", false), ("Sugar", true), ("Lambdas", false), ("Modern", true), ("Made", true), ("Machines", true), ("Dynamic", true), ("Features", true), ("Window", true), ("Long", true), ("Waits", true), ("Waits", false), ("Tuples", true), ("Patterns", true)] {
+            let out = dir.join(format!("{name}-{release}-{}.exe", compiler.name));
+            if matches!(name, "Modern" | "Made" | "Machines" | "Dynamic" | "Long" | "Waits" | "Tuples" | "Patterns") && compiler.is_old() {
                 continue;
             }
             if name == "Window" {

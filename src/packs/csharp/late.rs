@@ -32,7 +32,7 @@ pub fn restore(code: &mut Vec<Stmt>, vars: &mut [Var]) {
 
 /// Calls `f` for all the expressions, also inside other methods, the innermost
 /// first.
-fn each_expr(code: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
+pub fn each_expr(code: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
     fn go(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
         if let Kind::Lambda(l) = &mut e.kind {
             each_expr(&mut l.body, f);
@@ -53,7 +53,7 @@ fn each_expr(code: &mut [Stmt], f: &mut dyn FnMut(&mut Expr)) {
 }
 
 /// Calls `f` for all the lists of statements, the innermost first.
-fn each_block(code: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
+pub fn each_block(code: &mut Vec<Stmt>, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
     fn inside(e: &mut Expr, f: &mut dyn FnMut(&mut Vec<Stmt>)) {
         if let Kind::Lambda(l) = &mut e.kind {
             each_block(&mut l.body, f);

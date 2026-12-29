@@ -3,9 +3,10 @@
 use super::infer::extensions;
 use super::library::spaces;
 use crate::dotnet::given::Item;
-use crate::dotnet::signature::{Signature, Type, TypeId};
+use super::hidden::is_closure;
+use crate::dotnet::signature::{Args, Signature, Type, TypeId};
 use crate::dotnet::{Assembly, Event};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const KEYWORDS: &[&str] = &[
@@ -55,6 +56,8 @@ pub struct Names<'a> {
     nameless: RefCell<BTreeSet<usize>>,
     /// Those that the text had to name.
     pub needed: RefCell<BTreeSet<usize>>,
+    /// The function inside a method that the text is in.
+    pub inside: Cell<Option<usize>>,
     /// Methods of the program that extend other types.
     pub extensions: HashSet<&'a str>,
     /// `nint` is the usual name since .NET 7.
@@ -114,6 +117,7 @@ impl<'a> Names<'a> {
             spaces: RefCell::default(),
             nameless: RefCell::new((0..a.types.len()).filter(|i| is_nameless(a, *i)).collect()),
             needed: RefCell::default(),
+            inside: Cell::default(),
             extensions: extensions(a),
             recent: runtime(a) >= 7,
             renamed: RefCell::default(),
@@ -294,6 +298,16 @@ impl<'a> Names<'a> {
         list.and_then(|g| g.get(n as usize)).map_or(format!("T{n}"), |g| valid(&g.name))
     }
 
+    /// A generic type of a method, or of a function inside it.
+    pub fn of_method(&self, n: u32, scope: Scope) -> Option<&'a crate::dotnet::Generic> {
+        let a = self.a;
+        let m = &a.methods[self.inside.get().or(scope.method)?];
+        // The class of the variables that methods share has those of the method.
+        let t = &a.types[m.owner];
+        let around = t.outer.filter(|_| is_closure(a, m.owner)).map_or(&[][..], |o| t.generics.get(a.types[o].generics.len()..).unwrap_or_default());
+        around.iter().chain(&m.generics).nth(n as usize)
+    }
+
     pub fn show(&self, t: &Type, scope: Scope) -> String {
         let simple = match t {
             Type::Void => "void",
@@ -322,7 +336,7 @@ impl<'a> Names<'a> {
                 "TypedReference"
             }
             Type::Var(n) => return self.generic(*n, scope.ty.map(|t| &self.a.types[t].generics[..])),
-            Type::MethodVar(n) => return self.generic(*n, scope.method.map(|m| &self.a.methods[m].generics[..])),
+            Type::MethodVar(n) => return self.of_method(*n, scope).map_or(format!("T{n}"), |g| valid(&g.name)),
             Type::Array(t, rank) => {
                 // The outermost dimensions come first in C#.
                 let (mut element, mut ranks) = (&**t, format!("[{}]", ",".repeat(*rank as usize - 1)));
@@ -353,14 +367,21 @@ impl<'a> Names<'a> {
         format!("delegate*{how}<{}>", types.join(", "))
     }
 
-    fn named(&self, id: TypeId, args: &[Type], scope: Scope) -> String {
+    fn named(&self, id: TypeId, args: &Args, scope: Scope) -> String {
         let (space, name, outer) = self.a.names_of(id);
         if space == "System" && outer.is_none() {
-            match (name, args) {
+            match (name, &args[..]) {
                 ("Nullable`1", [t]) => return format!("{}?", self.show(t, scope)),
                 ("Decimal", _) => return "decimal".into(),
                 _ if name.starts_with("ValueTuple`") && (2..8).contains(&args.len()) => {
-                    let args: Vec<String> = args.iter().map(|a| self.show(a, scope)).collect();
+                    let args: Vec<String> = args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| match args.name(i) {
+                            Some(name) => format!("{} {}", self.show(a, scope), valid(name)),
+                            None => self.show(a, scope),
+                        })
+                        .collect();
                     return format!("({})", args.join(", "));
                 }
                 _ => {}

@@ -76,6 +76,10 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
     }
     thread(body, lifted, &regions);
     s.drop_unreachable(lifted);
+    if super::texts::restore(body, lifted) {
+        s.drop_unreachable(lifted);
+        s.recount(lifted);
+    }
     loop {
         while s.join_blocks(lifted, &regions) {}
         let before = lifted.blocks.values().map(|b| b.stmts.len()).sum::<usize>();
@@ -88,6 +92,13 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
         }
         s.tidy_all(lifted);
     }
+    // A number alone does nothing.
+    for b in lifted.blocks.values_mut() {
+        b.stmts.retain(|e| !matches!(e.kind, Kind::Int(_) | Kind::Null | Kind::Default));
+    }
+    // Some blocks are only empty by now.
+    thread(body, lifted, &regions);
+    s.drop_unreachable(lifted);
     s.share_returns(lifted);
     while s.join_blocks(lifted, &regions) || *returns == Type::Bool && s.join_answers(lifted, &regions) {}
     for e in lifted.blocks.values_mut().flat_map(|b| b.stmts.iter_mut().chain(b.end.expr_mut())) {
@@ -96,6 +107,7 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
     }
     s.copied_with(lifted);
     s.returned(lifted);
+    while *returns == Type::Bool && s.join_answers(lifted, &regions) {}
     s.kept(lifted);
     lifted.vars = s.vars;
 }
@@ -237,10 +249,17 @@ impl Simplifier<'_, '_> {
 
     /// Replaces slots that only repeat another variable.
     fn copies(&mut self, lifted: &mut Lifted) {
+        fn last(same: &BTreeMap<VarId, VarId>, mut v: VarId) -> VarId {
+            while let Some(next) = same.get(&v) {
+                v = *next;
+            }
+            v
+        }
         let mut same: BTreeMap<VarId, VarId> = BTreeMap::new();
         for e in lifted.blocks.values().flat_map(|b| &b.stmts) {
             if let Some((v, Expr { kind: Kind::Var(from), .. })) = filled(e) {
-                if self.is_slot(v) && self.defs[v] == 1 && self.is_fixed(*from) {
+                if self.is_slot(v) && self.defs[v] == 1 && self.is_fixed(*from) && last(&same, *from) != v {
+                    // Damaged code can turn in circles.
                     same.insert(v, *from);
                 }
             }
@@ -248,16 +267,10 @@ impl Simplifier<'_, '_> {
         if same.is_empty() {
             return;
         }
-        let last = |mut v: VarId| {
-            while let Some(next) = same.get(&v) {
-                v = *next;
-            }
-            v
-        };
         for b in lifted.blocks.values_mut() {
             b.stmts.retain(|e| filled(e).is_none_or(|(v, _)| !same.contains_key(&v)));
             for e in b.stmts.iter_mut().chain(b.end.expr_mut()) {
-                rename(e, &last);
+                rename(e, &|v| last(&same, v));
             }
         }
         self.recount(lifted);
@@ -427,7 +440,7 @@ impl Simplifier<'_, '_> {
             let protected = regions[at].iter().filter(|p| *p % 3 == 0).map(|p| &body.clauses[p / 3]);
             answers.push(
                 protected
-                    .flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f) = c.kind { Some(f) } else { None }])
+                    .flat_map(|c| [Some(c.handler.0), if let Protection::Filter(f, _) = c.kind { Some(f) } else { None }])
                     .flatten()
                     .filter_map(|h| place.get(&h).copied())
                     .collect(),
@@ -1074,6 +1087,27 @@ impl Simplifier<'_, '_> {
                     lifted.blocks.get_mut(&at).unwrap().end = end;
                     *before.get_mut(&other).unwrap() -= 1;
                     return true;
+                }
+                // `if (a) b else c`, when both go to the same places.
+                let test = |t: u32| match blocks.get(&t).filter(|b| alone(t) && b.stmts.is_empty()).map(|b| &b.end) {
+                    Some(End::Test(c, yes, no)) => Some((c.clone(), *yes, *no)),
+                    _ => None,
+                };
+                if let (Some((a, yes, no)), Some((b, other_yes, other_no))) = (test(t), test(f)) {
+                    let b = match (other_yes == yes && other_no == no, other_yes == no && other_no == yes) {
+                        (true, _) => Some(b),
+                        (_, true) => Some(not(b)),
+                        _ => None,
+                    };
+                    if let Some(b) = b {
+                        let place = c.at;
+                        lifted.blocks.remove(&t);
+                        lifted.blocks.remove(&f);
+                        lifted.blocks.get_mut(&at).unwrap().end = End::Test(Expr::new(Kind::Choose(Box::new([c, a, b])), Type::Bool, place), yes, no);
+                        *before.get_mut(&yes).unwrap() -= 1;
+                        *before.get_mut(&no).unwrap() -= 1;
+                        return true;
+                    }
                 }
                 self.choose(lifted, at, (c, t, f), before, regions)
             }

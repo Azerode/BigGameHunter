@@ -14,7 +14,7 @@ use crate::dotnet::lift::{lift, End, Lifted};
 use crate::dotnet::signature::{Signature, Type, TypeId};
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, FieldRef, Member, MethodRef};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Why a method keeps its long form.
 pub type Refused = &'static str;
@@ -241,16 +241,17 @@ impl<'a, 'b> Hidden<'a, 'b> {
     fn translate(&self, method: usize, lifted: &mut Lifted, vars: &mut [Var]) -> Result<(), Refused> {
         let a = self.a;
         let (m, root) = (&a.methods[method], &a.methods[self.root]);
+        let is_local = is_local(a, method);
         let common = a.types[root.owner].generics.len();
         let count = a.types[m.owner].generics.len();
-        if m.generics.len() > root.generics.len() || count > common + root.generics.len() {
+        if m.generics.len() > root.generics.len() && !is_local || count > common + root.generics.len() {
             return Err("a generic function inside a method");
         }
         if count <= common {
             return Ok(());
         }
-        let of_type: Vec<Type> = (0..count).map(|i| if i < common { Type::Var(i as u32) } else { Type::MethodVar((i - common) as u32) }).collect();
-        let to = |t: &mut Type| *t = t.with(&of_type, &[]);
+        let (of_type, of_method) = Hidden::generics(a, self.root, method);
+        let to = |t: &mut Type| *t = t.with(&of_type, &of_method);
         vars.iter_mut().for_each(|v| to(&mut v.ty));
         for b in lifted.blocks.values_mut() {
             b.stmts.iter_mut().chain(b.end.expr_mut()).for_each(|e| each_type(e, &to));
@@ -463,7 +464,7 @@ impl<'a, 'b> Hidden<'a, 'b> {
         self.depth += 1;
         self.absorbed.insert(method);
         let opened = self.open(method, false)?;
-        let (addr, params, is_async) = (opened.body.addr, opened.params.clone(), matches!(opened.form, Form::Async(_)));
+        let (addr, params, is_async) = (opened.body.addr, opened.params.clone(), matches!(opened.form, Form::Async(_) | Form::AsyncIterator));
         let returns = Hidden::signature(a, self.root, method).returns;
         let (body, own) = super::body::statements(self, opened, &returns);
         for v in &own {
@@ -511,6 +512,14 @@ impl<'a, 'b> Hidden<'a, 'b> {
                 needed.get_mut(m).unwrap().extend(more);
             }
         }
+        // Those that lead to each one, which it has to be visible from.
+        let mut users: BTreeMap<usize, BTreeSet<usize>> = all.keys().map(|m| (*m, BTreeSet::from([*m]))).collect();
+        for _ in 0..all.len() {
+            for (m, others) in &calls {
+                let from = users[m].clone();
+                others.iter().for_each(|o| if let Some(u) = users.get_mut(o) { u.extend(&from) });
+            }
+        }
         // A function can be inside another one, and use its variables.
         let owner = |all: &BTreeMap<usize, Lambda>, m: usize| all.iter().find(|(o, l)| **o != m && needed[&m].iter().any(|v| l.own.contains(v))).map(|(o, _)| *o);
         while let Some((m, o)) = {
@@ -519,11 +528,11 @@ impl<'a, 'b> Hidden<'a, 'b> {
         } {
             let l = all.remove(&m).unwrap();
             let body = &mut all.get_mut(&o).unwrap().body;
-            let left = put_local(body, &needed[&m], l, &self.vars);
+            let left = put_local(body, &needed[&m], &users[&m], l, &self.vars);
             body.extend(left.map(|l| Stmt::Local(Box::new(l))));
         }
         for (m, l) in all {
-            let left = put_local(code, &needed[&m], l, &self.vars);
+            let left = put_local(code, &needed[&m], &users[&m], l, &self.vars);
             code.extend(left.map(|l| Stmt::Local(Box::new(l))));
         }
     }
@@ -531,10 +540,24 @@ impl<'a, 'b> Hidden<'a, 'b> {
     /// The signature of a method taken out of another one, in the terms of
     /// that one.
     pub fn signature(a: &Assembly, root: usize, method: usize) -> Signature {
+        let (of_type, of_method) = Hidden::generics(a, root, method);
+        a.methods[method].signature.with(&of_type, &of_method)
+    }
+
+    /// What the generic types of a method taken out of another one are there:
+    /// those of its class, then its own, which come after those of the other.
+    pub fn generics(a: &Assembly, root: usize, method: usize) -> (Vec<Type>, Vec<Type>) {
         let common = a.types[a.methods[root].owner].generics.len();
         let count = a.types[a.methods[method].owner].generics.len();
-        let of_type: Vec<Type> = (0..count).map(|i| if i < common { Type::Var(i as u32) } else { Type::MethodVar((i - common) as u32) }).collect();
-        a.methods[method].signature.with(&of_type, &[])
+        let of_type = (0..count).map(|i| if i < common { Type::Var(i as u32) } else { Type::MethodVar((i - common) as u32) }).collect();
+        let before = count.saturating_sub(common);
+        (of_type, (0..a.methods[method].generics.len()).map(|n| Type::MethodVar((n + before) as u32)).collect())
+    }
+
+    /// The generic types that a function inside a method has for itself: the
+    /// number of the first one, in its list.
+    pub fn first_generic(a: &Assembly, root: usize, method: usize) -> usize {
+        if a.methods[method].owner == a.methods[root].owner { a.methods[root].generics.len() } else { 0 }
     }
 }
 
@@ -570,15 +593,15 @@ fn called(code: &[Stmt]) -> BTreeSet<usize> {
 }
 
 /// The variables that only exist in one block of a list, when the function that
-/// uses them is only called there too.
-fn only_in(code: &[Stmt], block: &[Stmt], needed: &BTreeSet<VarId>, l: &Lambda) -> BTreeSet<VarId> {
+/// uses them is only called there too, and those that lead to it.
+fn only_in(code: &[Stmt], block: &[Stmt], needed: &BTreeSet<VarId>, users: &BTreeSet<usize>) -> BTreeSet<VarId> {
     let count = |code: &[Stmt], v: VarId| {
         let mut all = Vec::new();
         code.iter().filter(|s| !matches!(s, Stmt::Local(_))).for_each(|s| all_uses(s, &mut all));
         all.iter().filter(|w| **w == v).count()
     };
-    let calls = |s: &&Stmt| !matches!(s, Stmt::Local(_)) && called(std::slice::from_ref(*s)).contains(&l.method);
-    if !called(block).contains(&l.method) || code.iter().filter(calls).count() != 1 {
+    let calls = |s: &&Stmt| !matches!(s, Stmt::Local(_)) && !called(std::slice::from_ref(*s)).is_disjoint(users);
+    if called(block).is_disjoint(users) || code.iter().filter(calls).count() != 1 {
         return BTreeSet::new();
     }
     needed.iter().copied().filter(|v| count(block, *v) > 0 && count(block, *v) == count(code, *v)).collect()
@@ -586,18 +609,18 @@ fn only_in(code: &[Stmt], block: &[Stmt], needed: &BTreeSet<VarId>, l: &Lambda) 
 
 /// Puts a function in the innermost list where all that it needs exists. Gives
 /// it back when none is found.
-fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, l: Lambda, vars: &[Var]) -> Option<Lambda> {
+fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, users: &BTreeSet<usize>, l: Lambda, vars: &[Var]) -> Option<Lambda> {
     let mut l = Some(l);
     for i in 0..code.len() {
         for n in 0..code[i].blocks().len() {
             let block = code[i].blocks()[n];
             let opened = opens(block, needed) || matches!(&code[i], Stmt::Foreach(v, ..) | Stmt::Using(Some(v), ..) if needed.contains(v));
-            let there = if opened { BTreeSet::new() } else { only_in(code, block, needed, l.as_ref()?) };
+            let there = if opened { BTreeSet::new() } else { only_in(code, block, needed, users) };
             if !opened && there.is_empty() {
                 continue;
             }
             let block = code[i].blocks_mut().swap_remove(n);
-            l = put_local(block, needed, l?, vars);
+            l = put_local(block, needed, users, l?, vars);
             if l.is_some() && (opened || there.iter().any(|v| starts_with(block, *v, vars))) {
                 block.extend(l.take().map(|l| Stmt::Local(Box::new(l))));
             }
@@ -606,7 +629,7 @@ fn put_local(code: &mut Vec<Stmt>, needed: &BTreeSet<VarId>, l: Lambda, vars: &[
     }
     lambdas_mut(code, &mut |inner| {
         if l.is_some() && (inner.params.iter().any(|p| needed.contains(p)) || opens(&inner.body, needed)) {
-            l = put_local(&mut inner.body, needed, l.take().unwrap(), vars);
+            l = put_local(&mut inner.body, needed, users, l.take().unwrap(), vars);
             inner.body.extend(l.take().map(|l| Stmt::Local(Box::new(l))));
         }
     });
@@ -625,7 +648,32 @@ pub fn values(lifted: &Lifted) -> HashMap<VarId, Expr> {
             }
         });
     }
-    out.into_iter().filter_map(|(v, e)| Some((v, e?))).collect()
+    let mut out = out.into_iter().filter_map(|(v, e)| Some((v, e?))).collect();
+    without_circles(&mut out);
+    out
+}
+
+/// Forgets the values that depend on themselves, which would be followed for
+/// ever: `x = x + 1`, or what damaged code does through several variables.
+pub fn without_circles(defs: &mut HashMap<VarId, Expr>) {
+    let mut links: Vec<(VarId, VarId)> = Vec::new();
+    for (v, value) in defs.iter() {
+        value.walk(&mut |e| if let Kind::Var(from) = &e.kind { links.push((*v, *from)) });
+    }
+    // What only leads into a circle or out of one is not in it.
+    loop {
+        let before = links.len();
+        let users: HashSet<VarId> = links.iter().map(|l| l.0).collect();
+        links.retain(|l| users.contains(&l.1));
+        let used: HashSet<VarId> = links.iter().map(|l| l.1).collect();
+        links.retain(|l| used.contains(&l.0));
+        if links.len() == before {
+            break;
+        }
+    }
+    for (v, _) in links {
+        defs.remove(&v);
+    }
 }
 
 /// An expression without the variables that only carry a value.
