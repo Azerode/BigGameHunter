@@ -14,7 +14,7 @@ use crate::dotnet::lift::{lift, End, Lifted};
 use crate::dotnet::signature::{Signature, Type, TypeId};
 use crate::dotnet::tree::*;
 use crate::dotnet::{Assembly, FieldRef, Member, MethodRef};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Why a method keeps its long form.
 pub type Refused = &'static str;
@@ -648,7 +648,32 @@ pub fn values(lifted: &Lifted) -> HashMap<VarId, Expr> {
             }
         });
     }
-    out.into_iter().filter_map(|(v, e)| Some((v, e?))).collect()
+    let mut out = out.into_iter().filter_map(|(v, e)| Some((v, e?))).collect();
+    without_circles(&mut out);
+    out
+}
+
+/// Forgets the values that depend on themselves, which would be followed for
+/// ever: `x = x + 1`, or what damaged code does through several variables.
+pub fn without_circles(defs: &mut HashMap<VarId, Expr>) {
+    let mut links: Vec<(VarId, VarId)> = Vec::new();
+    for (v, value) in defs.iter() {
+        value.walk(&mut |e| if let Kind::Var(from) = &e.kind { links.push((*v, *from)) });
+    }
+    // What only leads into a circle or out of one is not in it.
+    loop {
+        let before = links.len();
+        let users: HashSet<VarId> = links.iter().map(|l| l.0).collect();
+        links.retain(|l| users.contains(&l.1));
+        let used: HashSet<VarId> = links.iter().map(|l| l.1).collect();
+        links.retain(|l| used.contains(&l.0));
+        if links.len() == before {
+            break;
+        }
+    }
+    for (v, _) in links {
+        defs.remove(&v);
+    }
 }
 
 /// An expression without the variables that only carry a value.

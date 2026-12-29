@@ -1379,9 +1379,10 @@ fn comparison_switches(func: &mut Func) {
             if lo > hi {
                 continue;
             }
-            // Look through blocks that only jump.
+            // Look through blocks that only jump. Some jump to each other for ever.
             let mut b = b;
-            while let Block { stmts, phis, term: Term::Jump(t), .. } = &func.blocks[b] {
+            for _ in 0..func.blocks.len() {
+                let Block { stmts, phis, term: Term::Jump(t), .. } = &func.blocks[b] else { break };
                 if !stmts.is_empty() || !phis.is_empty() || !func.blocks[*t].phis.is_empty() || *t == b {
                     break;
                 }

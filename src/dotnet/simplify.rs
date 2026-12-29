@@ -249,10 +249,17 @@ impl Simplifier<'_, '_> {
 
     /// Replaces slots that only repeat another variable.
     fn copies(&mut self, lifted: &mut Lifted) {
+        fn last(same: &BTreeMap<VarId, VarId>, mut v: VarId) -> VarId {
+            while let Some(next) = same.get(&v) {
+                v = *next;
+            }
+            v
+        }
         let mut same: BTreeMap<VarId, VarId> = BTreeMap::new();
         for e in lifted.blocks.values().flat_map(|b| &b.stmts) {
             if let Some((v, Expr { kind: Kind::Var(from), .. })) = filled(e) {
-                if self.is_slot(v) && self.defs[v] == 1 && self.is_fixed(*from) {
+                if self.is_slot(v) && self.defs[v] == 1 && self.is_fixed(*from) && last(&same, *from) != v {
+                    // Damaged code can turn in circles.
                     same.insert(v, *from);
                 }
             }
@@ -260,16 +267,10 @@ impl Simplifier<'_, '_> {
         if same.is_empty() {
             return;
         }
-        let last = |mut v: VarId| {
-            while let Some(next) = same.get(&v) {
-                v = *next;
-            }
-            v
-        };
         for b in lifted.blocks.values_mut() {
             b.stmts.retain(|e| filled(e).is_none_or(|(v, _)| !same.contains_key(&v)));
             for e in b.stmts.iter_mut().chain(b.end.expr_mut()) {
-                rename(e, &last);
+                rename(e, &|v| last(&same, v));
             }
         }
         self.recount(lifted);

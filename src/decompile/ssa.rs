@@ -235,6 +235,9 @@ pub fn destruct(func: &mut Func) {
             conflicts.entry(b).or_default().insert(a);
         }
     };
+    // Values present at the start are all defined together. There can be
+    // thousands of them, too many to note each pair.
+    let mut start = Bits::new(func.vars.len());
     let mut defined: Vec<bool> = vec![false; func.vars.len()];
     for b in 0..func.blocks.len() {
         let mut now = live_out(func, b, &live);
@@ -247,19 +250,15 @@ pub fn destruct(func: &mut Func) {
             }
             step_back(s, &mut now);
         }
-        for p in &func.blocks[b].phis {
+        for (i, p) in func.blocks[b].phis.iter().enumerate() {
             defined[p.var] = true;
             now.ones().filter(|&o| related[o]).for_each(|o| conflict(p.var, o));
-            for q in &func.blocks[b].phis {
+            for q in &func.blocks[b].phis[i + 1..] {
                 conflict(p.var, q.var);
             }
         }
         if b == 0 {
-            // Values present at the start are all defined together.
-            let start: Vec<VarId> = now.ones().filter(|&o| related[o]).collect();
-            for (i, &x) in start.iter().enumerate() {
-                start[i + 1..].iter().for_each(|&y| conflict(x, y));
-            }
+            start = now;
         }
     }
 
@@ -277,7 +276,7 @@ pub fn destruct(func: &mut Func) {
         let list = |m: &BTreeMap<VarId, Vec<VarId>>, v| m.get(&v).cloned().unwrap_or_else(|| vec![v]);
         let (left, right) = (list(&members, a), list(&members, b));
         let right_set: BTreeSet<VarId> = right.iter().copied().collect();
-        let clash = left.iter().any(|l| {
+        let clash = [&left, &right].iter().all(|m| m.iter().any(|v| start.get(*v))) || left.iter().any(|l| {
             conflicts.get(l).is_some_and(|c| {
                 if c.len() < right.len() { c.iter().any(|x| right_set.contains(x)) } else { right.iter().any(|x| c.contains(x)) }
             })

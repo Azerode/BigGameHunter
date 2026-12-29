@@ -7,7 +7,7 @@
 //! to the place where the code goes on.
 
 use super::waits::protect;
-use super::hidden::{closure_of, each, is_this, known, move_vars, remove_unreachable, source_name, values, Hidden, Refused};
+use super::hidden::{closure_of, each, is_this, known, move_vars, remove_unreachable, source_name, values, without_circles, Hidden, Refused};
 use crate::dotnet::code::{Body, Clause, Protection};
 use crate::dotnet::lift::{Block, End, Lifted, AGAIN};
 use crate::dotnet::signature::{Type, TypeId};
@@ -313,7 +313,7 @@ impl Machine<'_, '_, '_> {
 
     fn both(&mut self) -> Result<(), Refused> {
         let promised = |m: &Self, e: &Expr, method: &str| matches!(&e.kind, Kind::Call(c) if c.method.name == method && c.object.as_ref().is_some_and(|o| m.is_field(o, &PROMISE)));
-        let outer = self.body.clauses.iter().position(|c| matches!(c.kind, Protection::Catch(_)) && self.lifted.blocks.get(&c.handler.0).is_some_and(|b| self.lifted.blocks.range(c.handler.0..c.handler.1).any(|(_, b)| b.stmts.iter().any(|e| promised(self, e, "SetException"))) && !b.stmts.is_empty()));
+        let outer = self.body.clauses.iter().position(|c| matches!(c.kind, Protection::Catch(_)) && self.lifted.blocks.get(&c.handler.0).is_some_and(|b| self.lifted.blocks.range(super::waits::between(c.handler)).any(|(_, b)| b.stmts.iter().any(|e| promised(self, e, "SetException"))) && !b.stmts.is_empty()));
         self.drop_clause(outer.ok_or("a method that waits in an unusual way")?);
         let places: Vec<u32> = self.lifted.blocks.keys().copied().collect();
         // The method ends, or `yield break` leaves the `try` that it is in.
@@ -446,6 +446,7 @@ impl Machine<'_, '_, '_> {
             let (body, lifted, own) = self.h.raw(*method, false)?;
             let main = std::mem::replace(&mut self.lifted, lifted);
             self.defs.extend(values(&self.lifted));
+            without_circles(&mut self.defs);
             let first = self.lifted.blocks.get(&0).ok_or("a `finally` without code")?;
             let parent = first.stmts.iter().find_map(|e| self.sets_state(e)).flatten().ok_or("a `finally` that is not clear")?;
             around.insert(*state, parent);
@@ -699,8 +700,11 @@ impl Machine<'_, '_, '_> {
         let answers: Vec<usize> = b.stmts.iter().enumerate().skip(kept).filter(|(_, e)| filled(e).is_some_and(|f| answered(&self.defs, f.1) == test || test.ty.is_dynamic() && f.1.kind == Kind::Var(awaiter))).map(|(i, _)| i).collect();
         // The result is read just after.
         let mut target = there;
-        while let Some(End::Goto(t)) = self.lifted.blocks.get(&target).filter(|b| b.stmts.is_empty()).map(|b| &b.end) {
-            target = *t;
+        for _ in 0..50 {
+            match self.lifted.blocks.get(&target).filter(|b| b.stmts.is_empty()).map(|b| &b.end) {
+                Some(End::Goto(t)) => target = *t,
+                _ => break,
+            }
         }
         let w = self.h.vars.len();
         let mut found = false;

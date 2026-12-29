@@ -17,6 +17,12 @@ fn filled(e: &Expr) -> Option<(VarId, &Expr)> {
     }
 }
 
+/// The places of a part of the code. In a damaged file, it can end before it
+/// starts.
+pub fn between((from, to): (u32, u32)) -> std::ops::Range<u32> {
+    from..to.max(from)
+}
+
 fn bare(e: &Expr) -> &Expr {
     if let Kind::Cast(inner) | Kind::As(inner) = &e.kind { bare(inner) } else { e }
 }
@@ -73,7 +79,9 @@ impl Finder<'_> {
     fn at_end<'e>(&'e self, b: &'e Block, e: &'e Expr, stop: &dyn Fn(VarId) -> bool) -> &'e Expr {
         let mut e = bare(e);
         let mut to = b.stmts.len();
-        while let Kind::Var(v) = e.kind {
+        // Damaged code can turn in circles.
+        for _ in 0..50 {
+            let Kind::Var(v) = e.kind else { break };
             let set = b.stmts[..to].iter().enumerate().rev().find_map(|(i, s)| filled(s).filter(|f| f.0 == v).map(|f| (i, f.1)));
             match (set, self.defs.get(&v)) {
                 (Some((i, value)), _) => (e, to) = (bare(value), i),
@@ -102,7 +110,7 @@ impl Finder<'_> {
         if !matches!(c.kind, Protection::Catch(_) | Protection::Filter(..)) {
             return None;
         }
-        let mut blocks = self.blocks.range(c.handler.0..c.handler.1).map(|b| b.1);
+        let mut blocks = self.blocks.range(between(c.handler)).map(|b| b.1);
         let b = blocks.next()?;
         let (End::Goto(next), None) = (&b.end, blocks.next()) else { return None };
         let mut kept = None;
@@ -173,7 +181,7 @@ impl Finder<'_> {
                 _ => break,
             };
             // The next test can look at the copy.
-            let copies: Vec<VarId> = names.iter().flat_map(|v| self.copies(b, *v)).collect();
+            let copies: BTreeSet<VarId> = names.iter().flat_map(|v| self.copies(b, *v)).filter(|v| !names.contains(v)).collect();
             names.extend(copies);
             if !matches!(b.end, End::Goto(_)) {
                 chosen = Some(next);
@@ -393,7 +401,7 @@ impl Finder<'_> {
         after.insert(other);
         // So do the blocks that it leads to.
         let mut stop: BTreeSet<u32> = starts.iter().map(|s| s.1).chain([first.next]).collect();
-        stop.extend(self.blocks.range(body.0..body.1).map(|b| *b.0));
+        stop.extend(self.blocks.range(between(body)).map(|b| *b.0));
         after = after.iter().flat_map(|a| self.reached(*a, &stop)).chain(after.iter().copied()).collect();
         let all_starts: BTreeSet<u32> = starts.iter().map(|s| s.1).collect();
         let mut clauses = Vec::new();
@@ -417,7 +425,7 @@ impl Finder<'_> {
         }
         // `throw;` is long there.
         for ((_, (from, to), _), (_, _, kept)) in clauses.iter().zip(&starts) {
-            for (at, b) in self.blocks.range(from..to) {
+            for (at, b) in self.blocks.range(between((*from, *to))) {
                 if self.throws(*at, kept, None) {
                     let place = b.stmts.last().map_or(*at, |e| e.at);
                     ends.push((*at, End::Throw(None, place)));
@@ -466,7 +474,7 @@ fn return_at_once(body: &Body, lifted: &mut Lifted, vars: &[Var]) {
         }
         // What runs before the end must not change the value.
         if let Kind::Var(v) = e.kind {
-            let changed = left.iter().any(|c| blocks.range(c.handler.0..c.handler.1).flat_map(|b| &b.1.stmts).filter_map(filled).any(|f| f.0 == v));
+            let changed = left.iter().any(|c| blocks.range(between(c.handler)).flat_map(|b| &b.1.stmts).filter_map(filled).any(|f| f.0 == v));
             if changed || vars[v].captured {
                 continue;
             }
@@ -486,7 +494,7 @@ fn filters(body: &Body, lifted: &mut Lifted, vars: &mut Vec<Var>, own: &mut BTre
     for (i, c) in body.clauses.iter().enumerate() {
         let Protection::Filter(start, end) = c.kind else { continue };
         let Some(caught) = lifted.caught.get(&start).copied() else { continue };
-        let range = start..end;
+        let range = between((start, end));
         let mut names = vec![caught];
         let mut ty = None;
         for (v, value) in lifted.blocks.range(range.clone()).flat_map(|b| &b.1.stmts).filter_map(filled) {
@@ -560,8 +568,8 @@ pub fn protect(body: &mut Body, lifted: &mut Lifted, vars: &mut Vec<Var>, own: &
                 thrown.push((handler.0, names.clone(), v));
                 for kept in names.iter().copied().filter(|k| *k != v) {
                     let sets = |b: &Block| b.stmts.iter().filter_map(filled).any(|f| f.0 == kept);
-                    if !lifted.blocks.range(handler.0..handler.1).any(|b| sets(b.1)) {
-                        for (_, b) in lifted.blocks.range_mut(handler.0..handler.1) {
+                    if !lifted.blocks.range(between(handler)).any(|b| sets(b.1)) {
+                        for (_, b) in lifted.blocks.range_mut(between(handler)) {
                             b.stmts.iter_mut().chain(b.end.expr_mut()).for_each(|e| renamed(e, kept, v, &vars[v].ty));
                         }
                         continue;
