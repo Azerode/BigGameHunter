@@ -107,6 +107,7 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
     }
     s.copied_with(lifted);
     s.returned(lifted);
+    while *returns == Type::Bool && s.join_answers(lifted, &regions) {}
     s.kept(lifted);
     lifted.vars = s.vars;
 }
@@ -1085,6 +1086,27 @@ impl Simplifier<'_, '_> {
                     lifted.blocks.get_mut(&at).unwrap().end = end;
                     *before.get_mut(&other).unwrap() -= 1;
                     return true;
+                }
+                // `if (a) b else c`, when both go to the same places.
+                let test = |t: u32| match blocks.get(&t).filter(|b| alone(t) && b.stmts.is_empty()).map(|b| &b.end) {
+                    Some(End::Test(c, yes, no)) => Some((c.clone(), *yes, *no)),
+                    _ => None,
+                };
+                if let (Some((a, yes, no)), Some((b, other_yes, other_no))) = (test(t), test(f)) {
+                    let b = match (other_yes == yes && other_no == no, other_yes == no && other_no == yes) {
+                        (true, _) => Some(b),
+                        (_, true) => Some(not(b)),
+                        _ => None,
+                    };
+                    if let Some(b) = b {
+                        let place = c.at;
+                        lifted.blocks.remove(&t);
+                        lifted.blocks.remove(&f);
+                        lifted.blocks.get_mut(&at).unwrap().end = End::Test(Expr::new(Kind::Choose(Box::new([c, a, b])), Type::Bool, place), yes, no);
+                        *before.get_mut(&yes).unwrap() -= 1;
+                        *before.get_mut(&no).unwrap() -= 1;
+                        return true;
+                    }
                 }
                 self.choose(lifted, at, (c, t, f), before, regions)
             }

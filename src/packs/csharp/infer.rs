@@ -1,6 +1,7 @@
 //! What a call can leave out: the class of a method that extends another type,
 //! and the types that the compiler finds by itself from the arguments.
 
+use super::hidden::local_name;
 use super::library;
 use crate::dotnet::signature::{Type, TypeId};
 use crate::dotnet::tables;
@@ -55,7 +56,9 @@ struct Found<'a, 'b> {
 /// Whether the arguments of a generic method are enough to know its types,
 /// after the first ones that it takes from the method around it.
 pub fn deducible(a: &Assembly, m: &MethodRef, args: &[Expr], inherited: usize) -> bool {
-    let open = &m.signature.params;
+    // Those inside a method also receive the variables that they share.
+    let shared = if local_name(&m.name).is_some() { m.signature.params.len().saturating_sub(args.len()) } else { 0 };
+    let open = &m.signature.params[..m.signature.params.len() - shared];
     if m.args.len() <= inherited || args.len() != open.len() {
         return false;
     }

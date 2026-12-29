@@ -3,6 +3,7 @@
 use super::body::Writer;
 use super::coerce::Typer;
 use super::lines::Lines;
+use super::patterns::IS;
 use super::tuples::{self, PARTS};
 use super::names::{bare, valid, Names, Scope};
 use crate::dotnet::attributes::Value;
@@ -341,6 +342,11 @@ impl Printer<'_> {
             Kind::Unless(object, access) => match self.unless(object, access) {
                 Ok(text) => (text, PRIMARY),
                 Err((test, text)) => (format!("{test} ? {text} : null"), CHOICE),
+            },
+            Kind::Helper(IS, all) => match &all[1].kind {
+                Kind::Given(place) if !matches!(place.kind, Kind::Fresh(_)) => (format!("({} = {} as {}) != null", self.text(place), self.at(&all[0], ORDER), self.ty(&all[1].ty)), EQUAL),
+                Kind::Given(place) if place.kind == Kind::Fresh(None) => (format!("{} is {}", self.settled(&all[0], ORDER), self.ty(&all[1].ty)), ORDER),
+                _ => (format!("{} is {}", self.settled(&all[0], ORDER), self.text(&all[1])), ORDER),
             },
             Kind::Helper(PARTS, all) => (format!("({})", all.iter().map(|p| self.part(p)).collect::<Vec<_>>().join(", ")), PRIMARY),
             Kind::Filled(base, items) => self.filled(base, items),

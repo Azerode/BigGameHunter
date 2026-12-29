@@ -2,7 +2,7 @@
 
 use super::coerce::Typer;
 use super::declare::Declarer;
-use super::{late, tuples};
+use super::{late, patterns, tuples};
 use super::hidden::{local_name, Hidden, Opened, Refused};
 use super::lines::Lines;
 use super::machine::Form;
@@ -140,6 +140,7 @@ fn whole(h: &mut Hidden, plain: bool) -> Result<Code, Refused> {
     }
     h.place_locals(&mut stmts);
     late::restore(&mut stmts, &mut h.vars);
+    patterns::restore(h.a, &mut stmts, &h.vars);
     tuples::restore(h.a, &mut stmts, &mut h.vars);
     let mut code = Code { method, addr, vars: std::mem::take(&mut h.vars), own, notes: h.notes.iter().cloned().collect(), absorbed: std::mem::take(&mut h.absorbed), is_async, ..Code::default() };
     if h.a.methods[method].name == ".ctor" {

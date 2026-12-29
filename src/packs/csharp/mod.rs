@@ -16,6 +16,7 @@ mod names;
 mod print;
 mod record;
 mod sugar;
+mod patterns;
 mod tuples;
 mod waits;
 
