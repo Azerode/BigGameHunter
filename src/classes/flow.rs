@@ -227,6 +227,9 @@ impl Follower<'_> {
                 }
             }
         }
+        // The objects of a library are not of a class of the program, even when
+        // their first part leads to one.
+        plain.extend(self.program.library.params.keys().map(|(addr, n)| Place::Param(*addr, *n)));
         (out, members, plain)
     }
 

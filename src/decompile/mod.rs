@@ -584,6 +584,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     let program = cx.program;
     let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
     let (mut body, _) = analyse(&program.functions[&addr], cx, Some(&signature), signature.returns, values);
+    copied::find(cx, &mut body.objects, &mut body.func);
     ssa::split_critical_edges(&mut body.func);
     if program.image.abi == Abi::X86 {
         optimize::restore_table_starts(&mut body.func, &|from, to| {
@@ -598,7 +599,6 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     tries::find(cx, &mut body.func);
     optimize::merge_blocks(&mut body.func);
     tries::throws(cx, &mut body.func);
-    copied::find(cx, &body.objects, &mut body.func);
     creation::find(cx, &mut body.func);
     later::find(cx, &mut body.func);
     optimize::thread_conditions(&mut body.func);

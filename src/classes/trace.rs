@@ -60,6 +60,9 @@ pub enum Event {
     Access { place: Value, size: u8, float: bool },
     /// What is written there. Only from `follow`.
     Written { place: Value, value: Value },
+    /// A text of a library, which has the address of its own memory. Only from
+    /// `follow`.
+    Text(Value),
     /// The function ends, with this result.
     Return(Option<Value>),
 }
@@ -83,6 +86,8 @@ struct Tracer<'a> {
     numbers: HashMap<Source, usize>,
     /// Like in `Trace`.
     read: u32,
+    /// Where such a text has its address, and where its own memory is.
+    text: Option<(i64, i64)>,
 }
 
 /// Everything that a function does with addresses.
@@ -134,7 +139,8 @@ fn run(program: &Program, f: &Function, all: bool) -> Trace {
     if f.code.len() > LONGEST {
         return Trace { read: u32::MAX, ..Trace::default() };
     }
-    let mut t = Tracer { program, word: program.image.abi.word(), events: Vec::new(), all, sources: Vec::new(), numbers: HashMap::new(), read: 0 };
+    let text = program.pack.text_object(&program.image).filter(|t| all && t.small > t.text).map(|t| (t.text as i64, t.small as i64));
+    let mut t = Tracer { program, word: program.image.abi.word(), events: Vec::new(), all, sources: Vec::new(), numbers: HashMap::new(), read: 0, text };
     let mut seen: HashSet<u64> = HashSet::new();
     let mut visits: HashMap<u64, Vec<State>> = HashMap::new();
     let mut queue = vec![(f.addr, t.start())];
@@ -334,6 +340,11 @@ impl Tracer<'_> {
     }
 
     fn store(&mut self, state: &mut State, place: Option<Value>, value: Option<Value>, size: u8) {
+        if let (Some((text, small)), Some(place)) = (self.text, place) {
+            if value == Some(shifted(place, small - text)) && size >= self.word {
+                self.events.push(Event::Text(shifted(place, -text)));
+            }
+        }
         let object = match place {
             Some(Value::Stack(at)) => {
                 state.stack.retain(|k, _| *k + i64::from(self.word) <= at || *k >= at + i64::from(size.max(1)));

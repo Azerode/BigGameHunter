@@ -617,8 +617,8 @@ impl Program {
         self.classes.shapes = Shapes::new(&self.classes);
         self.add_library_structures();
         let traces = flow::traces(self);
-        let mut flow = flow::find(self, &traces);
         self.library = library::find(self, &traces);
+        let mut flow = flow::find(self, &traces);
         // Symbols know the names of the fields. Those of the runtime alone do
         // not count.
         flow.shown = self.classes.methods.keys().all(|a| self.described(*a).is_none());

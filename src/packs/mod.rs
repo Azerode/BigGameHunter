@@ -103,8 +103,12 @@ pub struct TextObject {
     pub small: u64,
     pub capacity: u64,
     pub size: u64,
+    /// The name of the structure.
+    pub record: &'static str,
     /// The symbol of what gives its memory back.
     pub destructor: &'static str,
+    /// That of what compares two texts.
+    pub compare: Option<&'static str>,
 }
 
 /// What a function of the runtime does with a call that the source writes with

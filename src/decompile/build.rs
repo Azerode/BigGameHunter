@@ -1967,38 +1967,55 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
     (merged, params)
 }
 
-/// The texts of a library that start with the address of their own memory.
+/// The texts of a library that start with the address of their own memory, or
+/// that the program compares with it.
 fn texts(cx: &Context, func: &Func) -> Vec<StackObject> {
     let Some(text) = cx.program.pack.text_object(&cx.program.image).filter(|t| t.small > t.text) else { return Vec::new() };
+    /// What a register holds: an address of the stack, or what is there.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Held {
+        Address(i64),
+        Content(i64),
+    }
     let mut out = Vec::new();
+    let inside = (text.small - text.text) as i64;
     for b in &func.blocks {
-        // Registers that hold an address of the stack.
-        let mut held: BTreeMap<VarId, i64> = BTreeMap::new();
-        for s in &b.stmts {
-            match s {
-                Stmt::Assign(v, e, _) => {
-                    let known = match e {
-                        Expr::Stack(k) => Some(*k),
-                        Expr::Var(x) => held.get(x).copied(),
-                        _ => None,
-                    };
-                    held.remove(v);
-                    held.extend(known.map(|k| (*v, k)));
-                }
-                Stmt::Store { addr: Expr::Stack(k), value, .. } => {
-                    let start = k - text.text as i64;
-                    let value = match value {
-                        Expr::Var(v) => held.get(v).copied(),
-                        Expr::Stack(k) => Some(*k),
-                        _ => None,
-                    };
-                    if value == Some(start + text.small as i64) {
-                        out.push(StackObject { start, end: start + text.size as i64 });
+        let mut held: BTreeMap<VarId, Held> = BTreeMap::new();
+        let known = |held: &BTreeMap<VarId, Held>, e: &Expr| match e {
+            Expr::Stack(k) => Some(Held::Address(*k)),
+            Expr::Load { addr, size, .. } if *size == func.word => if let Expr::Stack(k) = **addr { Some(Held::Content(k)) } else { None },
+            Expr::Var(x) => held.get(x).copied(),
+            _ => None,
+        };
+        let mut note = |place: i64, address: Option<Held>| {
+            if address == Some(Held::Address(place + inside)) {
+                let start = place - text.text as i64;
+                out.push(StackObject { start, end: start + text.size as i64 });
+            }
+        };
+        let compared = |held: &BTreeMap<VarId, Held>, e: &Expr, note: &mut dyn FnMut(i64, Option<Held>)| {
+            e.visit(&mut |e| {
+                let (Expr::Flags { op: FlagOp::Sub, a, b, .. } | Expr::Bin(Bin::Eq | Bin::Ne, _, a, b)) = e else { return };
+                for (x, y) in [(a, b), (b, a)] {
+                    if let Some(Held::Content(k)) = known(held, x) {
+                        note(k, known(held, y));
                     }
                 }
+            })
+        };
+        for s in &b.stmts {
+            s.exprs().into_iter().for_each(|e| compared(&held, e, &mut note));
+            match s {
+                Stmt::Assign(v, e, _) => {
+                    let value = known(&held, e);
+                    held.remove(v);
+                    held.extend(value.map(|k| (*v, k)));
+                }
+                Stmt::Store { addr: Expr::Stack(k), value, .. } => note(*k, known(&held, value)),
                 _ => {}
             }
         }
+        b.term.exprs().into_iter().for_each(|e| compared(&held, e, &mut note));
     }
     out
 }

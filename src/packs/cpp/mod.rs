@@ -146,7 +146,8 @@ impl LanguagePack for CppPack {
     fn text_object(&self, image: &Image) -> Option<TextObject> {
         let word = u64::from(image.abi.word());
         let destructor = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev";
-        self.destroys_in_two(image).then_some(TextObject { text: 0, length: word, small: 2 * word, capacity: 2 * word, size: 2 * word + 16, destructor })
+        let compare = Some("_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareERKS4_");
+        self.destroys_in_two(image).then_some(TextObject { text: 0, length: word, small: 2 * word, capacity: 2 * word, size: 2 * word + 16, record: "struct std_string", destructor, compare })
     }
 
     fn memory(&self, symbol: &str) -> Option<Memory> {
