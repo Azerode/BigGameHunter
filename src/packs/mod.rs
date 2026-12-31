@@ -398,6 +398,12 @@ pub trait LanguagePack: Sync {
         None
     }
 
+    /// What adds one value at the end of a list that grows, and what makes it there
+    /// from several others, when compilers copy this code into programs.
+    fn adds(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
     /// Whether a function takes or gives back the memory of one object, for
     /// languages where a word of the source does it.
     fn memory(&self, _symbol: &str) -> Option<Memory> {

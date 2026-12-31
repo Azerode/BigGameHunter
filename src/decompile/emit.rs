@@ -541,8 +541,10 @@ impl Printer<'_> {
     fn object_base(&self, i: usize, k: i64) -> Base {
         let element = self.typed.objects[i].clone();
         let o = &self.body.objects[i];
-        let array = self.body.local_object(i).is_some_and(|l| matches!(l.t, CType::Array(..)));
-        let scalar = !array && o.end - o.start == self.files.size(&element) as i64;
+        let local = self.body.local_object(i);
+        let array = local.is_some_and(|l| matches!(l.t, CType::Array(..)));
+        let start = local.is_some_and(|l| l.end < o.end);
+        let scalar = start || !array && o.end - o.start == self.files.size(&element) as i64;
         Base {
             text: Text::new(self.object_names[i].clone(), ATOM, element.clone().pointer()),
             element,
@@ -736,6 +738,11 @@ impl Printer<'_> {
         let parts = split(addr, &|e| self.is_pointer(e));
         if let Some(base) = parts.base.and_then(|b| self.base(b)) {
             let offset = parts.offset.wrapping_add(base.delta);
+            // What follows a structure, in a larger one that nothing describes.
+            if matches!((&base.kind, &base.element), (Kind::Scalar, CType::Record(_))) && parts.terms.is_empty() && offset >= self.files.size(&base.element) as i64 {
+                let address = self.byte_address(&base, &parts.terms, offset);
+                return Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted);
+            }
             if let Some(text) = self.part(&base, &parts.terms, offset, Part::Value(size, float)) {
                 return text;
             }

@@ -89,12 +89,12 @@ fn is_limit(e: &Expr) -> bool {
     matches!(e, Expr::Const(c, 8) if matches!(*c as i64, 0x7fff_ffff | 0x8000_0000 | -0x8000_0000 | -0x8000_0001))
 }
 
-fn values(func: &Func) -> BTreeMap<VarId, Expr> {
+pub fn values(func: &Func) -> BTreeMap<VarId, Expr> {
     let all = func.blocks.iter().flat_map(|b| &b.stmts);
     all.filter_map(|s| if let Stmt::Assign(v, e, _) = s { Some((*v, e.clone())) } else { None }).collect()
 }
 
-fn variables(e: &Expr, f: &mut dyn FnMut(VarId)) {
+pub fn variables(e: &Expr, f: &mut dyn FnMut(VarId)) {
     e.visit(&mut |e| if let Expr::Var(v) = e { f(*v) });
 }
 
@@ -104,7 +104,7 @@ fn is_quiet(b: &Block) -> bool {
 }
 
 /// An address without what is added to it.
-fn apart(e: &Expr) -> (Expr, i64) {
+pub fn apart(e: &Expr) -> (Expr, i64) {
     match e {
         Expr::Stack(k) => (Expr::Stack(0), *k),
         Expr::Bin(Bin::Add, size, x, c) => match c.as_const() {
@@ -127,7 +127,7 @@ fn together(base: &Expr, distance: i64, word: u8) -> Expr {
 }
 
 /// Forgets the values that nothing reads any more.
-fn drop_unused(func: &mut Func) {
+pub fn drop_unused(func: &mut Func) {
     loop {
         let uses = func.use_counts();
         let mut dropped = false;

@@ -42,7 +42,8 @@ pub struct Built {
     pub save_order: Vec<(usize, u8)>,
 }
 
-pub fn build(source: &Function, cx: &Context) -> Built {
+/// `whole` are places of the stack that are known to be one object each.
+pub fn build(source: &Function, cx: &Context, whole: &[StackObject]) -> Built {
     let mut func = Func::new(source.addr, cx.program.image.abi.word());
     func.loose = cx.objects().is_some();
     func.methods = source.code.keys().copied().filter(|a| !cx.program.image.told.types.records.is_empty() || cx.family(*a).is_some()).collect();
@@ -85,7 +86,7 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         drop_debug_fill(&mut func);
     }
     func.named = locals.iter().map(|l| l.start).collect();
-    let (objects, stack_params) = promote_slots(cx, &mut func, &locals, &kept);
+    let (objects, stack_params) = promote_slots(cx, &mut func, &locals, &kept, whole);
     Built { func, objects, locals, stack_params, save_order }
 }
 
@@ -1798,7 +1799,7 @@ fn remove_guard(func: &mut Func) -> Option<i64> {
 }
 
 /// `kept` are the slots that must stay in memory.
-fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTreeSet<i64>) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
+fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTreeSet<i64>, whole: &[StackObject]) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
     let guard = remove_guard(func);
     // Nothing of the source is above the frame of the caller.
     let told = &cx.program.image.told;
@@ -1900,6 +1901,7 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
         }
     }
     objects.extend(texts(cx, func));
+    objects.extend(whole.iter().cloned());
     // Structures and arrays stay whole, even when only some parts are used.
     let whole = locals.iter().filter(|l| matches!(l.t, CType::Record(_) | CType::Array(..)));
     objects.extend(whole.map(|l| StackObject { start: l.start, end: l.end }));
@@ -2017,6 +2019,10 @@ fn texts(cx: &Context, func: &Func) -> Vec<StackObject> {
         }
         b.term.exprs().into_iter().for_each(|e| compared(&held, e, &mut note));
     }
+    // The address of a text can be just before it: what looks like the memory of
+    // a first text is then the text itself.
+    let starts: BTreeSet<i64> = out.iter().map(|o| o.start).collect();
+    out.retain(|o| !starts.contains(&(o.start + inside)));
     out
 }
 

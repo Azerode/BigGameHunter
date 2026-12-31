@@ -18,6 +18,7 @@ mod compute;
 mod emit;
 mod formats;
 mod graph;
+mod grown;
 mod hidden;
 mod imports;
 pub mod ir;
@@ -324,10 +325,12 @@ impl Body {
         self.locals.iter().find(|l| l.start == k)
     }
 
-    /// The described variable that a stack object holds, if it holds just one.
+    /// The described variable that a stack object holds, if it holds just one. A
+    /// structure can be the start of a larger one that nothing describes.
     fn local_object(&self, i: usize) -> Option<&NamedSlot> {
         let o = &self.objects[i];
-        self.local_at(o.start).filter(|l| l.end == o.end)
+        let more = |l: &&NamedSlot| l.end < o.end && matches!(l.t, CType::Record(_)) && !self.locals.iter().any(|m| m.start >= l.end && m.start < o.end);
+        self.local_at(o.start).filter(|l| l.end == o.end || more(l))
     }
 }
 
@@ -583,7 +586,13 @@ pub struct Partial {
 fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     let program = cx.program;
     let signature = cx.signatures.get(&addr).cloned().unwrap_or_default();
-    let (mut body, _) = analyse(&program.functions[&addr], cx, Some(&signature), signature.returns, values);
+    let analysed = |whole: &[StackObject]| analyse_with(&program.functions[&addr], cx, Some(&signature), signature.returns, values, whole).0;
+    let mut body = analysed(&[]);
+    let wholes = grown::find(cx, &body.objects, &mut body.func);
+    if !wholes.is_empty() {
+        body = analysed(&wholes);
+        grown::find(cx, &body.objects, &mut body.func);
+    }
     copied::find(cx, &mut body.objects, &mut body.func);
     ssa::split_critical_edges(&mut body.func);
     if program.image.abi == Abi::X86 {
@@ -839,8 +848,13 @@ fn callees_first(program: &Program, only: Option<&BTreeSet<u64>>, pointers: &BTr
 /// Runs the analysis. With a signature, the result is the final body.
 /// `values` are those that some parameters of a known signature have.
 fn analyse(source: &Function, cx: &Context, known: Option<&Signature>, returns: Option<Returns>, values: &[(usize, u64)]) -> (Body, Facts) {
+    analyse_with(source, cx, known, returns, values, &[])
+}
+
+/// The same, with places of the stack that are known to be one object each.
+fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, returns: Option<Returns>, values: &[(usize, u64)], whole: &[StackObject]) -> (Body, Facts) {
     let abi = cx.program.image.abi;
-    let built = build::build(source, cx);
+    let built = build::build(source, cx, whole);
     let mut func = built.func;
     let entries = ssa::construct(&mut func);
     ssa::split_flags(&mut func);

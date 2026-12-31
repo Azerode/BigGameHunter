@@ -150,6 +150,10 @@ impl LanguagePack for CppPack {
         self.destroys_in_two(image).then_some(TextObject { text: 0, length: word, small: 2 * word, capacity: 2 * word, size: 2 * word + 16, record: "struct std_string", destructor, compare })
     }
 
+    fn adds(&self) -> Option<(&'static str, &'static str)> {
+        Some(("std_vector_push_back", "std_vector_emplace_back"))
+    }
+
     fn memory(&self, symbol: &str) -> Option<Memory> {
         // Those of arrays have another name.
         match self.readable(symbol)?.0.as_str() {
