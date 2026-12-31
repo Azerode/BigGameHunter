@@ -67,6 +67,7 @@ Add the module and the pack to `PACKS`, in [`src/packs/mod.rs`](../src/packs/mod
 | `received`, `returned` | Parameters and results of functions with another convention than C | Go |
 | `joined`, `groups`, and `text` and `list` in `types` | Which parameters and results are the parts of one text or one list: they get one name. With only `text`, they are found from the code | Go, Rust |
 | `types` | Structures, functions and variables that the program describes | Go, Rust |
+| `short`, `receives` and `frees` in `types` | Structures of the library that have a short name and are worth following from one function to the next, what these functions receive, and which ones give memory back | Rust |
 | `origins` | The file and the line of a function | Go, Rust |
 
 The other methods answer questions while the program is read:
@@ -81,6 +82,7 @@ The other methods answer questions while the program is read:
 | `is_runtime` | Is this function part of the runtime? | Names that start with `fpc_` |
 | `introduction` | What should the reader know first? | Two lines at the top of `program.c` |
 | `prototype`, `header` | How is this library function declared? | As in C |
+| `list_calls` | How to call the work on the lists of the library, which compilers copy into programs: make, add, extend and free | As in C, no name |
 | `classes`, `exceptions`, `outline` | What does the program say about its classes, its errors, its windows? | Not used |
 
 A method that replaces the answer of C often needs it too: `RUNTIME.iter().any(…) || CPack.is_runtime(name)`.

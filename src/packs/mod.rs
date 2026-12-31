@@ -117,6 +117,23 @@ pub struct TextObject {
     pub filler: &'static str,
 }
 
+/// The end of the names of what works on lists. The start is that of the
+/// structure, up to the first `_`.
+#[derive(Debug, Clone, Copy)]
+pub struct ListCalls {
+    /// Makes an empty one.
+    pub new: &'static str,
+    /// Adds one element.
+    pub push: &'static str,
+    /// Makes room for one element that takes several values, and gives its
+    /// address.
+    pub add: &'static str,
+    /// Adds several bytes: their address, then their number.
+    pub append: &'static str,
+    /// Gives its memory back.
+    pub free: &'static str,
+}
+
 /// What a function of the runtime does with a call that the source writes with
 /// `go` or `defer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,6 +424,12 @@ pub trait LanguagePack: Sync {
     /// What adds one value at the end of a list that grows, and what makes it there
     /// from several others, when compilers copy this code into programs.
     fn adds(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    /// What to call the work on the lists of the library, which compilers copy
+    /// into programs, when `Types::short` names their structures.
+    fn list_calls(&self) -> Option<ListCalls> {
         None
     }
 

@@ -163,7 +163,7 @@ fn check_drawing(file: &Path) {
     has(around(&code, "// drawing::price\n"), &["/* \"book\" */", "/* \"black an\" */", "/* \"d white.\" */", "/* \"photogra\" */", "/* \"phic pap\" */", "/* \"er\" */"]);
     // The compiler does not check that there are only six orders.
     let draw = around(&code, "// drawing::draw\n");
-    has(draw, &["\"again\"", "[2]"]);
+    has(draw, &["\"again\"", "text"]);
     // Older names do not tell the type behind this reference, so the method looks
     // like one of the library.
     let fmt = code.contains("\"the end\"").then(|| around(&code, "// <&drawing::Order as core::fmt::Display>::fmt\n"));
@@ -239,6 +239,54 @@ fn texts_are_one_value() {
     check_program("texts.rs", "rust-texts", here, &["-O"], &check_texts);
     let others = ["aarch64-unknown-linux-gnu", "x86_64-pc-windows-gnu", "i686-unknown-linux-gnu"].map(Some);
     check_program("texts.rs", "rust-texts-others", &others, &["-O"], &check_texts);
+}
+
+/// Compilers copy the code of lists and texts into each function: one line of the
+/// source takes four to ten in the program.
+fn check_lists(file: &Path) {
+    let code = decompiled(file);
+    let make = around(&code, "lists_make(Vec_");
+    has(file, make, &["Vec_new(", "Vec_push("]);
+    let numbers = around(&code, "lists_numbers(Vec_");
+    has(file, numbers, &["Vec_push(a1, "]);
+    let join = around(&code, "lists_join(");
+    has(file, join, &["String_new(&text);", "String_append(&text, "]);
+    has(file, join, &["String_push(&text, ',');"]);
+    has(file, around(&code, "lists_greet(String *a1"), &["String_append(a1, \"hi, \", 4);", "String_append(a1, "]);
+    has(file, around(&code, "void lists_names("), &["= Vec_add("]);
+    // The last addition can stay in parts: on ARM64 the compiler writes the end
+    // of one many times, and in 32 bits what it leaves looks like a result.
+    let apart = ["aarch64", "i686"].iter().any(|t| file.to_string_lossy().contains(t));
+    let numbers = if apart { "" } else { numbers };
+    for own in [make, numbers, join] {
+        for text in ["capacity", "grow", "reserve"] {
+            assert!(!own.contains(text), "{}: `{text}` is in\n{own}", file.display());
+        }
+    }
+    has(file, around(&code, "void lists_main("), &["Vec_free(&list"]);
+}
+
+#[test]
+fn lists_take_one_line() {
+    // Microsoft tools put the names in another file: the test without names has
+    // such a program.
+    let here = if cfg!(windows) { &[][..] } else { &[None] };
+    check_program("lists.rs", "rust-lists", here, &["-O"], &check_lists);
+    let others = ["aarch64-unknown-linux-gnu", "i686-unknown-linux-gnu", "x86_64-pc-windows-gnu"].map(Some);
+    check_program("lists.rs", "rust-lists-others", &others, &["-O"], &check_lists);
+}
+
+/// Without names, the functions of the library are known from what they do.
+fn check_lists_stripped(file: &Path) {
+    let code = decompiled(file);
+    has(file, &header(file), &["struct String {"]);
+    has(file, &code, &["Vec_push(", "String_append(", "\"hi, \", 4);", "= Vec_add(", "Vec_new(", "Vec_free("]);
+}
+
+#[test]
+fn lists_do_not_need_the_names() {
+    let targets = [None, Some("aarch64-unknown-linux-gnu"), Some("x86_64-pc-windows-gnu")];
+    check_program("lists.rs", "rust-lists-stripped", &targets, STRIPPED, &check_lists_stripped);
 }
 
 /// Without names, the shapes are still there.

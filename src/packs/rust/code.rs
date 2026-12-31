@@ -229,7 +229,7 @@ fn one(image: &Image, start: u64, end: u64, constants: &mut Constants) -> Functi
 }
 
 /// The function that a call reaches through a place that never changes.
-fn kept_target(image: &Image, i: &Insn) -> Option<u64> {
+pub fn kept_target(image: &Image, i: &Insn) -> Option<u64> {
     let Some(Operand::Mem(m)) = i.operands.first().filter(|_| i.word == 0) else { return None };
     let place = Some(m.disp as u64).filter(|a| m.rip && image.is_kept(*a))?;
     image.read_uint(place, image.abi.word().into()).filter(|t| image.is_code(*t))

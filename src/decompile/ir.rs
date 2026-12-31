@@ -217,6 +217,8 @@ pub enum Expr {
     /// An address inside the program: function, string or global data.
     Addr(u64),
     Var(VarId),
+    /// The address of a text that the code writes piece by piece.
+    Text(Box<str>),
     /// Address inside the stack frame, relative to the stack pointer at entry.
     Stack(i64),
     Load { addr: Box<Expr>, size: u8, float: bool },
@@ -375,6 +377,9 @@ impl Expr {
         1 + self.children().iter().map(|c| c.nodes()).sum::<usize>()
     }
 }
+
+/// The most bytes of a number. What is larger is an object that the code moves.
+pub const LARGEST_NUMBER: u8 = 8;
 
 pub fn mask(size: u8) -> u64 {
     if size >= 8 { u64::MAX } else { (1 << (8 * u32::from(size))) - 1 }
@@ -657,7 +662,7 @@ impl Func {
     pub fn size_of(&self, e: &Expr) -> u8 {
         match e {
             Expr::Const(_, s) | Expr::Float(_, s) | Expr::Unknown(s, _) | Expr::Thread(s) => *s,
-            Expr::Addr(_) | Expr::Stack(_) => self.word,
+            Expr::Addr(_) | Expr::Text(_) | Expr::Stack(_) => self.word,
             Expr::Var(v) => self.vars[*v].size,
             Expr::Load { size, .. } => *size,
             Expr::Un(Un::LogNot, ..) | Expr::Cond(..) => 1,

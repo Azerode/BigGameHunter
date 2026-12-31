@@ -27,7 +27,7 @@ Phase 1 of the [roadmap](docs/specification.md#roadmap) is done: see its [plan, 
 | Processors | x64, x86, ARM64 | |
 | Symbols | DWARF, PDB | |
 | Libraries recognised | GNU C library, musl, MinGW, and those you add | Microsoft runtime, C++ libraries |
-| Languages | C, C++ (classes, objects, virtual calls, exceptions, and the texts and streams of its library), C#, VB6, Go, Rust, and the basics of Free Pascal | Structures of Rust, and others through language packs |
+| Languages | C, C++ (classes, objects, virtual calls, exceptions, and the texts and streams of its library), C#, VB6, Go, Rust, and the basics of Free Pascal | Structures and enumerations of Rust, and others through language packs |
 | Interface | Window and command line | |
 | Optimised programs | Supported; about 1 function in 30 is incomplete and says so | Fewer `goto`, better names and types |
 

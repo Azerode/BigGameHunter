@@ -5,12 +5,13 @@ mod code;
 mod format;
 mod known;
 mod library;
+mod lists;
 mod names;
 mod places;
 mod tables;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, CONTRACT};
+use super::{ListCalls, Detection, LanguagePack, Manifest, CONTRACT};
 use crate::ctype::CType;
 use crate::image::{Format, Image, Symbol, SymbolKind};
 use code::{Constants, Function};
@@ -78,6 +79,10 @@ fn source<'a>(f: &Function, places: &'a BTreeMap<u64, Place>) -> Option<&'a Plac
 impl LanguagePack for RustPack {
     fn manifest(&self) -> Manifest {
         Manifest { name: "Rust", version: "1.0", contract: CONTRACT, architectures: &["x86", "x64", "ARM64"], systems: &["Windows", "Linux"] }
+    }
+
+    fn list_calls(&self) -> Option<ListCalls> {
+        Some(ListCalls { new: "new", push: "push", add: "add", append: "append", free: "free" })
     }
 
     fn detect(&self, image: &Image) -> Detection {
@@ -153,6 +158,11 @@ impl LanguagePack for RustPack {
         known::describe(image, &all, &named, &mut told.types);
         told.types.text = Some(CType::Record(TEXT.into()));
         told.types.add_whole(image.abi.word());
+        let mut full: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for s in functions(image) {
+            full.entry(s.addr).or_default().extend(names::decode(&s.name));
+        }
+        told.silent.extend(lists::describe(image, &all, &full, &mut told.types));
         known::describe_forwards(image, &all, &constants.receivers(&told.lengths), &mut told.types);
         told.complete = !image.unwind.is_empty();
         if told.complete {
@@ -180,6 +190,8 @@ impl LanguagePack for RustPack {
     fn introduction(&self) -> &'static str {
         "This is C with the functions of Rust: it is made to be read, not to be\n\
          compiled. A text is a `str`: an address and a length. So is a slice, which\n\
-         is still in two parts here."
+         is still in two parts here. A `String` and a `Vec` are lists that grow: `Vec_u32`\n\
+         has numbers, and `Vec_24_bytes` things of 24 bytes. `Vec_push` adds a value, and\n\
+         `Vec_add` makes the place of one, which the next lines fill."
     }
 }

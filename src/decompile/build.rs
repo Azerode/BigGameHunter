@@ -1647,6 +1647,13 @@ fn call_arguments(
     } else if signature.variadic {
         call.types = vec![CType::Void; signature.params.len()];
     }
+    // The object of a library that the program includes.
+    let given = &cx.program.image.told.types.receives;
+    let object = given.get(&call.site).or_else(|| if let Callee::Address(f) = call.callee { given.get(&f) } else { None });
+    if let Some(t) = object.filter(|_| !call.args.is_empty()) {
+        call.types.resize(call.args.len().max(call.types.len()), CType::Void);
+        call.types[0] = t.clone();
+    }
     if !signature.variadic {
         return;
     }
