@@ -25,6 +25,7 @@ pub mod ir;
 mod joined;
 mod lifetimes;
 mod later;
+mod made;
 mod lift;
 mod links;
 mod methods;

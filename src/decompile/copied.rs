@@ -10,15 +10,15 @@ use crate::ctype::CType;
 use crate::packs::{Memory, TextObject};
 use std::collections::{BTreeMap, BTreeSet};
 
-struct Finder<'a, 'c> {
-    cx: &'a Context<'c>,
-    text: TextObject,
-    word: u8,
-    objects: &'a mut Vec<StackObject>,
+pub(super) struct Finder<'a, 'c> {
+    pub(super) cx: &'a Context<'c>,
+    pub(super) text: TextObject,
+    pub(super) word: u8,
+    pub(super) objects: &'a mut Vec<StackObject>,
     /// Variables that always hold the same address.
     fixed: BTreeMap<VarId, Expr>,
     /// What each variable receives.
-    values: BTreeMap<VarId, Expr>,
+    pub(super) values: BTreeMap<VarId, Expr>,
 }
 
 /// The blocks of a comparison of two texts, that one call replaces.
@@ -44,6 +44,10 @@ pub fn find(cx: &Context, objects: &mut Vec<StackObject>, func: &mut Func) {
         for b in 0..func.blocks.len() {
             changed |= f.compared(func, &preds, b);
         }
+    }
+    changed |= f.filled(func);
+    for b in 0..func.blocks.len() {
+        changed |= f.made(func, &preds, b);
     }
     for b in 0..func.blocks.len() {
         changed |= f.destroyed(func, &preds, b);
@@ -77,7 +81,7 @@ fn fixed(func: &Func) -> BTreeMap<VarId, Expr> {
     known
 }
 
-fn without_casts(mut e: &Expr) -> &Expr {
+pub(super) fn without_casts(mut e: &Expr) -> &Expr {
     while let Expr::Cast(Cast::Zext | Cast::Sext | Cast::Trunc, _, _, x) = e {
         e = x;
     }
@@ -99,7 +103,7 @@ pub fn variables(e: &Expr, f: &mut dyn FnMut(VarId)) {
 }
 
 /// Whether a block only computes values.
-fn is_quiet(b: &Block) -> bool {
+pub(super) fn is_quiet(b: &Block) -> bool {
     b.phis.is_empty() && b.stmts.iter().all(|s| matches!(s, Stmt::Assign(_, e, _) if !e.has_call()))
 }
 
@@ -146,7 +150,7 @@ pub fn drop_unused(func: &mut Func) {
 
 impl Finder<'_, '_> {
     /// Where an address is, from a variable or the stack.
-    fn place(&self, e: &Expr) -> (Expr, i64) {
+    pub(super) fn place(&self, e: &Expr) -> (Expr, i64) {
         let (mut base, mut distance) = apart(e);
         for _ in 0..10 {
             let Expr::Var(v) = &base else { break };
@@ -170,7 +174,7 @@ impl Finder<'_, '_> {
 
     /// Whether an object is all in one place of the stack. The program may never
     /// use the end of a text: the place has it from now on.
-    fn is_whole(&mut self, object: &Expr) -> bool {
+    pub(super) fn is_whole(&mut self, object: &Expr) -> bool {
         let Expr::Stack(k) = object else { return true };
         let end = k + self.text.size as i64;
         if self.objects.iter().any(|o| o.start > *k && o.start < end) {
@@ -187,11 +191,11 @@ impl Finder<'_, '_> {
         self.place(e) == (base, distance + part as i64)
     }
 
-    fn reads(&self, e: &Expr, object: &Expr, part: u64) -> bool {
+    pub(super) fn reads(&self, e: &Expr, object: &Expr, part: u64) -> bool {
         matches!(e, Expr::Load { addr, float: false, .. } if self.is_at(addr, object, part))
     }
 
-    fn value<'e>(&'e self, e: &'e Expr) -> &'e Expr {
+    pub(super) fn value<'e>(&'e self, e: &'e Expr) -> &'e Expr {
         let mut e = e;
         for _ in 0..10 {
             match e {
@@ -417,7 +421,7 @@ impl Finder<'_, '_> {
     }
 
     /// A call of a function of the library that has no result.
-    fn library(&self, symbol: &str, args: Vec<Expr>, site: u64) -> Expr {
+    pub(super) fn library(&self, symbol: &str, args: Vec<Expr>, site: u64) -> Expr {
         let types = self.types(symbol);
         Expr::Call(Box::new(Call { site, callee: Callee::Import(symbol.into()), args, types, guessed_from: usize::MAX, size: 0, float: false, result: None }))
     }

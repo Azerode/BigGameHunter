@@ -109,6 +109,12 @@ pub struct TextObject {
     pub destructor: &'static str,
     /// That of what compares two texts.
     pub compare: Option<&'static str>,
+    /// That of what takes memory for many characters, and that of what makes a
+    /// text from characters and their number.
+    pub taker: &'static str,
+    pub maker: &'static str,
+    /// The start of the symbols of what does it from the first one and the end.
+    pub filler: &'static str,
 }
 
 /// What a function of the runtime does with a call that the source writes with

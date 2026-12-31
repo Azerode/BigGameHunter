@@ -147,7 +147,10 @@ impl LanguagePack for CppPack {
         let word = u64::from(image.abi.word());
         let destructor = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev";
         let compare = Some("_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareERKS4_");
-        self.destroys_in_two(image).then_some(TextObject { text: 0, length: word, small: 2 * word, capacity: 2 * word, size: 2 * word + 16, record: "struct std_string", destructor, compare })
+        let taker = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_createERmm";
+        let maker = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC1EPKcm";
+        let filler = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructI";
+        self.destroys_in_two(image).then_some(TextObject { text: 0, length: word, small: 2 * word, capacity: 2 * word, size: 2 * word + 16, record: "struct std_string", destructor, compare, taker, maker, filler })
     }
 
     fn adds(&self) -> Option<(&'static str, &'static str)> {
