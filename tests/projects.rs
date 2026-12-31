@@ -3,8 +3,9 @@
 mod common;
 
 use bgh::image::Image;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 fn bgh(args: &[&str]) -> (bool, String, String) {
     let done = Command::new(env!("CARGO_BIN_EXE_bgh")).args(args).output().unwrap();
@@ -239,4 +240,78 @@ fn commands_check_the_project() {
     assert!(!ok && error.contains("another program"), "{error}");
     let (ok, _, error) = bgh(&["functions", program.path(), "--project", program.path()]);
     assert!(!ok && error.contains("project"), "{error}");
+}
+
+/// The restricted process that the window keeps.
+struct Worker {
+    child: Child,
+}
+
+impl Worker {
+    fn start(more: &[&str]) -> Worker {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bgh"));
+        command.args(["--worker", "300", "4096", "true", "view"]).args(more);
+        Worker { child: command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap() }
+    }
+
+    fn ask(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin.write_all(&(bytes.len() as u64).to_le_bytes()).unwrap();
+        stdin.write_all(bytes).unwrap();
+        stdin.flush().unwrap();
+        let stdout = self.child.stdout.as_mut().unwrap();
+        let mut size = [0; 8];
+        stdout.read_exact(&mut size).unwrap();
+        let mut answer = vec![0; u64::from_le_bytes(size) as usize];
+        stdout.read_exact(&mut answer).unwrap();
+        answer
+    }
+
+    /// Without questions, it stops by itself.
+    fn end(mut self) {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+/// After a change, the window does not read the whole program again. What it
+/// shows must be the same as if it did.
+#[test]
+fn changes_give_the_same_as_a_new_reading() {
+    let Some(cc) = common::compiler() else { return };
+    let p = Stripped::build("project-again", cc, &["-O1", "-fno-inline"]);
+    let bytes = std::fs::read(&p.file).unwrap();
+    let project = |lines: &[&str]| std::fs::read(p.project(lines)).unwrap();
+    // The project comes after the program.
+    let whole = |change: &[u8]| {
+        let mut worker = Worker::start(&["--project-file", &change.len().to_string()]);
+        let answer = worker.ask(&[&bytes, change].concat());
+        worker.end();
+        answer
+    };
+    let name = "function <push> put_first";
+    let steps: [&[&str]; 9] = [
+        &[name],
+        &[name, "comment <push> Adds an item.", "local <push> a1 list"],
+        &["function <push> put_before", "function <total> sum"],
+        // These change how functions are read, not only their names.
+        &["function <push> abort"],
+        &["function <push> long long put(long long first, char *second)"],
+        &["function <push> long long put_it(long long one, char *other)"],
+        &[name, "variable <calls> int calls", "variable <head> void *head"],
+        &["struct node { struct node *next; void *item; };", "function <push> struct node *push(struct node *list, void *item)"],
+        &[],
+    ];
+    let mut kept = Worker::start(&[]);
+    let first = kept.ask(&bytes);
+    for lines in steps {
+        let change = project(lines);
+        let answer = kept.ask(&change);
+        assert!(answer == whole(&change), "{lines:?}");
+        assert_eq!(answer == first, lines.is_empty(), "{lines:?}");
+    }
+    // A project that cannot be read does not stop it.
+    assert!(String::from_utf8_lossy(&kept.ask(b"nothing")).contains("not a project"));
+    assert!(kept.ask(&project(&[])) == first);
+    kept.end();
 }

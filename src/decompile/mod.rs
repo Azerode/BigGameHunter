@@ -32,7 +32,7 @@ mod lists;
 mod methods;
 mod objects;
 mod optimize;
-mod pairs;
+pub(crate) mod pairs;
 mod phrases;
 mod reactions;
 mod records;
@@ -392,7 +392,37 @@ pub struct Decompiler<'a> {
     pub contacts: Vec<Contact>,
 }
 
+/// What a `Decompiler` found, without the program: it can be used again when
+/// only names change.
+pub struct Known {
+    signatures: BTreeMap<u64, Signature>,
+    changes: BTreeMap<u64, u128>,
+    x87_results: BTreeMap<u64, bool>,
+    calls: imports::Calls,
+    instances: BTreeMap<u64, usize>,
+    asked: BTreeMap<u64, BTreeSet<usize>>,
+    facts: BTreeMap<u64, Facts>,
+    failed: BTreeSet<u64>,
+    bodies: Vec<Body>,
+    hidden: Vec<Hidden>,
+    contacts: Vec<Contact>,
+}
+
 impl<'a> Decompiler<'a> {
+    /// Uses what was found in the same program with other names: see
+    /// `changes::only_names`.
+    pub fn again(program: &'a Program, known: Known) -> Decompiler<'a> {
+        let Known { signatures, changes, x87_results, calls, instances, asked, facts, failed, bodies, hidden, contacts } = known;
+        let cx = Context { program, signatures, changes, x87_results, calls, instances, asked };
+        Decompiler { cx, facts, failed, bodies, hidden, contacts }
+    }
+
+    pub fn into_known(self) -> Known {
+        let Decompiler { cx, facts, failed, bodies, hidden, contacts } = self;
+        let Context { program: _, signatures, changes, x87_results, calls, instances, asked } = cx;
+        Known { signatures, changes, x87_results, calls, instances, asked, facts, failed, bodies, hidden, contacts }
+    }
+
     pub fn new(program: &'a Program, only: Option<&BTreeSet<u64>>) -> Decompiler<'a> {
         let mut order = callees_first(program, only, &BTreeMap::new());
         let changes = build::changed_registers(program, &order);

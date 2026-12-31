@@ -4,7 +4,7 @@
 use crate::commands::{json, text, Answer, Request};
 use crate::json::Json;
 use crate::view::{Finding, ShownCall, ShownData, ShownFunction, ShownGroup, ShownInsn, View};
-use bgh::decompile::{decompile, Called, Decompiler, Link, Output, SourceFile, Summary};
+use bgh::decompile::{decompile, Called, Decompiler, Known, Link, Output, SourceFile, Summary};
 use bgh::features::subject::Subject;
 use bgh::features::triggers::Trigger;
 use bgh::features::{texts, traces, users};
@@ -13,10 +13,13 @@ use bgh::outline::Line;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-/// Everything the window shows.
-/// With it, what the project says and nothing can use.
-pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
-    let decompiler = Decompiler::new(program, None);
+/// Programs with more instructions are read again after each change: what is known
+/// about them takes too much memory to stay there.
+const MOST_KEPT: usize = 2_000_000;
+
+/// Everything the window shows. With it, what the project says and nothing can
+/// use, and what can serve again after a change.
+pub fn view(program: &Program, decompiler: Decompiler, summary: String) -> (View, Vec<String>, Option<Known>) {
     let mut output = decompiler.write();
     let subject = Subject::native(program, &decompiler, &output);
     let features = bgh::features::features(&subject);
@@ -26,7 +29,8 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
     let behaviours = findings(&subject);
     drop(subject);
     // It holds most of the memory.
-    drop(decompiler);
+    let instructions: usize = program.functions.values().map(|f| f.code.len()).sum();
+    let known = (instructions <= MOST_KEPT).then(|| decompiler.into_known());
     let mut found = Vec::new();
     strings(program, &output, "", &mut found);
     let shown = |found: Vec<Found>| found.into_iter().map(|f| ShownData { addr: f.address.unwrap_or(0), text: f.text, users: f.users }).collect();
@@ -69,7 +73,7 @@ pub fn view(program: &Program, summary: String) -> (View, Vec<String>) {
         classes: bgh::classes::text::pages(program),
         groups: groups.map(|g| ShownGroup { about: g.about.unwrap_or_else(|| g.name.clone()), name: g.name, short: g.short, lines: (0, 0), members: g.members }).collect(),
     };
-    (view, output.refused)
+    (view, output.refused, known)
 }
 
 /// Triggers as the window shows them.

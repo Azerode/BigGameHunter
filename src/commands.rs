@@ -3,7 +3,8 @@
 use crate::bundle::bundle;
 use crate::json::Json;
 use crate::sandbox;
-use bgh::decompile::{Alone, Decompiler, Output};
+use bgh::changes::only_names;
+use bgh::decompile::{Alone, Decompiler, Known, Output};
 use bgh::features::subject::Subject;
 use bgh::features::triggers::{triggers, Trigger};
 use bgh::features::{features, Feature};
@@ -15,9 +16,9 @@ use bgh::packs;
 use bgh::dotnet::packed;
 use bgh::project::{fingerprint, Project};
 use bgh::signatures::Set;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::process::ExitCode;
 
 /// Machine-readable result of `decompile`.
@@ -119,11 +120,21 @@ impl Answer {
 
 /// Entry point of the restricted process.
 pub fn worker(args: impl Iterator<Item = String>) -> ExitCode {
-    let Ok((input, request)) = sandbox::enter(args) else { return ExitCode::FAILURE };
+    let request = sandbox::enter(args);
     // Deeply nested code needs a large stack.
-    let work = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
-        let answer = answer(&input, &request).unwrap_or_else(|e| Answer { error: Some(e), ..Answer::default() });
-        std::io::stdout().lock().write_all(&answer.encode())
+    let work = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> std::io::Result<()> {
+        let Some(input) = sandbox::next()? else { return Ok(()) };
+        let (mut change, mut known) = (None, None);
+        loop {
+            let answer = answer(&input, &request, change.as_deref(), &mut known).unwrap_or_else(|e| Answer { error: Some(e), ..Answer::default() });
+            sandbox::send(&mut std::io::stdout().lock(), &answer.encode())?;
+            drop(answer);
+            // Then the window only gives the project, after each change.
+            change = sandbox::next()?;
+            if change.is_none() {
+                return Ok(());
+            }
+        }
     });
     match work.map(|t| t.join()) {
         Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
@@ -174,7 +185,14 @@ fn unpack(input: &[u8], wanted: Option<&str>) -> Result<Option<Unpacked>, String
     Ok(Some(Unpacked { bytes, names, symbols }))
 }
 
-pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
+/// The last reading of a program, for the next one.
+pub struct Read {
+    program: Program,
+    known: Known,
+}
+
+/// `change` is a project that takes the place of the one in the request.
+pub fn answer(input: &[u8], request: &[String], change: Option<&[u8]>, last: &mut Option<Read>) -> Result<Answer, String> {
     let has = |flag: &str| request.iter().any(|a| a == flag);
     let value = |flag: &str| request.iter().position(|a| a == flag).and_then(|i| request.get(i + 1)).map(String::as_str);
     let mut options =
@@ -200,13 +218,13 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
         match how {
             SIGNATURES => sets.push(bgh::signatures::decode(file).map_err(|e| e.to_string())?),
             LIBRARY => libraries.push(file),
-            PROJECT => {
-                let text = std::str::from_utf8(file).map_err(|_| "the project is not a text file in UTF-8")?;
-                project = Some(Project::parse(text)?);
-            }
+            PROJECT => project = Some(read_project(file)?),
             DECISION => decisions.push(std::str::from_utf8(file).map_err(|_| "wrong request")?),
             _ => symbols = Some((how, file)),
         }
+    }
+    if let Some(text) = change {
+        project = Some(read_project(text)?);
     }
     if command == "signatures" {
         return make_signatures(&libraries, request);
@@ -243,14 +261,32 @@ pub fn answer(input: &[u8], request: &[String]) -> Result<Answer, String> {
         return crate::managed::analyse(&image, &project.unwrap_or_else(|| Project::new(input)), command, &options);
     }
     let project = project.unwrap_or_else(|| Project::new(input));
-    let (answer, abandoned) = packs::or_plain(image, |image| analyse(image, sets.clone(), project.clone(), command, &options));
+    let last = RefCell::new(last);
+    let (answer, abandoned) = packs::or_plain(image, |image| analyse(image, sets.clone(), project.clone(), command, &options, &last));
     let answer = answer?;
     let abandoned = abandoned.map(|name| format!("the {name} pack failed on this program, which is shown as plain C"));
     let warnings: Vec<String> = warning.into_iter().chain(abandoned).chain(answer.warning).collect();
     Ok(Answer { warning: Some(warnings.join("\n")).filter(|w| !w.is_empty()), ..answer })
 }
 
-fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, options: &Request) -> Result<Answer, String> {
+fn read_project(text: &[u8]) -> Result<Project, String> {
+    Project::parse(std::str::from_utf8(text).map_err(|_| "the project is not a text file in UTF-8")?)
+}
+
+/// What the window shows. After a change of names, the analysis serves again.
+fn shown(program: Program, last: &mut Option<Read>, summary: String) -> Answer {
+    let before = last.take().filter(|l| only_names(&l.program, &program));
+    let decompiler = match before {
+        Some(l) => Decompiler::again(&program, l.known),
+        None => Decompiler::new(&program, None),
+    };
+    let (view, refused, known) = crate::links::view(&program, decompiler, summary);
+    let answer = Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() };
+    *last = known.map(|known| Read { program, known });
+    answer
+}
+
+fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, options: &Request, last: &RefCell<&mut Option<Read>>) -> Result<Answer, String> {
     if command == "identify" {
         return Ok(identify(&image, sets, options));
     }
@@ -263,6 +299,9 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
     // The window and the bundles also show what `identify` says.
     let summary = if command == "view" || options.for_ai { identify(&image, Vec::new(), options).text } else { String::new() };
     let program = Program::with_project(image, sets, project);
+    if command == "view" {
+        return Ok(shown(program, *last.borrow_mut(), summary));
+    }
     let chosen = match options.function {
         Some(name) => Some(program.find(name).ok_or(format!("no function `{name}`. `bgh functions` lists them"))?),
         None => None,
@@ -287,10 +326,6 @@ fn analyse(image: Image, sets: Vec<Set>, project: Project, command: &str, option
             let found = triggers(&program, &decompiler, &decompiler.write());
             let name = |a: u64| program.functions.get(&a).map_or("", |f| f.name.as_str());
             crate::links::triggers(&found, &name, options)
-        }
-        "view" => {
-            let (view, refused) = crate::links::view(&program, summary);
-            Answer { data: view.encode(), warning: unusable(&refused), ..Answer::default() }
         }
         "features" | "behaviours" => {
             let decompiler = Decompiler::new(&program, None);
