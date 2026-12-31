@@ -277,6 +277,13 @@ impl Place<'_, '_> {
                             seen.shows = Some(OTHER);
                         }
                     }
+                    // The lists of a program have no address of the program, nor of the
+                    // stack.
+                    let short = &self.cx.program.image.told.types.short;
+                    let list = |o: &NamedSlot| (o.start..o.end).contains(k) && matches!(&o.t, CType::Record(r) if short.contains_key(r));
+                    if matches!(value, Expr::Addr(_) | Expr::Stack(_)) && self.objects.iter().any(list) {
+                        seen.shows = Some(OTHER);
+                    }
                     out.push(seen);
                 }
                 out
@@ -347,6 +354,12 @@ impl Place<'_, '_> {
             return if **t == self.objects[n].t { own } else { Some(OTHER) };
         }
         let pack = self.cx.program.pack;
+        if matches!(&self.objects[n].t, CType::Record(r) if self.cx.program.image.told.types.short.contains_key(r)) {
+            // Functions that receive a list say it, when they are known.
+            let first = u8::from(self.cx.program.image.abi == Abi::X86);
+            let known = if let Callee::Address(f) = c.callee { self.cx.program.library.params.get(&(f, argument as u8 + first)) } else { None };
+            return own.filter(|_| matches!(known, Some(CType::Pointer(t)) if **t == self.objects[n].t));
+        }
         let Some(name) = name.filter(|_| argument == 0) else { return own };
         let method = pack.declared_types(name).is_some_and(|d| d.class.is_some());
         let known = pack.library_types(name, &self.cx.program.image).0;

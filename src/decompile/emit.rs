@@ -2003,13 +2003,22 @@ impl Printer<'_> {
         let types = &self.files.cx.program.image.told.types;
         let word = self.word();
         let store = |n: &'n Node| match n {
-            Node::Stmt(Stmt::Store { addr, size, float: false, value, from, .. }) if *size == word => Some((self.place(addr, *size, false).s, value, from)),
+            Node::Stmt(Stmt::Store { addr, size, float: false, value, from, .. }) if *size == word => Some((self.place(addr, *size, false).s, value, from, addr)),
             _ => None,
+        };
+        // Other structures have parts with the same names.
+        let starts = |addr: &Expr, t: &CType, part: &str| {
+            let CType::Record(name) = t else { return false };
+            let field = self.files.cx.program.symbols.records.get(name).and_then(|r| r.fields.iter().find(|f| f.name == part));
+            let (base, distance) = super::copied::apart(addr);
+            let at = distance.wrapping_sub(field.map_or(0, |f| f.offset as i64));
+            let base = if let Expr::Stack(_) = base { Expr::Stack(at) } else { Expr::bin(Bin::Add, word, base, Expr::int(at as u64, word)) };
+            !matches!(self.expr(&base).t, CType::Pointer(t) if matches!(&*t, CType::Record(r) if types.short.contains_key(r)) || !matches!(*t, CType::Record(_)))
         };
         let first = nodes.first().filter(|_| types.text.is_some()).and_then(store)?;
         for t in types.text.iter().chain(&types.list) {
             let parts = whole(&self.files.cx.program.symbols.records, t)?;
-            let Some(base) = parts.iter().find_map(|p| first.0.strip_suffix(p.as_str())?.strip_suffix('.')) else { continue };
+            let Some(base) = parts.iter().find_map(|p| first.0.strip_suffix(p.as_str())?.strip_suffix('.').filter(|_| starts(first.3, t, p))) else { continue };
             let run: Vec<_> = nodes.iter().take(parts.len()).filter_map(store).collect();
             let value = |p: &String| run.iter().find(|r| r.0.strip_prefix(base).and_then(|r| r.strip_prefix('.')) == Some(p)).map(|r| r.1);
             let Some(values) = parts.iter().map(value).collect::<Option<Vec<&Expr>>>() else { continue };

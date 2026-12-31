@@ -23,6 +23,9 @@ pub struct Library {
     pub locals: BTreeMap<u64, BTreeMap<i64, String>>,
 }
 
+/// Words of a list.
+const LIST_WORDS: usize = 3;
+
 /// Calls to follow, from one function to the next.
 const ROUNDS: usize = 8;
 
@@ -144,8 +147,37 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
         out.params.insert((addr, n), CType::Record(name).pointer());
     }
     out.params.extend(fixed);
+    // The place of a list can have an array at another time: the array is larger.
+    for (addr, t) in traces.iter().filter(|_| moves) {
+        for at in arrays(t, word) {
+            let from = at - (LIST_WORDS as i64 - 1) * word;
+            locals.range_mut((*addr, from)..=(*addr, at)).for_each(|(_, name)| *name = None);
+        }
+    }
     for ((addr, at), name) in locals.into_iter().filter_map(|(k, name)| Some((k, name?))) {
         out.locals.entry(addr).or_default().insert(at, name);
+    }
+    out
+}
+
+/// Which words are addresses of the stack or of the program, among those that an
+/// argument leads to. Lists have none.
+fn addresses(after: &[Event], n: u8) -> impl Iterator<Item = usize> + '_ {
+    let lent = after.iter().map_while(|e| if let Event::Lent { position, value } = e { Some((*position, value)) } else { None });
+    lent.filter(move |l| l.0 == n).enumerate().filter(|(_, l)| matches!(l.1, Value::Stack(_) | Value::Address(_))).map(|(word, _)| word)
+}
+
+/// The places on the stack of such addresses, when a function gives an array of
+/// them.
+fn arrays(t: &Trace, word: i64) -> BTreeSet<i64> {
+    let mut out = BTreeSet::new();
+    for (i, e) in t.events.iter().enumerate() {
+        let Event::Given { args, .. } = e else { continue };
+        for (n, v) in args.iter().enumerate() {
+            if let Some(Value::Stack(at)) = v {
+                out.extend(addresses(&t.events[i + 1..], n as u8).map(|w| at + w as i64 * word));
+            }
+        }
     }
     out
 }
@@ -335,7 +367,8 @@ impl Finder<'_> {
     /// What the functions of the program receive from this one.
     fn give(&self, addr: u64, t: &Trace, params: [&Said<(u64, u8)>; 2], locals: &Said<(u64, i64)>, given: &mut Said<(u64, u8)>) {
         let mut target = None;
-        for e in &t.events {
+        for (at, e) in t.events.iter().enumerate() {
+            let other = |n: u8| self.sure && addresses(&t.events[at + 1..], n).any(|word| word < LIST_WORDS);
             match e {
                 Event::Call { target: to, .. } => target = if let Target::Code(a) = to { Some(*a) } else { None },
                 Event::Given { args, .. } => {
@@ -345,6 +378,7 @@ impl Finder<'_> {
                     for (n, v) in args.iter().enumerate().map(|(n, v)| (n as u8, *v)).filter(|a| takes(a.0)) {
                         let name = match v {
                             Some(Value::Param(own, 0)) => params.iter().find_map(|p| p.get(&(addr, own))),
+                            Some(Value::Stack(_)) if other(n) => Some(&None),
                             // Another variable shows that it is something else.
                             Some(Value::Stack(at)) => Some(locals.get(&(addr, at)).unwrap_or(&None)),
                             _ if self.sure => Some(&None),

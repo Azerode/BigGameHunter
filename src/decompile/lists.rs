@@ -24,7 +24,7 @@ const MOST_ALIGNED: u64 = 64;
 
 /// What each part of a list is, after its first letters in the structure.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Part {
+pub enum Part {
     Capacity,
     Address,
     Length,
@@ -33,20 +33,20 @@ enum Part {
 const PARTS: [Part; 3] = [Part::Capacity, Part::Address, Part::Length];
 
 /// The address of a list: a variable or the stack, and a distance.
-type Place = (Expr, i64);
+pub type Place = (Expr, i64);
 
-struct Finder<'f> {
-    func: &'f Func,
-    cx: &'f Context<'f>,
+pub struct Finder<'f> {
+    pub func: &'f Func,
+    pub cx: &'f Context<'f>,
     locals: &'f [NamedSlot],
     /// The structures that parameters lead to.
     params: &'f BTreeMap<VarId, String>,
     /// Those of the lists that a call makes larger.
     grown: Vec<(Place, String)>,
-    values: BTreeMap<VarId, Expr>,
+    pub values: BTreeMap<VarId, Expr>,
     /// Where each variable gets its value, and the number of the statement.
-    set: BTreeMap<VarId, (BlockId, usize)>,
-    preds: Vec<Vec<BlockId>>,
+    pub set: BTreeMap<VarId, (BlockId, usize)>,
+    pub preds: Vec<Vec<BlockId>>,
 }
 
 /// Runs while each variable still has one value.
@@ -70,6 +70,7 @@ pub fn find(cx: &Context, locals: &[NamedSlot], params: &[Param], vars: &[Option
     let mut changed = false;
     changed |= each_block(cx, locals, &received, func, &|f, b| f.made(b, &calls));
     changed |= each_block(cx, locals, &received, func, &|f, b| f.moved(b));
+    changed |= joined(cx, locals, &received, func);
     // After one addition, the next one has only one way before it.
     for _ in 0..ROUNDS {
         if !each_block(cx, locals, &received, func, &|f, b| f.added(b, &calls)) {
@@ -86,7 +87,7 @@ pub fn find(cx: &Context, locals: &[NamedSlot], params: &[Param], vars: &[Option
 }
 
 /// The structure of the list that a call makes larger.
-fn grown(cx: &Context, c: &Call) -> Option<String> {
+pub fn grown(cx: &Context, c: &Call) -> Option<String> {
     let types = &cx.program.image.told.types;
     let by_target = if let Callee::Address(a) = c.callee { types.receives.get(&a) } else { None };
     match types.receives.get(&c.site).or(by_target)? {
@@ -197,6 +198,22 @@ fn each_block(cx: &Context, locals: &[NamedSlot], params: &BTreeMap<VarId, Strin
     changed
 }
 
+/// Puts together what the compiler wrote twice.
+fn joined(cx: &Context, locals: &[NamedSlot], params: &BTreeMap<VarId, String>, func: &mut Func) -> bool {
+    let mut changed = false;
+    let mut b = 0;
+    while b < func.blocks.len() {
+        let found = matches!(func.blocks[b].term, Term::Branch(..)).then(|| Finder::new(cx, locals, params, func).twins(b)).flatten();
+        if let Some(twins) = found {
+            twins.apply(func);
+            forget_unreachable(func);
+            changed = true;
+        }
+        b += 1;
+    }
+    changed
+}
+
 /// Empties the blocks that nothing reaches, without another number for the rest.
 fn forget_unreachable(func: &mut Func) {
     let reached: BTreeSet<BlockId> = reverse_postorder(func).into_iter().collect();
@@ -277,7 +294,7 @@ impl<'f> Finder<'f> {
         e
     }
 
-    fn place(&self, e: &Expr) -> Place {
+    pub fn place(&self, e: &Expr) -> Place {
         let (mut base, mut distance) = apart(e);
         for _ in 0..10 {
             let next = self.value(&base);
@@ -351,7 +368,7 @@ impl<'f> Finder<'f> {
     }
 
     /// Which part of a known list a statement writes, and the value.
-    fn writes<'s>(&self, s: &'s Stmt) -> Option<(Place, Part, &'s Expr)> {
+    pub fn writes<'s>(&self, s: &'s Stmt) -> Option<(Place, Part, &'s Expr)> {
         let Stmt::Store { addr, size, float: false, value, .. } = s else { return None };
         let (place, part) = self.part_at(addr).filter(|_| *size == self.func.word)?;
         Some((place, part, value))
@@ -381,7 +398,7 @@ impl<'f> Finder<'f> {
     }
 
     /// Whether a statement only computes a value, without a look at memory.
-    fn is_quiet(s: &Stmt) -> bool {
+    pub fn is_quiet(s: &Stmt) -> bool {
         matches!(s, Stmt::Assign(_, e, _) if !e.has_call())
     }
 

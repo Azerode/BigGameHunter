@@ -224,7 +224,7 @@ fn damaged_rust_programs_never_crash() {
     let named = &["-O", "-Csymbol-mangling-version=v0"][..];
     let stripped = &["-O", "-Cstrip=symbols"][..];
     let (windows, arm) = (Some("i686-pc-windows-gnu"), Some("aarch64-unknown-linux-gnu"));
-    let builds = [("shop.rs", None, named), ("shop.rs", windows, stripped), ("shop.rs", arm, stripped), ("drawing.rs", None, named), ("drawing.rs", arm, stripped)];
+    let builds = [("shop.rs", None, named), ("shop.rs", windows, stripped), ("shop.rs", arm, stripped), ("drawing.rs", None, named), ("drawing.rs", arm, stripped), ("lists.rs", None, stripped), ("lists.rs", windows, named)];
     for (n, (source, target, flags)) in builds.into_iter().enumerate() {
         let file = dir.join(format!("{n}.exe"));
         if !common::compile_rust(target, flags, &sources.join(source), &file) {

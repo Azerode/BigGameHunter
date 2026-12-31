@@ -632,7 +632,13 @@ pub fn describe(image: &Image, all: &[Function], names: &BTreeMap<u64, Vec<Strin
             let known = kept.entry(place).or_insert(Some(e));
             *known = known.filter(|k| *k == e);
         }
-        for ((of, at), e) in kept.into_iter().filter_map(|(k, e)| Some((k, e?))) {
+        // At another time, the same place can have something else, which gives the
+        // memory back from another word.
+        let other = |of: u8, start: i64| {
+            let frees = c.first.iter().filter(|(f, place)| votes.get(f).is_some_and(|v| *v >= USUAL) && place.0 == of);
+            frees.map(|(_, place)| place.1 - start).any(|by| (0..3 * word).contains(&by) && by != order[0])
+        };
+        for ((of, at), e) in kept.into_iter().filter_map(|(k, e)| Some((k, e?))).filter(|((of, at), _)| !other(*of, *at)) {
             // After `ecx`, the program counts those on the stack.
             let position = match of {
                 STACK => None,
@@ -666,6 +672,8 @@ struct Calls {
     /// Those that give the memory of a list back: the called function, where the
     /// list is, and its elements.
     free: Vec<(u64, (u8, i64), Element)>,
+    /// The words that are the first argument of a call, with its function.
+    first: Vec<(u64, (u8, i64))>,
 }
 
 /// Reads the calls of a function. `address` is where a list has the address of
@@ -694,6 +702,9 @@ fn calls(image: &Image, f: &Function, open: &BTreeMap<u64, u8>, [address, capaci
         let firsts = [Some(0), Some(usize::from(ON_STACK)).filter(|_| image.abi == Abi::X86)];
         for first in firsts.into_iter().flatten() {
             let args = (r.argument(first), r.argument(first + 1), r.argument(first + 2));
+            if let (Some(t), Some(Value::Word { of, at, times: 1 })) = (target, args.0) {
+                out.first.push((t, (of, at)));
+            }
             let (Some(target), (Some(Value::Word { of, at, times: 1 }), Some(Value::Word { of: f, at: t, times }), Some(Value::Number(align)))) = (target, args) else { continue };
             let start = at.wrapping_sub(address);
             if f == of && start == t.wrapping_sub(capacity) {
