@@ -389,6 +389,12 @@ impl Tracer<'_> {
     fn call(&mut self, state: &mut State, insn: &Insn) {
         let p = self.program;
         let abi = p.image.abi;
+        if abi == Abi::X86 && insn.name == "call" && insn.target() == Some(insn.end()) {
+            // Only finds where the program is: the next instruction takes the address.
+            let top = state.general[usize::from(RSP)].map(|v| shifted(v, -4));
+            state.general[usize::from(RSP)] = top;
+            return self.store(state, top, None, 4);
+        }
         let target = match (insn.target(), insn.operands.first()) {
             (Some(t), _) => match p.functions.get(&t).and_then(|f| f.forwards.clone()) {
                 Some(name) => Target::Import(name),

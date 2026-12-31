@@ -1086,7 +1086,7 @@ impl Printer<'_> {
             Expr::Var(v) => Text::new(self.names[*v].clone(), ATOM, self.typed.vars[*v].clone()),
             Expr::Addr(a) => self.program_address(*a),
             Expr::Stack(_) => self.address(e).unwrap_or_else(|| self.doubt(self.word())),
-            Expr::Load { addr, size, .. } if *size > LARGEST_NUMBER => self.object(addr, *size).unwrap_or_else(|| self.place(addr, self.word(), false)),
+            Expr::Load { addr, size, float: false } if *size > LARGEST_NUMBER => self.object(addr, *size).unwrap_or_else(|| self.place(addr, self.word(), false)),
             Expr::Load { addr, size, float } => self.place(addr, *size, *float),
             Expr::Un(op, size, a) => self.unary(*op, *size, a),
             Expr::Bin(op, size, a, b) => self.operation(e, *op, *size, a, b),
@@ -2106,7 +2106,7 @@ impl Printer<'_> {
         }
         match s {
             Stmt::Assign(v, e, _) => self.assignment(*v, e),
-            Stmt::Store { addr, size, value: Expr::Load { addr: from, .. }, .. } if *size > LARGEST_NUMBER => self.copy(addr, from, *size),
+            Stmt::Store { addr, size, value: Expr::Call(c), .. } if *size > LARGEST_NUMBER && matches!(c.callee, Callee::Same) => self.copy(addr, c),
             Stmt::Store { addr, size, float, value, .. } => {
                 // A constant for a number of a structure, moved as raw bits.
                 if let (Some(c), 4 | 8) = (value.as_const(), *size) {
@@ -2145,21 +2145,24 @@ impl Printer<'_> {
         if !matches!(**t, CType::Record(_)) || self.files.size(t) != u64::from(size) {
             return None;
         }
-        Some(match place.s.strip_prefix('&') {
+        let is_name = |s: &&str| s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'));
+        Some(match place.s.strip_prefix('&').filter(is_name) {
             Some(name) => Text::new(name.to_string(), POSTFIX, (**t).clone()),
             None => Text::new(format!("*{}", place.at(UNARY)), UNARY, (**t).clone()),
         })
     }
 
-    /// Copies an object. At least one of the two places has a type.
-    fn copy(&self, to: &Expr, from: &Expr, size: u8) -> String {
-        let (a, b) = (self.object(to, size), self.object(from, size));
-        let t = a.as_ref().or(b.as_ref()).map_or(CType::Void, |t| t.t.clone());
-        let or_cast = |known: Option<Text>, addr: &Expr| match known.filter(|k| k.t == t) {
+    /// Copies an object, whose type is that of the call.
+    fn copy(&self, to: &Expr, c: &Call) -> String {
+        let t = c.result.clone().unwrap_or(CType::Void);
+        let shown = |addr: &Expr| match self.object(addr, c.size).filter(|k| k.t == t) {
             Some(k) => k.s,
             None => format!("*({}){}", t.clone().pointer().name(), self.expr(addr).at(UNARY)),
         };
-        format!("{} = {};", or_cast(a, to), or_cast(b, from))
+        match &c.args[..] {
+            [Expr::Load { addr, .. }] => format!("{} = {};", shown(to), shown(addr)),
+            _ => format!("{} = {};", shown(to), self.doubt(c.size).s),
+        }
     }
 
     fn assignment(&self, v: VarId, e: &Expr) -> String {

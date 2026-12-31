@@ -70,6 +70,8 @@ struct Grower {
     grows: Option<Grows>,
     /// The capacity comes before the address.
     capacity_first: bool,
+    /// It receives the list on the stack.
+    on_stack: bool,
 }
 
 /// Follows the values of one function, in the order of its code.
@@ -83,6 +85,11 @@ struct Reader {
     top: i64,
     lowest: i64,
 }
+
+/// The first parameter on the stack, among those of `Value`. On x86, functions
+/// that other files can call receive all of theirs there.
+const ON_STACK: u8 = 8;
+const MOST_ON_STACK: u8 = 8;
 
 /// Registers of the parameters. On x86, the functions of a program receive two
 /// in registers.
@@ -112,7 +119,10 @@ impl Reader {
         for (n, r) in parameters(image.abi).iter().enumerate() {
             registers[usize::from(*r)] = Some(Value::Param(n as u8));
         }
-        Reader { abi: image.abi, word: image.abi.word().into(), registers, stack: BTreeMap::new(), top: 0, lowest: 0 }
+        // The address where to return comes before them.
+        let given = if image.abi == Abi::X86 { 0..MOST_ON_STACK } else { 0..0 };
+        let stack = given.map(|n| (4 + 4 * i64::from(n), Value::Param(ON_STACK + n))).collect();
+        Reader { abi: image.abi, word: image.abi.word().into(), registers, stack, top: 0, lowest: 0 }
     }
 
     /// The number of the stack pointer.
@@ -170,7 +180,11 @@ impl Reader {
             return self.register(*r);
         }
         // Windows leaves room for those in registers too.
-        let on_stack = if self.abi == Abi::Win64 { n } else { n - order.len() };
+        let on_stack = match self.abi {
+            Abi::Win64 => n,
+            Abi::X86 if n >= ON_STACK.into() => n - usize::from(ON_STACK),
+            _ => n - order.len(),
+        };
         self.stack.get(&(self.top + on_stack as i64 * self.word)).copied()
     }
 
@@ -375,6 +389,7 @@ fn grower(image: &Image, f: &Function, all: &BTreeMap<u64, &Function>) -> Option
     let mut at = f.start;
     // The place of the capacity, then the position of the alignment.
     let mut capacity = None;
+    let mut list = 0;
     let mut grows = None;
     let mut called = false;
     let mut written = BTreeSet::new();
@@ -401,27 +416,29 @@ fn grower(image: &Image, f: &Function, all: &BTreeMap<u64, &Function>) -> Option
             }
             if capacity.is_some() && !called {
                 called = true;
-                grows = given(&r).or_else(|| inside(&i, all, image)).or_else(|| kept.first().and_then(|n| Element::of_size(*n, word as u64)).map(Grows::Known));
+                grows = given(&r).or_else(|| kept.first().and_then(|n| Element::of_size(*n, word as u64)).map(Grows::Known)).or_else(|| inside(&i, all, image));
             }
             r.leave_call();
             continue;
         }
-        for (_, at) in r.step(&i).into_iter().filter(|c| c.0 == 0) {
+        for (_, at) in r.step(&i).into_iter().filter(|c| c.0 == list) {
             if !called {
                 return None;
             }
             written.insert(at);
         }
-        let twice = |v: &Option<Value>| if let Some(Value::Word { of: 0, at, times: 2 }) = v { Some(*at) } else { None };
-        capacity = capacity.or_else(|| r.registers.iter().find_map(twice));
+        let twice = |v: &Option<Value>| if let Some(Value::Word { of: of @ (0 | ON_STACK), at, times: 2 }) = v { Some((*of, *at)) } else { None };
+        if let Some((of, at)) = r.registers.iter().find_map(twice).filter(|_| capacity.is_none()) {
+            (list, capacity) = (of, Some(at));
+        }
         if !called {
             // Older versions keep the size of what the list has on the stack.
-            kept = r.stack.values().filter_map(|v| if let Value::Word { of: 0, at, times } = v { Some(*times).filter(|_| Some(*at) == capacity) } else { None }).collect();
+            kept = r.stack.values().filter_map(|v| if let Value::Word { of, at, times } = v { Some(*times).filter(|_| *of == list && Some(*at) == capacity) } else { None }).collect();
         }
     }
     let capacity = capacity.filter(|c| *c == 0 || *c == word)?;
     let both = written.iter().copied().eq([0, word]);
-    both.then_some(Grower { grows, capacity_first: capacity == 0 })
+    both.then_some(Grower { grows, capacity_first: capacity == 0, on_stack: list == ON_STACK })
 }
 
 /// Lists that a function must give back the memory of, to be the one of the
@@ -616,11 +633,22 @@ pub fn describe(image: &Image, all: &[Function], names: &BTreeMap<u64, Vec<Strin
             *known = known.filter(|k| *k == e);
         }
         for ((of, at), e) in kept.into_iter().filter_map(|(k, e)| Some((k, e?))) {
-            let position = Some(of).filter(|o| *o != STACK);
+            // After `ecx`, the program counts those on the stack.
+            let position = match of {
+                STACK => None,
+                1.. if image.abi == Abi::X86 => match of.checked_sub(ON_STACK) {
+                    Some(n) => Some(n + 1),
+                    None => continue,
+                },
+                n => Some(n),
+            };
             types.kept.entry(start).or_default().insert((position, at), shapes.list(e, None));
         }
     }
     for (addr, record) in found {
+        if growers.get(&addr).is_some_and(|g| g.on_stack) {
+            types.kept.entry(addr).or_default().insert((Some(1), 0), record.clone());
+        }
         types.receives.insert(addr, CType::Record(record).pointer());
     }
     for name in shapes.records.keys() {
@@ -663,8 +691,10 @@ fn calls(image: &Image, f: &Function, open: &BTreeMap<u64, u8>, [address, capaci
                 out.grow.extend(Element::new(align, size).map(|e| (i.addr, e)));
             }
         }
-        let args = (r.argument(0), r.argument(1), r.argument(2));
-        if let (Some(target), (Some(Value::Word { of, at, times: 1 }), Some(Value::Word { of: f, at: t, times }), Some(Value::Number(align)))) = (target, args) {
+        let firsts = [Some(0), Some(usize::from(ON_STACK)).filter(|_| image.abi == Abi::X86)];
+        for first in firsts.into_iter().flatten() {
+            let args = (r.argument(first), r.argument(first + 1), r.argument(first + 2));
+            let (Some(target), (Some(Value::Word { of, at, times: 1 }), Some(Value::Word { of: f, at: t, times }), Some(Value::Number(align)))) = (target, args) else { continue };
             let start = at.wrapping_sub(address);
             if f == of && start == t.wrapping_sub(capacity) {
                 out.free.extend(Element::new(align, times).map(|e| (target, (of, start), e)));

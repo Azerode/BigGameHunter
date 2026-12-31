@@ -68,7 +68,10 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
             fixed.insert((*addr, n), t);
         }
     }
-    for (addr, t) in program.image.told.types.receives.iter().filter(|r| program.functions.contains_key(r.0)) {
+    let told = &program.image.told.types;
+    // Some receive it at another place.
+    let other = |a: &u64| told.kept.get(a).is_some_and(|k| k.contains_key(&(Some(1), 0)));
+    for (addr, t) in told.receives.iter().filter(|r| program.functions.contains_key(r.0) && !(program.image.abi == Abi::X86 && other(r.0))) {
         fixed.insert((*addr, 0), t.clone());
     }
     let start: Said<(u64, u8)> = fixed.iter().filter_map(|(k, t)| Some((*k, Some(f.object(t)?)))).collect();

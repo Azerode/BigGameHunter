@@ -444,10 +444,10 @@ impl<'f> Finder<'f> {
         let copied = |s: &Stmt| {
             let Stmt::Store { addr, size, float: false, value, .. } = s else { return None };
             let Expr::Load { addr: source, size: read, float: false } = self.value(value) else { return None };
-            (*size == word && *read == word).then(|| (self.place(addr), self.place(source)))
+            (*size == *read && (word..self.size()).contains(size)).then(|| (self.place(addr), self.place(source), *size))
         };
         stmts.iter().enumerate().find_map(|(first, s)| {
-            let (to, from) = copied(s)?;
+            let (to, from, _) = copied(s)?;
             let part = (0..PARTS.len() as i64).find(|n| {
                 let back = |p: &Place| (p.0.clone(), p.1.wrapping_sub(n * i64::from(word)));
                 self.list(&back(&from)).is_some() || self.list(&back(&to)).is_some()
@@ -455,18 +455,22 @@ impl<'f> Finder<'f> {
             let distance = part * i64::from(word);
             let (to, from) = ((to.0, to.1.wrapping_sub(distance)), (from.0, from.1.wrapping_sub(distance)));
             let mut found: Vec<(i64, usize)> = Vec::new();
+            let mut bytes = BTreeSet::new();
             for (i, s) in stmts.iter().enumerate().skip(first) {
-                let part = copied(s).and_then(|(t, f)| {
+                let part = copied(s).and_then(|(t, f, size)| {
                     let n = t.1.wrapping_sub(to.1);
-                    (t.0 == to.0 && f.0 == from.0 && f.1.wrapping_sub(from.1) == n && (0..self.size().into()).contains(&n)).then_some(n)
+                    (t.0 == to.0 && f.0 == from.0 && f.1.wrapping_sub(from.1) == n && (0..=i64::from(self.size()) - i64::from(size)).contains(&n)).then_some((n, size))
                 });
                 match part {
-                    Some(n) if found.iter().all(|x| x.0 != n) => found.push((n, i)),
+                    Some((n, size)) if found.iter().all(|x| x.0 != n) => {
+                        found.push((n, i));
+                        bytes.extend(n..n + i64::from(size));
+                    }
                     Some(_) => return None,
                     None if self.beside(s, &to) && !matches!(s, Stmt::Store { addr, size, .. } if !self.is_apart(addr, *size, &from)) => {}
                     None => return None,
                 }
-                if found.len() < PARTS.len() {
+                if bytes.len() < self.size().into() {
                     continue;
                 }
                 // Nothing wrote there since the program read the parts.
@@ -477,7 +481,10 @@ impl<'f> Finder<'f> {
                 }
                 let mut origins = Origins::default();
                 found.iter().for_each(|(_, i)| origins.add(&stmts[*i].origins()));
+                let record = self.list(&from).or_else(|| self.list(&to))?;
                 let value = Expr::load(self.address(&from), self.size());
+                let same = Call { site: 0, callee: Callee::Same, args: vec![value], types: Vec::new(), guessed_from: usize::MAX, size: self.size(), float: false, result: Some(CType::Record(record.into())) };
+                let value = Expr::Call(Box::new(same));
                 let store = Stmt::Store { addr: self.address(&to), size: self.size(), float: false, value, from: origins };
                 return Some(Change { gone: found.iter().map(|f| (b, f.1)).collect(), put: vec![(b, i, store)], ..Change::default() });
             }
@@ -698,17 +705,13 @@ impl<'f> Finder<'f> {
             return None;
         }
         let (name, more) = match &first.what {
-            What::One(value, size) if self.is_after(length, first, None, (*size).into(), list, region) => (calls.push, vec![value.clone()]),
-            What::Several(source, count) if self.is_after(length, first, Some(count), 1, list, region) => (calls.append, vec![source.clone(), count.clone()]),
+            What::One(value, size) if self.is_after(length, first, None, (*size).into(), list, region, (end, at)) => (calls.push, vec![value.clone()]),
+            What::Several(source, count) if self.is_after(length, first, Some(count), 1, list, region, (end, at)) => (calls.append, vec![source.clone(), count.clone()]),
             _ => return None,
         };
         // The values exist before the check, or in the last block.
         let early = |v: VarId| self.set.get(&v).is_some_and(|(b, _)| region.contains(b)) || region.iter().chain([&end]).any(|b| self.func.blocks[*b].phis.iter().any(|p| p.var == v));
         if more.iter().any(|e| e.any(&mut |e| matches!(e, Expr::Var(v) if early(*v)))) {
-            return None;
-        }
-        // Nor do other statements read what the call writes before it.
-        if stmts[..last].iter().any(|s| self.looks_at(s, list)) {
             return None;
         }
         for p in &puts {
@@ -740,6 +743,22 @@ impl<'f> Finder<'f> {
             }
             change.phis.push((end, p.var, settled));
         }
+        // What the block itself reads was already there after the call.
+        let call = change.put.first()?.1;
+        for (i, s) in stmts[..call].iter().enumerate() {
+            let Stmt::Assign(v, e, _) = s else { continue };
+            let looks = e.any(&mut |e| matches!(e, Expr::Load { addr, .. } if self.part_at(addr).is_some_and(|(l, p)| l == *list && p != Part::Length)));
+            if !looks || self.is_dead(s, end, change) {
+                continue;
+            }
+            let reads = |e: &Expr| e.any(&mut |e| *e == Expr::Var(*v));
+            let used = stmts[i..call].iter().enumerate().any(|(n, s)| !change.gone.contains(&(end, i + n)) && s.exprs().into_iter().any(reads));
+            if used || !matches!(e, Expr::Load { .. }) {
+                return None;
+            }
+            change.gone.push((end, i));
+            change.put.push((end, call, s.clone()));
+        }
         Some(())
     }
 
@@ -761,7 +780,7 @@ impl<'f> Finder<'f> {
         }
         // How many elements come before those that the code puts.
         let (new, old) = (self.place(without_casts(length)), self.place(index));
-        if self.before(&new.0, list, region) != self.before(&old.0, list, region) {
+        if self.before(&new.0, list, region, (end, at)) != self.before(&old.0, list, region, (end, at)) {
             return None;
         }
         let more = new.1.wrapping_sub(old.1);
@@ -770,9 +789,6 @@ impl<'f> Finder<'f> {
         let Stmt::Eval(Expr::Call(call), _) = grow else { return None };
         let begin = puts.iter().map(|p| p.1).min()?;
         let last = puts.iter().map(|p| p.1).chain([at]).max()?;
-        if stmts[..last].iter().any(|s| self.looks_at(s, list)) {
-            return None;
-        }
         let mut change = Change { jump: Some((start, end)), ..Change::default() };
         if first.scale == 1 {
             let mut bytes: Vec<u8> = Vec::new();
@@ -788,6 +804,10 @@ impl<'f> Finder<'f> {
             change.gone = puts.iter().map(|p| (end, p.1)).chain([(end, at)]).collect();
             change.put.push((end, last + 1, self.call(calls.append, list, args, call.site, from)?));
         } else {
+            // The length is another one from the start.
+            if stmts[begin..last].iter().any(|s| self.looks_at(s, list)) {
+                return None;
+            }
             let element = more.wrapping_sub(1).checked_mul(first.scale)?;
             let after = element.checked_add(first.scale)?;
             let inside = |p: &(i64, &Expr, u8)| p.0 >= element && p.0.saturating_add(p.2.into()) <= after;
@@ -823,8 +843,9 @@ impl<'f> Finder<'f> {
     }
 
     /// Whether a new length is what comes after the elements that the code puts:
-    /// one, or as many as `count`.
-    fn is_after(&self, length: &Expr, put: &Put, count: Option<&Expr>, size: u64, list: &Place, region: &BTreeSet<BlockId>) -> bool {
+    /// one, or as many as `count`. `end` is where the code writes it.
+    #[allow(clippy::too_many_arguments)]
+    fn is_after(&self, length: &Expr, put: &Put, count: Option<&Expr>, size: u64, list: &Place, region: &BTreeSet<BlockId>, end: (BlockId, usize)) -> bool {
         let size = size as i64;
         if put.index.is_some() && put.scale != size {
             return false;
@@ -838,7 +859,7 @@ impl<'f> Finder<'f> {
             (None, Some(c)) => (c as i64).wrapping_add(new.1) == at / size + more,
             (Some(i), _) => {
                 let i = self.place(i);
-                self.before(&new.0, list, region) == self.before(&i.0, list, region) && new.1 == at / size + i.1 + more
+                self.before(&new.0, list, region, end) == self.before(&i.0, list, region, end) && new.1 == at / size + i.1 + more
             }
             _ => false,
         };
@@ -856,13 +877,22 @@ impl<'f> Finder<'f> {
 
     /// The length before the check, for a variable that can also be the length
     /// that the code read again after the call.
-    fn before(&self, e: &Expr, list: &Place, region: &BTreeSet<BlockId>) -> Expr {
+    fn before(&self, e: &Expr, list: &Place, region: &BTreeSet<BlockId>, end: (BlockId, usize)) -> Old {
         let mut leaves = Vec::new();
         self.leaves(self.value(without_casts(e)), region, &mut BTreeSet::new(), &mut leaves);
-        let again = |l: &Expr| self.reads(l, list, Part::Length) && matches!(l, Expr::Var(v) if self.set.get(v).is_some_and(|s| region.contains(&s.0)));
+        let after = |at: &(BlockId, usize)| region.contains(&at.0) || at.0 == end.0 && at.1 < end.1;
+        let again = |l: &Expr| self.reads(l, list, Part::Length) && match l {
+            Expr::Var(v) => self.set.get(v).is_some_and(after),
+            _ => true,
+        };
+        let count = leaves.len();
         leaves.retain(|l| !again(l));
-        let first = leaves.first().map_or_else(|| Expr::Load { addr: Box::new(self.address(&(list.0.clone(), list.1.wrapping_add(self.offset(Part::Length))))), size: self.func.word, float: false }, |l| self.value(l).clone());
-        if leaves.iter().all(|l| self.same(l, &first)) { first } else { e.clone() }
+        let known = match leaves.first() {
+            Some(first) if leaves.iter().all(|l| self.same(l, first)) => Some(self.value(first).clone()),
+            Some(_) => Some(e.clone()),
+            None => None,
+        };
+        Old { again: leaves.len() < count, known }
     }
 
     fn same(&self, a: &Expr, b: &Expr) -> bool {
@@ -1000,6 +1030,20 @@ impl<'f> Finder<'f> {
     fn deep<'e>(&'e self, e: &'e Expr) -> &'e Expr {
         let v = self.value(e);
         if matches!(v, Expr::Bin(..)) { v } else { e }
+    }
+}
+
+/// The length of a list before an addition.
+struct Old {
+    /// The code read it again after the call that makes the list larger.
+    again: bool,
+    /// Its value when it did not.
+    known: Option<Expr>,
+}
+
+impl PartialEq for Old {
+    fn eq(&self, other: &Old) -> bool {
+        self.again && other.again || self.known.is_some() && self.known == other.known
     }
 }
 

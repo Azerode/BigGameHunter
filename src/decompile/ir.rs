@@ -379,7 +379,7 @@ impl Expr {
 }
 
 /// The most bytes of a number. What is larger is an object that the code moves.
-pub const LARGEST_NUMBER: u8 = 16;
+pub const LARGEST_NUMBER: u8 = 8;
 
 pub fn mask(size: u8) -> u64 {
     if size >= 8 { u64::MAX } else { (1 << (8 * u32::from(size))) - 1 }
