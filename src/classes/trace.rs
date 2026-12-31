@@ -260,7 +260,11 @@ impl Tracer<'_> {
             if let (Some(Value::Stack(at)), Some(place), false) = (start, place, copied) {
                 state.stack.extend(object.map(|o| (at + place, o)));
             }
-            let (second, top) = if image.abi.is_arm64() { (1, LAST) } else { (RDX, RSP) };
+            let (second, top) = match image.abi {
+                Abi::X86 => (RBP, RSP),
+                abi if abi.is_arm64() => (1, LAST),
+                _ => (RDX, RSP),
+            };
             state.general[usize::from(second)] = start;
             // The function of the `catch` has a frame of its own.
             state.general[usize::from(top)] = start.map(|v| shifted(v, -APART));

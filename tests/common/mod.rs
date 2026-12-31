@@ -318,10 +318,12 @@ pub fn compile_visual([cpu, machine]: [&str; 2], flags: &[&str], source: &Path, 
         _ => ("main", ""),
     };
     write(&file("s"), &format!("{library}.{word} {handler}\n{guard}{start}"))?;
-    write(&file("def"), "LIBRARY msvcrt.dll\nEXPORTS\n_CxxThrowException\n__CxxFrameHandler3\n__std_terminate\nfree\nmalloc\nprintf\nputchar\nputs\n")?;
+    // For x86, some functions say how many bytes they receive.
+    let throw = if cpu == "i686" { "_CxxThrowException@8" } else { "_CxxThrowException" };
+    write(&file("def"), &format!("LIBRARY msvcrt.dll\nEXPORTS\n{throw}\n__CxxFrameHandler3\n__std_terminate\nfree\nmalloc\nprintf\nputchar\nputs\n"))?;
     run(Command::new("clang++").arg(target).arg("-fno-exceptions").args(flags).args(["-w", "-c", "-o"]).args([&file("o"), source]))?;
     run(Command::new("clang").args([target, "-c", "-o"]).args([file("start.o"), file("s")]))?;
-    run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("def")).arg("-l").arg(file("lib")))?;
+    run(Command::new("llvm-dlltool").args(["-m", machine, "-d"]).arg(file("def")).arg("-l").arg(file("lib")).arg("-k"))?;
     // The program takes the rest from the library of Visual C++.
     let object = std::fs::read(file("o")).map_err(|e| e.to_string())?;
     let names = object.split(|b| *b == 0).filter_map(|n| std::str::from_utf8(n).ok()?.strip_prefix("__imp_?").map(|n| format!("?{n}\n")));

@@ -121,19 +121,24 @@ fn the_catches_of_visual_c_are_in_their_function() {
         return;
     }
     let dir = scratch("exceptions-visual");
-    for processor in [["x86_64", "i386:x86-64"], ["aarch64", "arm64"]] {
+    for processor in [["x86_64", "i386:x86-64"], ["i686", "i386"], ["aarch64", "arm64"]] {
+        let x86 = processor[0] == "i686";
+        if x86 && !common::compiler().is_some_and(common::makes_x86) {
+            continue;
+        }
         for optimise in ["-O0", "-O2"] {
             let file = dir.join(format!("{}{optimise}.exe", processor[0]));
             compile_visual(processor, &["-fexceptions", "-fcxx-exceptions", optimise], &source("visual.cpp"), &file).unwrap();
-            let code = decompiled(&file, &[]);
+            let code = decompiled(&file, if x86 { &["-m32"] } else { &[] });
             is_clean(&file, &code);
+            assert!(!code.contains("CxxFrameHandler") && !code.contains("NtCurrentTeb"), "{}:\n{code}", file.display());
             assert!(!code.contains("unknown value"), "{}:\n{code}", file.display());
             in_order(&file, body(&code, "\"checked %d\\n\""), &["throw 42;", "throw ", "throw \"a text\";"]);
             in_order(&file, body(&code, "\"something else\""), &[
                 "    try {\n",
                 "    } catch (int *",
                 "return 2;\n    } catch (struct Problem *",
-                "->field_8;",
+                if x86 { "->field_4;" } else { "->field_8;" },
                 "->methods->method_1(",
                 "return 3;\n    } catch (...) {\n        puts(\"something else\");\n        return 4;\n    }\n    return 0;",
             ]);
@@ -142,6 +147,25 @@ fn the_catches_of_visual_c_are_in_their_function() {
             in_order(&file, body(&code, "        } catch (...) {\n            v"), &["{\n        try {\n", "        } catch (...) {\n            v", "++;\n        }\n"]);
         }
     }
+}
+
+/// The compiler of Microsoft for x86 leaves the code of each `catch` inside the
+/// function, and changes only one byte of the state.
+#[test]
+fn functions_that_register_themselves_have_their_catches() {
+    if !makes_visual() {
+        return;
+    }
+    let file = scratch("exceptions-registered").join("registered.exe");
+    compile_visual(["i686", "i386"], &[], &source("registered.s"), &file).unwrap();
+    let code = decompiled(&file, &["-m32"]);
+    is_clean(&file, &code);
+    for hidden in ["CxxFrameHandler", "NtCurrentTeb", "not set"] {
+        assert!(!code.contains(hidden), "{hidden} in\n{code}");
+    }
+    in_order(&file, body(&code, "\"checked %d\\n\""), &["(int a1)\n", "throw 42;"]);
+    in_order(&file, body(&code, "\"something else\""), &["(int a1)\n", "    try {\n", "(a1);\n    } catch (int *", "\"number: %d\\n\"", "return 2;\n    } catch (...) {\n", "return 4;\n    }\n    return 0;"]);
+    in_order(&file, body(&code, "        } catch (...) {\n            v"), &["(int a1)\n", "    for (i = 0; i < a1; i++) {\n        try {\n", "(i);\n        } catch (...) {\n", "++;\n        }\n    }\n    return v"]);
 }
 
 /// What to do for each call is a list that a damaged file can lead back to

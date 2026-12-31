@@ -13,7 +13,7 @@ use crate::image::{Abi, Format};
 use crate::model::{Function, Program, IMPORTED};
 use crate::objects::{variant, Meaning, VARIANT_SIZE};
 use crate::symbols::FrameBase;
-use crate::x64::{Insn, Operand, RegClass, RAX, RBP, RDX, RSP};
+use crate::x64::{Insn, Operand, RegClass, RAX, RCX, RBP, RDX, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Memory in the stack frame whose address is used, such as an array.
@@ -667,6 +667,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let apart = source.ways.values().flatten().any(|w| matches!(w.catch.place, Start::Apart { .. }));
     let kept = apart.then(|| Kept::new(func, cx, source));
     let listed = listed(cx, source);
+    let room = if abi == Abi::X86 { makes_room(source) } else { None };
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
         let mut lifter = Lifter::new(func).with_image(&cx.program.image);
@@ -696,6 +697,10 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             }
             let flow = match tail {
                 _ if listing.is_some() => Flow::Next,
+                _ if room == Some(at) => {
+                    lifter.move_stack(-4);
+                    Flow::Next
+                }
                 Some(jump) => Flow::Jump(jump.target(), None),
                 None => match lifter.insn(insn) {
                     Flow::Call(None, pointer) => Flow::Call(cx.reached(insn), pointer),
@@ -990,6 +995,29 @@ fn listed(cx: &Context, source: &Function) -> Option<i64> {
     let image = &cx.program.image;
     let protected = image.protected.iter().find(|p| p.start == source.addr);
     protected.filter(|_| image.abi == Abi::X86).and_then(|p| p.frame).map(|f| -i64::from(f.1))
+}
+
+/// Compilers for x86 make room for a variable of four bytes with a `push` of
+/// `ecx`, whatever it has. Such an instruction does not read a parameter: the
+/// function writes there, or gives the address, before it reads this place.
+fn makes_room(source: &Function) -> Option<u64> {
+    let mut place = None;
+    for i in source.instructions().skip_while(|i| i.addr < source.addr).take(16) {
+        match (i.name, &i.operands[..], place) {
+            ("mov", [Operand::Reg(to), Operand::Reg(from)], None) if to.num == RBP && from.num == RSP => place = Some(0),
+            ("push", [Operand::Reg(r)], Some(at)) if r.num == RCX && r.class == RegClass::Gp => {
+                let own = |o: &Operand| matches!(o, Operand::Mem(m) if m.base == Some(RBP) && m.index.is_none() && m.segment.is_none() && m.disp == at - 4);
+                let first = source.instructions().filter(|n| n.addr > i.addr).find(|n| n.operands.iter().any(own))?;
+                let writes = first.name == "lea" || first.name == "mov" && first.operands.first().is_some_and(own);
+                return writes.then_some(i.addr);
+            }
+            ("push", _, Some(at)) => place = Some(at - 4),
+            ("mov" | "lea", [Operand::Reg(r), ..], _) if r.num != RCX && r.num != RSP => {}
+            ("push", _, None) => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Whether an instruction only puts the function in the list of those that

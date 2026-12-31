@@ -874,8 +874,8 @@ impl Program {
             }
             for (t, how) in references {
                 let listed = how == Found::Referenced && !self.image.told.included.is_empty();
-                let table = listed || how == Found::Referenced && self.outline.as_ref().is_some_and(|o| !o.has_code(t));
-                if self.image.is_code(t) && !table && !self.parts.contains_key(&t) && !starts.contains_key(&t) && !self.inside_described(t) {
+                let table = listed || how == Found::Referenced && self.parts.contains_key(&t) || how == Found::Referenced && self.outline.as_ref().is_some_and(|o| !o.has_code(t));
+                if self.image.is_code(t) && !table && !starts.contains_key(&t) && !self.inside_described(t) {
                     starts.insert(t, how);
                     queue.push(t);
                 }
