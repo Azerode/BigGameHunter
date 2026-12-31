@@ -134,7 +134,7 @@ ptr2 = std_operator_shift_left(ptr1, ';');
 
 ### Limits accepted in this part
 
-- The code of the library that the compiler copied into the program stays there. Adding to a text or to a list can take many lines, above all in optimised programs.
+- The code of the library that the compiler copied into the program stays there. Adding to a text or to a list can take many lines, above all in optimised programs. (Since December 2026, the most common ones are one call again: see [what is missing](../missing.md).)
 - Lists and maps have no function of their own in a library that is outside the program, so they are only recognised from symbols.
 - Several C++ functions with the same name and other parameters have one name in C.
 

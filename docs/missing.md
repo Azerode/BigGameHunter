@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 28 December 2026, with `go` and `defer`, and the loops and the errors of VB6. Before it, `new` and `delete`, the parameters of the functions of Windows, the compiler of a program, packed files, and in the window the selection of text, the last programs and symbols.
+Last update: 31 December 2026, with the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++. Before it, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -95,13 +95,13 @@ Priorities:
 
 ### C++ programs
 
-The names, the classes, their inheritance and their virtual methods are read. Objects are followed in the code, so their fields and their virtual calls are shown. The functions of the C++ library have their parameters, and texts and streams their type. `try`, `catch` and `throw` are back. What is left (see also the [plan](plans/phase-6.md)):
+The names, the classes, their inheritance and their virtual methods are read. Objects are followed in the code, so their fields and their virtual calls are shown. The functions of the C++ library have their parameters, and texts and streams their type. `try`, `catch` and `throw` are back, also in 32-bit programs of Visual C++. Making, comparing and destroying a text, and adding a value to a list, are one call again when the compiler copied their code. What is left (see also the [plan](plans/phase-6.md)):
 
-- [ ] **P1** Library: the code that the compiler copied from it into the program, such as adding to a list or to a map, stays there in full
-- [ ] **P1** Library: two variables of different types that share a place on the stack can appear as only one, with fields such as `text1.length` for the other
-- [ ] **P1** An object that receives a wrong class can give parameters that do not exist to a function. Its callers then show `0 /* not set */` for them
-- [ ] **P1** Exceptions of 32-bit programs made by Visual C++: they keep their state in another way, so `try` and `catch` are not shown there
 - [ ] **P2** `new` of a class whose constructor was copied into its caller: it appears as `operator_new`, then what the constructor does. `new` of an array, of a list or of a number too. In programs of Visual C++ without symbols, that function has no name either. The test `if (p != NULL)` stays before `delete`
+- [ ] **P2** Library: other code that the compiler copied stays there in full: `map[key]`, moving a text, `+=` of one character, the counters of `shared_ptr`, destroying a whole list. In programs of Visual C++, so do making and destroying a text
+- [ ] **P2** Library: the `struct` that a list keeps has no fields, so what follows a text in the same object appears as `*(int64_t *)((char *)&text + 32)`
+- [ ] **P2** Library: when the code of two objects that share a place of the stack is too mixed, they stay one array
+- [ ] **P2** Exceptions of 32-bit programs of Visual C++: functions that start with `__EH_prolog`, as in MFC and ATL, do not show their `try`.
 - [ ] **P2** Library: without symbols, lists, maps and shared pointers are not recognised, because they are not functions of a library. Texts and streams are
 - [ ] **P2** Library: functions with the same name and other parameters have the same name in C. Objects passed by value on Windows x64 appear as numbers
 - [ ] **P2** Exceptions of programs that contain the C++ library and have no symbols: the functions that start a `catch` are not recognised
