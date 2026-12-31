@@ -113,6 +113,9 @@ const MOST_PARAMS: u8 = 8;
 /// Elements of an array on the stack to look at.
 const MOST_LENT: i64 = 16;
 
+/// Words that a function may write in an object that it receives.
+const WRITTEN: i64 = 3;
+
 /// Times that a block is read with other values.
 const MOST_VISITS: usize = 4;
 
@@ -420,6 +423,12 @@ impl Tracer<'_> {
                 // All that an array has.
                 let next = |i: i64| state.stack.get(&(at + i * i64::from(self.word)));
                 lent.extend((0..MOST_LENT).map_while(next).map(|v| Event::Lent { position: n as u8, value: *v }));
+            }
+            if self.copies {
+                // The called function can write an object there.
+                for at in args.iter().filter_map(|v| if let Some(Value::Stack(at)) = v { Some(*at) } else { None }) {
+                    state.stack.retain(|k, _| *k < at || *k >= at + WRITTEN * i64::from(self.word));
+                }
             }
             self.events.push(Event::Given { args, through });
             self.events.extend(lent);

@@ -331,7 +331,7 @@ impl Body {
     /// structure can be the start of a larger one that nothing describes.
     fn local_object(&self, i: usize) -> Option<&NamedSlot> {
         let o = &self.objects[i];
-        let more = |l: &&NamedSlot| l.end < o.end && matches!(l.t, CType::Record(_)) && !self.locals.iter().any(|m| m.start >= l.end && m.start < o.end);
+        let more = |l: &&NamedSlot| l.end < o.end && matches!(l.t, CType::Record(_)) && !self.locals.iter().any(|m| m.start >= l.end && m.start < o.end && !matches!(m.t, CType::Record(_)));
         self.local_at(o.start).filter(|l| l.end == o.end || more(l))
     }
 }
