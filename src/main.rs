@@ -289,8 +289,9 @@ fn symbols_beside(file: &Path, limits: &Limits) -> Option<PathBuf> {
     places.into_iter().find(|p| p != file && fits(p))
 }
 
-/// Sends the files and the request to the restricted process.
-fn ask(options: &mut Options) -> Result<commands::Answer, String> {
+/// Puts the files one after the other, and completes the request with what they
+/// are. Also returns a warning.
+fn gather(options: &mut Options) -> Result<(Vec<u8>, Option<String>), String> {
     let read = |file: &Path| std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()));
     let mut input = match &options.file {
         Some(file) => read(file)?,
@@ -341,8 +342,18 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
         options.request.extend([commands::DECISION.to_string(), line.len().to_string()]);
         input.extend(line.as_bytes());
     }
+    Ok((input, warning))
+}
+
+/// Sends the files and the request to the restricted process.
+fn ask(options: &mut Options) -> Result<commands::Answer, String> {
+    let (input, warning) = gather(options)?;
     let limits = options.limits(input.len());
-    let mut answer = commands::Answer::decode(&sandbox::run(&options.request, input, &limits)?)?;
+    read_answer(&sandbox::run(&options.request, input, &limits)?, warning)
+}
+
+fn read_answer(bytes: &[u8], warning: Option<String>) -> Result<commands::Answer, String> {
+    let mut answer = commands::Answer::decode(bytes)?;
     match answer.error.take() {
         Some(e) => Err(e),
         None => {
@@ -352,13 +363,58 @@ fn ask(options: &mut Options) -> Result<commands::Answer, String> {
     }
 }
 
+/// The program that the window shows, in a restricted process that stays there:
+/// after a change, it does not read everything again.
+#[cfg(feature = "window")]
+struct Kept {
+    /// The files, with the time of their last change.
+    files: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    /// Size of all that it received.
+    size: usize,
+    warning: Option<String>,
+    worker: sandbox::Worker,
+}
+
+#[cfg(feature = "window")]
+impl Kept {
+    fn files(options: &Options) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+        let time = |f: &PathBuf| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+        options.file.iter().chain(&options.symbols).chain(&options.signatures).map(|f| (f.clone(), time(f))).collect()
+    }
+
+    /// Reads a program, or only what a new project changes in the same one.
+    fn ask(kept: &mut Option<Kept>, options: &mut Options) -> Result<commands::Answer, String> {
+        let files = Kept::files(options);
+        if let (Some(mut k), Some(text)) = (kept.take().filter(|k| k.files == files), &options.project_text) {
+            let answer = k.worker.ask(text.clone().into_bytes(), &options.limits(k.size));
+            if options.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                // The next change can still use it.
+                *kept = Some(k).filter(|k| k.worker.is_late());
+                return Err("stopped".into());
+            }
+            if let Ok(answer) = answer {
+                let answer = read_answer(&answer, k.warning.clone());
+                *kept = Some(k);
+                return answer;
+            }
+            // It lacked memory, maybe because of what it kept: starts afresh.
+        }
+        let (input, warning) = gather(options)?;
+        let (size, limits) = (input.len(), options.limits(input.len()));
+        let mut worker = sandbox::Worker::start(&options.request, &limits)?;
+        let answer = read_answer(&worker.ask(input, &limits)?, warning.clone())?;
+        *kept = Some(Kept { files, size, warning, worker });
+        Ok(answer)
+    }
+}
+
 /// Shows the window. Errors go to the console when there is one.
 #[cfg(feature = "window")]
 fn open_window(options: Result<Options, String>) -> ExitCode {
     let shown = options.and_then(|options| {
         let first = options.file.clone();
         let start = first.clone().map(|program| (program, options.project.clone()));
-        let request = move |asked: &window::Asked, request: Vec<String>, stop| {
+        let with = move |asked: &window::Asked, request: Vec<String>, stop| {
             let mut options = options.clone();
             // These only belong to the first program.
             options.symbols = asked.symbols.clone().or(options.symbols.filter(|_| first.as_ref() == Some(&asked.program)));
@@ -369,19 +425,22 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
             options.request = request;
             options.file = Some(asked.program.clone());
             options.stop = stop;
-            ask(&mut options)
+            options
         };
+        let kept = std::sync::Mutex::new(None);
         let asker = window::Asker {
             open: Box::new({
-                let request = request.clone();
+                let with = with.clone();
                 move |asked, stop| {
-                    let answer = request(asked, vec!["view".to_string()], stop)?;
+                    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                    let answer = Kept::ask(&mut kept, &mut with(asked, vec!["view".to_string()], stop))?;
+                    drop(kept);
                     let warnings = answer.warning.unwrap_or_default().lines().map(printable).collect();
                     Ok((view::View::decode(&answer.data)?, warnings))
                 }
             }),
             export: Box::new(move |asked, command, folder, stop| {
-                let answer = request(asked, command, stop)?;
+                let answer = ask(&mut with(asked, command, stop))?;
                 save(folder, &answer.files, true)?;
                 Ok(printable(answer.text.trim()))
             }),

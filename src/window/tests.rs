@@ -762,7 +762,7 @@ fn a_real_program_can_be_changed() {
         let image = bgh::image::Image::load(&std::fs::read(&asked.program).unwrap()).unwrap();
         let project = asked.project.clone().unwrap_or_else(|| Project::new(&std::fs::read(&asked.program).unwrap()));
         let program = bgh::model::Program::with_project(image, Vec::new(), project);
-        let (view, refused) = crate::links::view(&program, String::new());
+        let (view, refused, _) = crate::links::view(&program, bgh::decompile::Decompiler::new(&program, None), String::new());
         Ok((View::decode(&view.encode())?, program.refused.iter().cloned().chain(refused).collect()))
     });
     s.app.open(&s.ctx.clone(), program.clone(), None);
@@ -806,7 +806,7 @@ fn a_real_dotnet_program_can_be_changed() {
             request.extend([crate::commands::PROJECT.to_string(), project.len().to_string()]);
             input.extend(project.as_bytes());
         }
-        let answer = crate::commands::answer(&input, &request)?;
+        let answer = crate::commands::answer(&input, &request, None, &mut None)?;
         Ok((View::decode(&answer.data)?, answer.warning.into_iter().collect()))
     });
     s.app.open(&s.ctx.clone(), program.clone(), None);

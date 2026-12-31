@@ -7,7 +7,7 @@
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,79 +28,139 @@ const MAX_ANSWER: u64 = 4 << 30;
 
 /// Starts a worker, gives it the file, and returns what it answers.
 pub fn run(args: &[String], input: Vec<u8>, limits: &Limits) -> Result<Vec<u8>, String> {
-    let program = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
-    let mut command = Command::new(program);
-    system::hide(&mut command);
-    let mut child = command
-        .arg(WORKER)
-        .args([limits.seconds.to_string(), limits.megabytes.to_string(), limits.isolated.to_string()])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start the analysis process: {e}"))?;
-    // The worker waits for its input, so it is confined before it sees the file.
-    let _job = if limits.isolated {
-        match system::confine_child(&child, limits) {
-            Ok(job) => Some(job),
+    Worker::start(args, limits)?.ask(input, limits)
+}
+
+/// A restricted process, which can answer several times. It ends with this.
+pub struct Worker {
+    child: Child,
+    questions: Sender<Vec<u8>>,
+    answers: Receiver<io::Result<Vec<u8>>>,
+    /// Whether an answer has still to come.
+    late: bool,
+    _job: Option<system::Job>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        stop(&mut self.child);
+    }
+}
+
+impl Worker {
+    pub fn start(args: &[String], limits: &Limits) -> Result<Worker, String> {
+        let program = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+        let mut command = Command::new(program);
+        system::hide(&mut command);
+        let mut child = command
+            .arg(WORKER)
+            .args([limits.seconds.to_string(), limits.megabytes.to_string(), limits.isolated.to_string()])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot start the analysis process: {e}"))?;
+        // The worker waits for its input, so it is confined before it sees the file.
+        let job = match limits.isolated.then(|| system::confine_child(&child, limits)).transpose() {
+            Ok(job) => job,
             Err(e) => {
                 stop(&mut child);
                 return Err(format!("cannot isolate the analysis process: {e}"));
             }
-        }
-    } else {
-        None
-    };
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        stop(&mut child);
-        return Err("cannot talk to the analysis process".to_string());
-    };
-    // A worker that stops early closes the pipe; its exit status tells why.
-    std::thread::spawn(move || drop(stdin.write_all(&input)));
-    let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut answer = Vec::new();
-        let result = stdout.take(MAX_ANSWER).read_to_end(&mut answer);
-        drop(send.send(result.map(|_| answer)));
-    });
-    let start = Instant::now();
-    let answer = loop {
-        let answer = receive.recv_timeout(Duration::from_millis(50));
-        let late = start.elapsed() >= Duration::from_secs(limits.seconds) || limits.stop.load(Ordering::Relaxed);
-        if !matches!(answer, Err(RecvTimeoutError::Timeout)) || late {
-            break answer;
-        }
-    };
-    match answer {
-        Ok(Ok(answer)) => {
-            let status = child.wait().map_err(|e| e.to_string())?;
-            if status.success() {
-                return Ok(answer);
-            }
-            let reason = match status.code() {
-                Some(ISOLATION_FAILED) => {
-                    return Err("this system refused to isolate the analysis process. \
-                         `--no-isolation` runs without protection: only use it on files you trust"
-                        .to_string())
+        };
+        let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            stop(&mut child);
+            return Err("cannot talk to the analysis process".to_string());
+        };
+        let (questions, asked) = mpsc::channel::<Vec<u8>>();
+        // A worker that stops early closes the pipe; its exit status tells why.
+        std::thread::spawn(move || asked.into_iter().try_for_each(|input| send(&mut stdin, &input)));
+        let (sender, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(answer) = receive(&mut stdout, MAX_ANSWER).transpose() {
+                let last = answer.is_err();
+                if sender.send(answer).is_err() || last {
+                    break;
                 }
-                _ => format!("it needed more than {} MB, or met a file it cannot handle", limits.megabytes),
-            };
-            Err(format!("the analysis process stopped: {reason}. Your system was not affected. Use --memory-limit to allow more"))
+            }
+        });
+        Ok(Worker { child, questions, answers, late: false, _job: job })
+    }
+
+    /// Gives something to the worker, and waits for what it answers. After an
+    /// error, the worker is only of use when `is_late` tells so.
+    pub fn ask(&mut self, input: Vec<u8>, limits: &Limits) -> Result<Vec<u8>, String> {
+        while self.late {
+            self.wait(limits)?;
         }
-        Ok(Err(e)) => {
-            stop(&mut child);
-            Err(format!("cannot read the analysis result: {e}"))
-        }
-        Err(_) if limits.stop.load(Ordering::Relaxed) => {
-            stop(&mut child);
-            Err("stopped".to_string())
-        }
-        Err(_) => {
-            stop(&mut child);
-            Err(format!("the analysis took more than {} seconds. Use --time-limit to allow more", limits.seconds))
+        // Without a worker, there is no answer either: `wait` tells why.
+        drop(self.questions.send(input));
+        self.late = true;
+        self.wait(limits)
+    }
+
+    fn wait(&mut self, limits: &Limits) -> Result<Vec<u8>, String> {
+        let start = Instant::now();
+        let answer = loop {
+            let answer = self.answers.recv_timeout(Duration::from_millis(50));
+            let late = start.elapsed() >= Duration::from_secs(limits.seconds) || limits.stop.load(Ordering::Relaxed);
+            if !matches!(answer, Err(RecvTimeoutError::Timeout)) || late {
+                break answer;
+            }
+        };
+        self.late &= answer.is_err();
+        match answer {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(e)) => Err(format!("cannot read the analysis result: {e}")),
+            Err(RecvTimeoutError::Disconnected) => Err(self.reason(limits)),
+            Err(_) if limits.stop.load(Ordering::Relaxed) => Err("stopped".to_string()),
+            Err(_) => Err(format!("the analysis took more than {} seconds. Use --time-limit to allow more", limits.seconds)),
         }
     }
+
+    /// Whether the last question was given up, and the worker still answers it.
+    #[cfg(feature = "window")]
+    pub fn is_late(&self) -> bool {
+        self.late
+    }
+
+    /// Why the worker stopped.
+    fn reason(&mut self, limits: &Limits) -> String {
+        match self.child.wait().map(|s| s.code()) {
+            Err(e) => e.to_string(),
+            Ok(Some(ISOLATION_FAILED)) => "this system refused to isolate the analysis process. \
+                `--no-isolation` runs without protection: only use it on files you trust"
+                .to_string(),
+            Ok(_) => format!(
+                "the analysis process stopped: it needed more than {} MB, or met a file it cannot handle. Your system was not affected. Use --memory-limit to allow more",
+                limits.megabytes
+            ),
+        }
+    }
+}
+
+/// Writes the size of something, then its bytes.
+pub fn send(to: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    to.write_all(&(bytes.len() as u64).to_le_bytes())?;
+    to.write_all(bytes)?;
+    to.flush()
+}
+
+/// Reads what `send` wrote, or nothing at the end.
+pub fn receive(from: &mut impl Read, most: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut size = [0; 8];
+    match from.read_exact(&mut size) {
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        read => read?,
+    }
+    let size = u64::from_le_bytes(size);
+    if size > most {
+        return Err(io::Error::other("it is too large"));
+    }
+    let mut out = Vec::new();
+    from.take(size).read_to_end(&mut out)?;
+    if out.len() as u64 == size { Ok(Some(out)) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
 }
 
 fn stop(child: &mut Child) {
@@ -110,9 +170,9 @@ fn stop(child: &mut Child) {
 
 const ISOLATION_FAILED: i32 = 77;
 
-/// Worker side: gives up every right the analysis does not need, then reads
-/// the file. Returns the file and the remaining arguments.
-pub fn enter(mut args: impl Iterator<Item = String>) -> io::Result<(Vec<u8>, Vec<String>)> {
+/// Worker side: gives up every right the analysis does not need, before it
+/// reads the file. Returns the remaining arguments.
+pub fn enter(mut args: impl Iterator<Item = String>) -> Vec<String> {
     let mut number = || args.next().and_then(|a| a.parse().ok()).unwrap_or(0);
     let (seconds, megabytes) = (number(), number());
     let isolated = args.next().as_deref() != Some("false");
@@ -122,9 +182,12 @@ pub fn enter(mut args: impl Iterator<Item = String>) -> io::Result<(Vec<u8>, Vec
             std::process::exit(ISOLATION_FAILED);
         }
     }
-    let mut input = Vec::new();
-    io::stdin().lock().read_to_end(&mut input)?;
-    Ok((input, args.collect()))
+    args.collect()
+}
+
+/// What the main process gives next, if it still wants something.
+pub fn next() -> io::Result<Option<Vec<u8>>> {
+    receive(&mut io::stdin().lock(), u64::MAX)
 }
 
 #[cfg(target_os = "linux")]
@@ -236,8 +299,11 @@ mod system {
         }
     }
 
-    pub fn confine_child(_: &Child, _: &Limits) -> Result<()> {
-        Ok(())
+    /// Nothing to keep here.
+    pub struct Job;
+
+    pub fn confine_child(_: &Child, _: &Limits) -> Result<Job> {
+        Ok(Job)
     }
 
     pub fn hide(_: &mut std::process::Command) {}
@@ -315,6 +381,9 @@ mod system {
 
     /// The worker ends when this is dropped.
     pub struct Job(Handle);
+
+    // SAFETY: any thread can use or close the handle of a job.
+    unsafe impl Send for Job {}
 
     impl Drop for Job {
         fn drop(&mut self) {

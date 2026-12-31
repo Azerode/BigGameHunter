@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 31 December 2026, with the structures of programs without symbols. Before it, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 31 December 2026, with the changes made in the window, which no longer read the whole program again. Before it, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -56,7 +56,7 @@ Priorities:
 
 ### Using the application
 
-- [ ] **P1** A change in the window reads the whole program again, about ten seconds for one like Bash. New names appear at once
+- [ ] **P2** A change of type or of structure in the window, and the first name given to a global variable that had none, analyse all the functions again: about 7 seconds for a program like Bash. After other names and comments, only the text is written again, in 2 seconds, and new names appear at once. Programs with more than 2 million instructions, .NET programs, and exports are always read whole
 - [ ] **P1** Very large programs take minutes and gigabytes: this application itself, 27 MB with 40,000 functions, takes 3 to 5 minutes and 3 GB with four processors. The types and the functions that call each other are still read one after the other, and nothing is shown before the end
 - [ ] **P2** Classes in the list: namespaces are not a level of their own, and a method that the compiler copied into its callers has no function to show. A class cannot be exported alone
 - [ ] **P2** Graph of the calls: calls through a pointer or a virtual method are not in it, nor the functions that a new thread starts. It shows who a function calls, not who calls it, and cannot be saved as a picture or made smaller

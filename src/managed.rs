@@ -582,7 +582,7 @@ mod tests {
         let compiler = common::DotNet::all().into_iter().next()?;
         let program = common::scratch(&format!("managed-{name}")).join("program.exe");
         compiler.compile(&common::dotnet_source(name), &program, true).unwrap();
-        let answer = crate::commands::answer(&std::fs::read(program).unwrap(), &["view".to_string()]).unwrap();
+        let answer = crate::commands::answer(&std::fs::read(program).unwrap(), &["view".to_string()], None, &mut None).unwrap();
         Some(View::decode(&answer.data).unwrap())
     }
 

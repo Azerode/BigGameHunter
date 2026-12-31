@@ -7,7 +7,7 @@ pub mod common;
 
 fn check(name: &str, bytes: &[u8]) {
     let program = Program::analyse(Image::load(bytes).unwrap());
-    let (view, refused) = view(&program, String::new());
+    let (view, refused, _) = view(&program, Decompiler::new(&program, None), String::new());
     assert!(refused.is_empty());
     let view = View::decode(&view.encode()).unwrap();
     let lines: Vec<&str> = view.source.lines().collect();
