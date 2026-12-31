@@ -6,7 +6,9 @@ use super::ir::*;
 use super::tries::called;
 use super::Context;
 use crate::ctype::CType;
+use crate::image::Abi;
 use crate::packs::TextObject;
+use std::collections::BTreeMap;
 
 /// Which objects a place can hold, as bits: one for each object, and the lowest
 /// for everything that is not known.
@@ -47,7 +49,18 @@ struct Seen {
 
 /// Runs while each variable still has one value.
 pub fn find(cx: &Context, objects: &mut Vec<StackObject>, locals: &mut Vec<NamedSlot>, func: &mut Func) {
-    let known = library_objects(cx.program, func.addr);
+    // Symbols say what the variables are.
+    if cx.program.symbols.functions.contains_key(&func.addr) {
+        return;
+    }
+    let mut known = library_objects(cx.program, func.addr);
+    for o in given(cx, func) {
+        let same = |k: &NamedSlot| k.start == o.start || o.start >= k.start && o.end <= k.end && k.end - k.start > o.end - o.start;
+        if !known.iter().any(same) {
+            known.push(o);
+        }
+    }
+    known.sort_by_key(|k| k.start);
     if known.is_empty() || func.blocks.len() > 4000 {
         return;
     }
@@ -60,7 +73,16 @@ pub fn find(cx: &Context, objects: &mut Vec<StackObject>, locals: &mut Vec<Named
             continue;
         }
         let place = Place { cx, text: cx.program.pack.text_object(&cx.program.image), whole, objects: inside };
-        let Some(uses) = place.separated(func) else { continue };
+        let Some(uses) = place.separated(func) else {
+            // The first ones of the place that do not share it.
+            for o in &place.objects {
+                if !locals.iter().any(|l| l.start < o.end && o.start < l.end) {
+                    locals.push(o.clone());
+                    changed = true;
+                }
+            }
+            continue;
+        };
         let mut moved = vec![0i64; place.objects.len()];
         for (n, o) in place.objects.iter().enumerate() {
             if uses.iter().flatten().any(|h| *h == bit(n)) {
@@ -80,6 +102,36 @@ pub fn find(cx: &Context, objects: &mut Vec<StackObject>, locals: &mut Vec<Named
     }
 }
 
+/// The objects whose address functions receive. One that comes with two types is
+/// not known.
+fn given(cx: &Context, func: &Func) -> Vec<NamedSlot> {
+    let program = cx.program;
+    let first = u8::from(program.image.abi == Abi::X86);
+    let mut found: BTreeMap<i64, Option<CType>> = BTreeMap::new();
+    let mut look = |e: &Expr| {
+        let Expr::Call(c) = e else { return };
+        for (i, a) in c.args.iter().enumerate() {
+            let Expr::Stack(k) = a else { continue };
+            let known = if let Callee::Address(f) = c.callee { program.library.params.get(&(f, i as u8 + first)) } else { None };
+            let Some(CType::Pointer(t)) = c.declared(i).or(known) else { continue };
+            if matches!(&**t, CType::Record(r) if program.library.names.contains_key(r)) {
+                let entry = found.entry(*k).or_insert_with(|| Some((**t).clone()));
+                *entry = entry.take().filter(|old| *old == **t);
+            }
+        }
+    };
+    let all = func.blocks.iter().flat_map(|b| b.stmts.iter().flat_map(Stmt::exprs).chain(b.term.exprs()));
+    all.for_each(|e| e.visit(&mut look));
+    let slot = |(start, t): (i64, Option<CType>)| {
+        let t = t?;
+        let CType::Record(name) = &t else { return None };
+        let size = program.symbols.records.get(name).map_or(0, |r| r.size) as i64;
+        let name = program.library.names[name].to_string();
+        (size > 0).then_some(NamedSlot { start, end: start + size, name, t })
+    };
+    found.into_iter().filter_map(slot).collect()
+}
+
 fn bit(n: usize) -> Held {
     2 << n
 }
@@ -89,15 +141,15 @@ impl Place<'_, '_> {
     /// and when at least two of them share memory.
     fn separated(&self, func: &Func) -> Option<Vec<Vec<Held>>> {
         let mut seen: Vec<Vec<Vec<Seen>>> = Vec::new();
-        for b in &func.blocks {
-            let mut all: Vec<Vec<Seen>> = b.stmts.iter().map(|s| self.statement(s)).collect();
-            all.push(b.term.exprs().into_iter().flat_map(|e| self.uses(e)).collect());
-            seen.push(all);
+        // Values that depend on the way are set at the end of the block before.
+        let mut given: Vec<Vec<Seen>> = func.blocks.iter().map(|b| b.term.exprs().into_iter().flat_map(|e| self.uses(e)).collect()).collect();
+        for (from, value) in func.blocks.iter().flat_map(|b| &b.phis).flat_map(|p| &p.args) {
+            given[*from].extend(self.uses(value));
         }
-        for p in func.blocks.iter().flat_map(|b| &b.phis).flat_map(|p| &p.args) {
-            if self.uses(&p.1).iter().any(|_| true) {
-                return None;
-            }
+        for (b, given) in func.blocks.iter().zip(given) {
+            let mut all: Vec<Vec<Seen>> = b.stmts.iter().map(|s| self.statement(s)).collect();
+            all.push(given);
+            seen.push(all);
         }
         let shown = seen.iter().flatten().flatten().filter_map(|s| s.shows).fold(0, |a, b| a | b);
         if !self.conflicts(shown, &seen) {
@@ -184,7 +236,8 @@ impl Place<'_, '_> {
         let fits = |h: Held| h.count_ones() == 1 && h & can != 0;
         // What is written is for later, and what is read was there.
         let order = if matches!(u.way, Use::Written(_)) { [next, last] } else { [last, next] };
-        order.into_iter().find(|h| fits(*h)).or((can.count_ones() == 1).then_some(can))
+        let clear = can.count_ones() == 1 || order.iter().all(|h| h.count_ones() < 2);
+        order.into_iter().find(|h| fits(*h)).or(clear.then_some(OTHER))
     }
 
     /// The objects that have a place.
@@ -310,6 +363,7 @@ impl Place<'_, '_> {
 
     fn rename(&self, func: &mut Func, uses: &[Vec<Held>], moved: &[i64]) {
         let mut all = uses.iter();
+        let mut last = Vec::new();
         for b in &mut func.blocks {
             for s in &mut b.stmts {
                 let mut given = all.next().into_iter().flatten().copied();
@@ -324,6 +378,10 @@ impl Place<'_, '_> {
             }
             let mut given = all.next().into_iter().flatten().copied();
             b.term.exprs_mut().into_iter().for_each(|e| self.change(e, &mut given, moved));
+            last.push(given);
+        }
+        for (from, value) in func.blocks.iter_mut().flat_map(|b| &mut b.phis).flat_map(|p| &mut p.args) {
+            self.change(value, &mut last[*from], moved);
         }
     }
 
