@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 31 December 2026, with the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++. Before it, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 31 December 2026, with the lists and the texts of Rust. Before it, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -192,16 +192,20 @@ Functions have their name, file, line, parameters and results, constant texts en
 
 ### Rust programs
 
-Functions have readable names when the program has symbols. Without them, the places of the errors give the file and the line. Constant texts end where they should, `println!` and `format!` show what the author wrote with their values, calls to the methods of a trait have a name, a text is one value, and most of the library is left out. What is left:
+Functions have readable names when the program has symbols. Without them, the places of the errors give the file and the line. Constant texts end where they should, `println!` and `format!` show what the author wrote with their values, calls to the methods of a trait have a name, a `str` is one value, a `String` and a `Vec` have a type, fields and one line for each work on them, and most of the library is left out. What is left:
 
-- [ ] **P1** A list (`Vec`) or a `String` is still three numbers in memory, in an order that each version of the compiler chooses. A slice is an address and a length, or looks like a text when it goes where a text can go
+- [ ] **P2** A slice is an address and a length, or looks like a text when it goes where a text can go
+- [ ] **P2** Lists that a function only reads, and lists inside other lists or structures, are often still offsets: nothing in the code says that they are lists
+- [ ] **P2** Without symbols, a list is named after the size of its elements, such as `Vec_24_bytes`, and what they are is not found
 - [ ] **P2** A function received as a parameter, or kept in a variable, has no name when it is called: `((int64_t (*)())a2)(a1)`. There are 109 such calls in `ripgrep`
 - [ ] **P2** About 1 function in 100 of `ripgrep` is incomplete, 4 in 100 of `typos` and 7 in 100 of `just`: most of them use recent instructions of the processor, or call Linux directly
 - [ ] **P2** Structures, and enumerations such as `Option` and `Result`: they appear as offsets and tests of a number. The program does not keep the names of the fields and of the cases
 - [ ] **P2** Without symbols, the types and the traits of the author have no name: a method is `ptr1->method2(…)`, by its position in the table
 - [ ] **P2** Without symbols, generic functions of the library made for the types of the author cannot be told from the author's. `ripgrep` then has 6,244 functions instead of 3,577
 - [ ] **P2** About 1 function in 100 has a second result that nothing sets
-- [ ] **P2** What gives back the memory at the end of each function (`rust_dealloc`) is still there, although the author did not write it
+- [ ] **P2** What gives back the memory at the end of each function (`String_free`, `rust_dealloc`) is still there, although the author did not write it. For an optional text, it stays in full, with its test
+- [ ] **P3** Some additions to a list stay in full: when the compiler writes the new length further on, for several ways at once, or several additions of ARM64 programs one inside the other
+- [ ] **P3** In 32-bit programs, fewer lists are found, and `Vec_free` is rare
 - [ ] **P3** A text of a program whose names have the older form, inside `<&T as Display>::fmt`, can be left out with the library: this name does not tell the type
 - [ ] **P3** On 32-bit Linux and Windows: the `Formatter` has no type, parameters that several branches push before one call are not shown, and results with a fraction are lost
 - [ ] **P3** Without symbols, a few functions of the author can be taken for the library: 2 of 3,577 in `ripgrep`, 61 of 2,236 in `just`

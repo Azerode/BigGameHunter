@@ -543,13 +543,7 @@ pub fn protect(body: &mut Body, lifted: &mut Lifted, vars: &mut Vec<Var>, own: &
     let mut clause = 0;
     while clause < body.clauses.len() {
         let f = Finder { filters: &filters, body, blocks: &lifted.blocks, caught: &lifted.caught, defs: values(lifted) };
-        let ch = f.catches(clause).or_else(|| f.finally(clause));
-        if std::env::var("DBGW").is_ok() {
-            if clause == 0 { for (at, b) in &lifted.blocks { eprintln!("  {at:x} {:?} {:x?}", b.stmts.iter().filter_map(filled).map(|f| (f.0, match &f.1.kind { Kind::Int(n) => format!("#{n}"), Kind::Var(v) => format!("v{v}"), Kind::Cast(c) | Kind::As(c) => format!("cast {:?}", if let Kind::Var(v) = c.kind { v } else { 999 }), _ => "?".into() })).collect::<Vec<_>>(), b.end.exits()); } }
-            eprintln!("clause {clause} {:x?} {:?}: {}", (body.clauses[clause].body, body.clauses[clause].handler), body.clauses[clause].kind, ch.is_some());
-            if let Some(c) = &ch { eprintln!("   {:x?} ends {:x?} caught {:x?}", c.clauses, c.ends.iter().map(|e| (e.0, e.1.exits())).collect::<Vec<_>>(), c.caught); }
-        }
-        let Some(change) = ch else {
+        let Some(change) = f.catches(clause).or_else(|| f.finally(clause)) else {
             clause += 1;
             continue;
         };

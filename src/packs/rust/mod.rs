@@ -190,6 +190,8 @@ impl LanguagePack for RustPack {
     fn introduction(&self) -> &'static str {
         "This is C with the functions of Rust: it is made to be read, not to be\n\
          compiled. A text is a `str`: an address and a length. So is a slice, which\n\
-         is still in two parts here."
+         is still in two parts here. A `String` and a `Vec` are lists that grow: `Vec_u32`\n\
+         has numbers, and `Vec_24_bytes` things of 24 bytes. `Vec_push` adds a value, and\n\
+         `Vec_add` makes the place of one, which the next lines fill."
     }
 }
