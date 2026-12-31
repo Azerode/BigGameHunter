@@ -420,7 +420,8 @@ impl Inference<'_> {
     }
 
     fn access(&mut self, addr: &Expr, size: u8, float: bool, value: Option<CType>) {
-        if self.certain {
+        // A whole object has its own type.
+        if self.certain || size > LARGEST_NUMBER {
             return;
         }
         // Next to the address of a table there is something else.

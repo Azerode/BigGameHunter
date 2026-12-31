@@ -1086,6 +1086,7 @@ impl Printer<'_> {
             Expr::Var(v) => Text::new(self.names[*v].clone(), ATOM, self.typed.vars[*v].clone()),
             Expr::Addr(a) => self.program_address(*a),
             Expr::Stack(_) => self.address(e).unwrap_or_else(|| self.doubt(self.word())),
+            Expr::Load { addr, size, .. } if *size > LARGEST_NUMBER => self.object(addr, *size).unwrap_or_else(|| self.place(addr, self.word(), false)),
             Expr::Load { addr, size, float } => self.place(addr, *size, *float),
             Expr::Un(op, size, a) => self.unary(*op, *size, a),
             Expr::Bin(op, size, a, b) => self.operation(e, *op, *size, a, b),
@@ -1103,6 +1104,7 @@ impl Printer<'_> {
             }
             Expr::Call(c) => self.call(c),
             Expr::Unknown(size, _) => self.doubt(*size),
+            Expr::Text(text) => Text::new(quote(text), ATOM, CType::Char.pointer()),
             Expr::Thread(_) => {
                 let name = match self.files.cx.program.image.format {
                     Format::Pe => "NtCurrentTeb",
@@ -1582,7 +1584,8 @@ impl Printer<'_> {
                         }
                         None => {
                             self.mention_library(name);
-                            (crate::model::shown(program.pack, name), self.address_int(), 0)
+                            let declared = Some(c.types.len()).filter(|n| *n == c.args.len());
+                            (crate::model::shown(program.pack, name), self.address_int(), declared.unwrap_or(0))
                         }
                     }
                 }
@@ -2103,6 +2106,7 @@ impl Printer<'_> {
         }
         match s {
             Stmt::Assign(v, e, _) => self.assignment(*v, e),
+            Stmt::Store { addr, size, value: Expr::Load { addr: from, .. }, .. } if *size > LARGEST_NUMBER => self.copy(addr, from, *size),
             Stmt::Store { addr, size, float, value, .. } => {
                 // A constant for a number of a structure, moved as raw bits.
                 if let (Some(c), 4 | 8) = (value.as_const(), *size) {
@@ -2132,6 +2136,30 @@ impl Printer<'_> {
                 format!("/* 0x{addr:x}: {} */", text.replace("*/", "* /"))
             }
         }
+    }
+
+    /// The object at an address, when it has this size.
+    fn object(&self, addr: &Expr, size: u8) -> Option<Text> {
+        let place = self.expr(addr);
+        let CType::Pointer(t) = &place.t else { return None };
+        if !matches!(**t, CType::Record(_)) || self.files.size(t) != u64::from(size) {
+            return None;
+        }
+        Some(match place.s.strip_prefix('&') {
+            Some(name) => Text::new(name.to_string(), POSTFIX, (**t).clone()),
+            None => Text::new(format!("*{}", place.at(UNARY)), UNARY, (**t).clone()),
+        })
+    }
+
+    /// Copies an object. At least one of the two places has a type.
+    fn copy(&self, to: &Expr, from: &Expr, size: u8) -> String {
+        let (a, b) = (self.object(to, size), self.object(from, size));
+        let t = a.as_ref().or(b.as_ref()).map_or(CType::Void, |t| t.t.clone());
+        let or_cast = |known: Option<Text>, addr: &Expr| match known.filter(|k| k.t == t) {
+            Some(k) => k.s,
+            None => format!("*({}){}", t.clone().pointer().name(), self.expr(addr).at(UNARY)),
+        };
+        format!("{} = {};", or_cast(a, to), or_cast(b, from))
     }
 
     fn assignment(&self, v: VarId, e: &Expr) -> String {

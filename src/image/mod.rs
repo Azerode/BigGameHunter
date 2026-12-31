@@ -332,6 +332,8 @@ pub struct Types {
     /// at some distance from what a parameter leads to, by position, or on the
     /// stack from its top at the start of the function.
     pub kept: BTreeMap<u64, BTreeMap<(Option<u8>, i64), String>>,
+    /// Functions that give back the memory whose address they receive first.
+    pub frees: BTreeSet<u64>,
     /// Name for the variables of the structures of the included library.
     pub short: BTreeMap<String, &'static str>,
 }

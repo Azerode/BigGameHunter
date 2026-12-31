@@ -28,6 +28,7 @@ mod later;
 mod made;
 mod lift;
 mod links;
+mod lists;
 mod methods;
 mod objects;
 mod optimize;
@@ -597,6 +598,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     }
     copied::find(cx, &mut body.objects, &mut body.func);
     shared::find(cx, &mut body.objects, &mut body.locals, &mut body.func);
+    lists::find(cx, &body.locals, &body.params, &body.param_vars, &mut body.func);
     ssa::split_critical_edges(&mut body.func);
     if program.image.abi == Abi::X86 {
         optimize::restore_table_starts(&mut body.func, &|from, to| {

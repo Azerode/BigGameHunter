@@ -379,11 +379,19 @@ fn grower(image: &Image, f: &Function, all: &BTreeMap<u64, &Function>) -> Option
     let mut called = false;
     let mut written = BTreeSet::new();
     let mut kept: BTreeSet<u64> = BTreeSet::new();
+    let mut jumped = BTreeMap::new();
     for _ in 0..LONGEST {
+        // Before it, there can be a call that stops the program.
+        if let Some(known) = jumped.remove(&at) {
+            r.registers.iter_mut().zip(known).for_each(|(now, then)| *now = now.take().or(then));
+        }
         let Some(i) = image.instruction(at).filter(|_| at < f.end) else { break };
         at = i.end();
         if i.name == "ret" {
             break;
+        }
+        if let Some(t) = i.target().filter(|t| *t > at && !called && !matches!(i.name, "call" | "jmp")) {
+            jumped.insert(t, r.registers.clone());
         }
         if i.name == "call" {
             if i.target() == Some(at) {
@@ -597,6 +605,7 @@ pub fn describe(image: &Image, all: &[Function], names: &BTreeMap<u64, Vec<Strin
     for (target, _, _) in calls.iter().flat_map(|c| &c.1.free) {
         *votes.entry(*target).or_default() += 1;
     }
+    types.frees = votes.iter().filter(|v| *v.1 >= USUAL).map(|v| *v.0).collect();
     for (start, c) in calls {
         for (at, e) in c.grow {
             types.receives.insert(at, CType::Record(shapes.list(e, None)).pointer());

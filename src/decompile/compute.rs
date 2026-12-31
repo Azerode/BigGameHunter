@@ -226,7 +226,7 @@ impl<'a> Computer<'a> {
                     _ => None,
                 }
             }
-            Expr::Float(..) | Expr::Flags { .. } | Expr::Cond(..) | Expr::Unknown(..) | Expr::Thread(_) => None,
+            Expr::Float(..) | Expr::Flags { .. } | Expr::Cond(..) | Expr::Unknown(..) | Expr::Thread(_) | Expr::Text(_) => None,
         };
         Ok(Bits::from(found).cut(size))
     }

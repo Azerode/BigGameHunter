@@ -11,7 +11,7 @@ mod places;
 mod tables;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, CONTRACT};
+use super::{ListCalls, Detection, LanguagePack, Manifest, CONTRACT};
 use crate::ctype::CType;
 use crate::image::{Format, Image, Symbol, SymbolKind};
 use code::{Constants, Function};
@@ -79,6 +79,10 @@ fn source<'a>(f: &Function, places: &'a BTreeMap<u64, Place>) -> Option<&'a Plac
 impl LanguagePack for RustPack {
     fn manifest(&self) -> Manifest {
         Manifest { name: "Rust", version: "1.0", contract: CONTRACT, architectures: &["x86", "x64", "ARM64"], systems: &["Windows", "Linux"] }
+    }
+
+    fn list_calls(&self) -> Option<ListCalls> {
+        Some(ListCalls { new: "new", push: "push", add: "add", append: "append", free: "free" })
     }
 
     fn detect(&self, image: &Image) -> Detection {
