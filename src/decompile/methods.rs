@@ -94,7 +94,7 @@ impl Context<'_> {
             return None;
         }
         let lead = self.program.classes.flow.params.get(&(addr, position)).filter(|_| self.shows_objects());
-        lead.map(|l| self.program.classes.lead_type(l)).or_else(|| self.program.library.params.get(&(addr, position)).cloned())
+        lead.map(|l| self.program.classes.lead_type(l)).or_else(|| self.program.library.params.get(&(addr, position)).cloned()).or_else(|| self.program.structs.params.get(&(addr, position)).cloned())
     }
 
     /// Whether objects have structures made from the code.
@@ -104,7 +104,7 @@ impl Context<'_> {
 
     /// Whether a structure is that of a class, made from the code.
     pub fn is_object(&self, name: &str) -> bool {
-        self.shows_objects() && self.program.classes.of_structure(name).is_some()
+        self.shows_objects() && self.program.classes.of_structure(name).is_some() || self.program.structs.records.contains_key(name)
     }
 
     /// Whether a place is after the end of an object, which is not in an array:

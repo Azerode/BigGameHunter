@@ -235,7 +235,14 @@ impl Inference<'_> {
                 let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
                 let parts = split(addr, &known);
                 match parts.base.and_then(|b| self.described(b)) {
-                    Some((t, delta)) => part_type(self.cx, &t, &parts, delta, Some((*size, *float))),
+                    Some((t, delta)) => {
+                        // A field can lead to different things, but not here.
+                        let own = match &t {
+                            CType::Record(name) if parts.terms.is_empty() => self.cx.program.structs.loads.get(&(self.body.addr, name.clone(), delta + parts.offset)),
+                            _ => None,
+                        };
+                        own.cloned().or_else(|| part_type(self.cx, &t, &parts, delta, Some((*size, *float))))
+                    }
                     None => self.loaded(addr, *size, *float),
                 }
             }
@@ -544,6 +551,9 @@ impl Inference<'_> {
                                 self.set_declared(&Expr::Var(*v), &self.cx.program.classes.lead_type(l));
                             }
                         }
+                        if let Some(t) = if let Expr::Call(c) = e { self.cx.program.structs.results.get(&c.site) } else { None } {
+                            self.set_declared(&Expr::Var(*v), t);
+                        }
                         if let Some(t) = self.type_of(e) {
                             self.set_declared(&Expr::Var(*v), &t);
                         }
@@ -765,6 +775,9 @@ fn result_type(state: &Inference, body: &Body, role: Option<CType>) -> CType {
             let returned = state.cx.program.classes.flow.returns.get(&body.addr).filter(|_| state.cx.shows_objects() && size == body.func.word);
             if let Some(lead) = returned {
                 return state.cx.program.classes.lead_type(lead);
+            }
+            if let Some(t) = state.cx.program.structs.returns.get(&body.addr).filter(|_| size == body.func.word) {
+                return t.clone();
             }
             let pointer = values.filter_map(|e| state.type_of(e)).find(|t| t.is_pointer() && size == body.func.word);
             let mixed = |t: &CType| matches!(t, CType::Function);

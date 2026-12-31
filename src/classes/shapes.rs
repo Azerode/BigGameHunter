@@ -162,5 +162,11 @@ pub fn padded(record: &Record, symbols: &Symbols, most: u64) -> Record {
         end = f.offset + symbols.size(&f.t);
         out.fields.push(f.clone());
     }
+    // The next element of an array starts further.
+    let most = record.fields.iter().map(|f| symbols.alignment(&f.t, most)).max().unwrap_or(1);
+    if record.size > end.next_multiple_of(most) {
+        let gap = CType::Array(Box::new(CType::Int(1, false)), record.size - end);
+        out.fields.push(Field { name: format!("unknown_{end}"), offset: end, t: gap, bits: None });
+    }
     out
 }

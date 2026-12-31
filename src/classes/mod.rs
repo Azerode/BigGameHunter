@@ -7,6 +7,7 @@ pub mod groups;
 pub mod library;
 mod methods;
 pub mod shapes;
+pub mod structs;
 pub mod text;
 pub(crate) mod trace;
 

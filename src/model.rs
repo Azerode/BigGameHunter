@@ -7,6 +7,7 @@ use crate::guard::{self, Guarded};
 use crate::exceptions::{Exceptions, Start, Way};
 use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::classes::library::{self, Library};
+use crate::classes::structs::{self, Structs};
 use crate::classes::{self, flow, Classes, Shapes};
 use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
@@ -162,6 +163,8 @@ pub struct Program {
     pub classes: Classes,
     /// Where it keeps the objects of its libraries.
     pub library: Library,
+    /// The structures that nothing describes.
+    pub structs: Structs,
     /// Whole names of functions, as their author wrote them.
     pub titles: HashMap<u64, String>,
     pub symbols: Symbols,
@@ -276,6 +279,7 @@ impl Program {
             recognised: HashMap::new(),
             replaced: HashSet::new(),
             library: Library::default(),
+            structs: Structs::default(),
             has_symbols: false,
             project,
             chosen: BTreeMap::new(),
@@ -628,16 +632,39 @@ impl Program {
                 self.symbols.records.entry(name).or_insert(record);
             }
             for (&addr, lead) in &flow.globals {
-                let own = self.image.section_at(addr).is_some_and(|s| !s.exec) && !self.image.imports.contains_key(&addr);
-                let start = self.object_containing(addr).unwrap_or(addr);
-                if !own || start != addr || self.symbols.variables.contains_key(&addr) {
-                    continue;
-                }
-                let name = self.objects.entry(addr).or_insert_with(|| (format!("g_{addr:x}"), word.into())).0.clone();
-                self.symbols.variables.insert(addr, Variable { name, t: self.classes.lead_type(lead) });
+                self.describe_variable(addr, self.classes.lead_type(lead));
             }
         }
         self.classes.flow = flow;
+        if structs::wanted(self) {
+            let found = structs::find(self, &traces);
+            self.symbols.records.extend(found.records.iter().map(|(n, r)| (n.clone(), r.clone())));
+            for (&addr, t) in found.objects.iter().chain(&found.globals) {
+                self.describe_variable(addr, t.clone());
+            }
+            self.structs = found;
+        }
+    }
+
+    /// Gives a type to a variable that has none.
+    fn describe_variable(&mut self, addr: u64, t: CType) {
+        let own = self.image.section_at(addr).is_some_and(|s| !s.exec) && !self.image.imports.contains_key(&addr);
+        let start = self.object_containing(addr).unwrap_or(addr);
+        let size = self.symbols.size(&t);
+        // Another variable can have a part of what looks like a structure.
+        let next = self.objects.range(addr + 1..).next().map(|o| *o.0);
+        let known = self.objects.get(&addr).map_or(0, |o| o.1);
+        if !own || start != addr || self.symbols.variables.contains_key(&addr) || !t.is_pointer() && (known > 0 && known < size || next.is_some_and(|n| n - addr < size)) {
+            return;
+        }
+        if !t.is_pointer() && known == 0 && next.is_none_or(|n| n - addr > 2 * size) {
+            // It can be longer, or an array.
+            return;
+        }
+        let object = self.objects.entry(addr).or_insert_with(|| (format!("g_{addr:x}"), size));
+        object.1 = object.1.max(if t.is_pointer() { 0 } else { size });
+        let name = object.0.clone();
+        self.symbols.variables.insert(addr, Variable { name, t });
     }
 
     /// The structures and the variables of the libraries, from the symbols of the

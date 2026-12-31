@@ -110,6 +110,13 @@ pub fn positions(program: &Program, name: &str) -> Vec<(u8, CType)> {
     s.params.iter().zip(types).filter_map(|(p, t)| Some((position(program.image.abi, p.place)?, t.clone()))).collect()
 }
 
+/// The same for a function that symbols or the user describe.
+pub fn declared_positions(program: &Program, f: &crate::symbols::FunctionSymbols) -> Vec<(u8, CType)> {
+    let types: Vec<CType> = f.params.iter().map(|p| p.t.clone()).collect();
+    let s = Signature::from_prototype(Prototype { name: String::new(), result: CType::Void, params: types.clone(), variadic: false }, program.image.abi);
+    s.params.iter().zip(types).filter_map(|(p, t)| Some((position(program.image.abi, p.place)?, t))).collect()
+}
+
 fn position(abi: Abi, place: Place) -> Option<u8> {
     let n = match place {
         Place::Stack(n) if abi == Abi::X86 => n + 1,

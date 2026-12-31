@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 31 December 2026, with the lists and the texts of Rust. Before it, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 31 December 2026, with the structures of programs without symbols. Before it, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -17,7 +17,10 @@ Priorities:
 
 ### Reading programs
 
-- [ ] **P1** Structures of programs without symbols: their fields still appear as offsets, such as `a1[3]` or `*(int *)(ptr1 + 52)`, until a project describes them
+- [ ] **P2** Structures of programs without symbols are found from what the functions do with them, so some are only partly right. Compared with the symbols of SQLite and Lua, 81 to 88% of the parameters that lead to a structure have one. Two structures that begin the same can be shown as one, and a structure can appear under several names when no call links its functions
+- [ ] **P2** Structures of programs without symbols that are still offsets: arrays of them on the stack, in global variables, or read with a counter as Clang does (`a1 + v2 * 8`), and those whose fields all have the same size and no pointer, which look like arrays
+- [ ] **P2** 32-bit GCC programs: the functions that only their file uses receive their parameters in registers, and most of their structures are not found: 60% of the parameters that lead to one have it in Lua, and 16% in SQLite
+- [ ] **P3** Structures of programs without symbols: a field used with several types appears as `*(double *)&a->field_8`, and a pointer that starts at a field and then follows a list keeps the type of the field
 - [ ] **P2** Recognition of other versions of the C library than those included (GNU 2.27, 2.31, 2.35 and 2.39, musl, MinGW), and of libraries compiled with other options
 - [ ] **P2** Names of the local variables that an optimised program keeps in registers. Symbols give the others
 - [ ] **P2** Enumerations by name: symbols describe them, but they appear as integers

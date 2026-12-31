@@ -222,6 +222,15 @@ struct Position {
     from: u64,
 }
 
+/// The register where a function of x86 only puts the address after its call:
+/// `mov reg, [esp]; ret`.
+pub fn gives_position(image: &Image, function: u64) -> Option<u8> {
+    let bytes = image.bytes_at(function);
+    let bytes = bytes.strip_prefix(&[0xf3, 0x0f, 0x1e, 0xfb]).unwrap_or(bytes);
+    let [0x8b, register, 0x24, 0xc3, ..] = bytes else { return None };
+    (register & 0xc7 == 4).then_some(register >> 3 & 7)
+}
+
 fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<Position> {
     if image.abi != Abi::X86 {
         return None;
@@ -240,11 +249,8 @@ fn position_base(image: &Image, code: &BTreeMap<u64, Insn>) -> Option<Position> 
             let Operand::Reg(r) = pop.operands.first()? else { return None };
             (r.num, add_to(pop.end(), r.num)?)
         } else {
-            // mov reg, [esp]; ret
-            let bytes = image.bytes_at(target);
-            let bytes = bytes.strip_prefix(&[0xf3, 0x0f, 0x1e, 0xfb]).unwrap_or(bytes);
-            let [0x8b, register, 0x24, 0xc3, ..] = bytes else { return None };
-            (register >> 3 & 7, add_to(call.end(), register >> 3 & 7)?)
+            let register = gives_position(image, target)?;
+            (register, add_to(call.end(), register)?)
         };
         match (add.name, &add.operands[..]) {
             ("add", [Operand::Reg(r), Operand::Imm(n)]) if r.num == register => {

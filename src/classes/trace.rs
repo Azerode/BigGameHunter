@@ -66,6 +66,9 @@ pub enum Event {
     /// A text of a library, which has the address of its own memory. Only from
     /// `follow`.
     Text(Value),
+    /// A loop goes from this place to the next one, at this distance. Only from
+    /// `follow`.
+    Step { from: Value, by: i64 },
     /// The function ends, with this result.
     Return(Option<Value>),
 }
@@ -160,6 +163,7 @@ fn run(program: &Program, f: &Function, all: bool) -> Trace {
             if before.len() >= MOST_VISITS || before.contains(&state) {
                 continue;
             }
+            t.events.extend(steps(before, &state));
             before.push(state.clone());
         }
         let mut later = Vec::new();
@@ -217,6 +221,32 @@ pub fn adjusted(program: &Program, f: &Function) -> Option<(u64, i64)> {
             Value::Param(_, by) if *by != 0 => Some((target, *by)),
             _ => None,
         }),
+        _ => None,
+    }
+}
+
+/// The registers that moved by the same distance each time that a block was read.
+fn steps(before: &[State], now: &State) -> Vec<Event> {
+    /// Between the elements of an array.
+    const LARGEST_STEP: i64 = 1 << 16;
+    let [.., first, last] = before else { return Vec::new() };
+    let all = first.general.iter().zip(&last.general).zip(&now.general);
+    all.filter_map(|((a, b), c)| {
+        let (a, b, c) = ((*a)?, (*b)?, (*c)?);
+        let by = distance(a, b)?;
+        ((1..LARGEST_STEP).contains(&by) && distance(b, c) == Some(by)).then_some(Event::Step { from: a, by })
+    })
+    .collect()
+}
+
+/// The distance between two places of the same object.
+fn distance(a: Value, b: Value) -> Option<i64> {
+    match (a, b) {
+        (Value::Param(x, a), Value::Param(y, b)) if x == y => b.checked_sub(a),
+        (Value::Returned(x, a), Value::Returned(y, b)) if x == y => b.checked_sub(a),
+        (Value::Made(x, a), Value::Made(y, b)) if x == y => b.checked_sub(a),
+        (Value::Stack(a), Value::Stack(b)) => b.checked_sub(a),
+        (Value::Address(a), Value::Address(b)) => i64::try_from(b.checked_sub(a)?).ok(),
         _ => None,
     }
 }
@@ -394,6 +424,11 @@ impl Tracer<'_> {
             let top = state.general[usize::from(RSP)].map(|v| shifted(v, -4));
             state.general[usize::from(RSP)] = top;
             return self.store(state, top, None, 4);
+        }
+        if let Some(register) = insn.target().filter(|_| abi == Abi::X86 && insn.name == "call").and_then(|t| crate::decompile::switch::gives_position(&p.image, t)) {
+            // The same, in a function of its own that changes nothing else.
+            state.general[usize::from(register)] = Some(Value::Address(insn.end()));
+            return;
         }
         let target = match (insn.target(), insn.operands.first()) {
             (Some(t), _) => match p.functions.get(&t).and_then(|f| f.forwards.clone()) {
