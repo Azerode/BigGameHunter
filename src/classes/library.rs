@@ -66,7 +66,22 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
             fixed.insert((*addr, n), t);
         }
     }
+    for (addr, t) in program.image.told.types.receives.iter().filter(|r| program.functions.contains_key(r.0)) {
+        fixed.insert((*addr, 0), t.clone());
+    }
     let start: Said<(u64, u8)> = fixed.iter().filter_map(|(k, t)| Some((*k, Some(f.object(t)?)))).collect();
+    // Objects that move, in languages where this is a copy of their words, and
+    // parameters that lead to something larger.
+    let moves = !program.image.told.types.short.is_empty();
+    let moved: HashMap<u64, Copies> = traces.iter().filter(|_| moves).map(|(a, t)| (*a, Copies::read(t))).collect();
+    let largest = f.records.iter().filter(|r| f.names.contains_key(r.0)).map(|r| r.1.size as i64).max().unwrap_or(0);
+    let mut larger: BTreeSet<(u64, u8)> = BTreeSet::new();
+    for (addr, t) in traces.iter().filter(|_| moves) {
+        larger.extend(t.events.iter().filter_map(|e| match e {
+            Event::Access { place: Value::Param(n, by), .. } if *by >= largest || *by < 0 => Some((*addr, *n)),
+            _ => None,
+        }));
+    }
     // What functions do with objects. Each round goes one call further.
     let (mut params, mut locals) = (start.clone(), Said::new());
     for _ in 0..ROUNDS {
@@ -74,7 +89,11 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
         locals.clear();
         for (addr, t) in traces {
             f.look(*addr, t, &params, &mut next, &mut locals);
+            if let Some(copies) = moved.get(addr) {
+                f.copied(*addr, copies, &start, &mut next, &mut locals);
+            }
         }
+        next.retain(|k, _| start.contains_key(k) || !larger.contains(k));
         next.extend(start.clone());
         if next == params {
             break;
@@ -90,6 +109,7 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
         for (addr, t) in traces {
             f.give(*addr, t, [&params, &given], &locals, &mut next);
         }
+        next.retain(|k, _| !larger.contains(k));
         if next == given {
             break;
         }
@@ -108,7 +128,75 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
     out
 }
 
+/// The words that a function moves, from one place to another, and whether it is
+/// in this direction.
+struct Copies(BTreeSet<([(u8, i64); 2], bool)>);
+
+impl Copies {
+    /// A place on the stack, or behind a parameter.
+    fn key(v: Value) -> Option<(u8, i64)> {
+        match v {
+            Value::Stack(at) => Some((u8::MAX, at)),
+            Value::Param(n, by) => Some((n, by)),
+            _ => None,
+        }
+    }
+
+    fn value(k: (u8, i64)) -> Value {
+        if k.0 == u8::MAX { Value::Stack(k.1) } else { Value::Param(k.0, k.1) }
+    }
+
+    fn read(t: &Trace) -> Copies {
+        let pair = |e: &Event| if let Event::Copied { to, from } = e { Some([Copies::key(*to)?, Copies::key(*from)?]) } else { None };
+        // One place goes to the other: what they are is the same both ways.
+        Copies(t.events.iter().filter_map(pair).filter(|[a, b]| a != b).flat_map(|[a, b]| [([a, b], false), ([b, a], true)]).collect())
+    }
+
+    /// Where the first two words of an object also are. The last one, which is a
+    /// number, can stay in a register.
+    fn others(&self, object: Value, word: i64) -> Vec<(Value, bool)> {
+        let Some(first) = Copies::key(object) else { return Vec::new() };
+        let next = (first.0, first.1.saturating_add(word));
+        let all = self.0.range(([first, (0, i64::MIN)], false)..).take_while(|p| p.0[0] == first);
+        let both = all.filter(|(p, to)| self.0.contains(&([next, (p[1].0, p[1].1.saturating_add(word))], *to)));
+        both.map(|(p, to)| (Copies::value(p[1]), *to)).collect()
+    }
+}
+
 impl Finder<'_> {
+    /// Follows the objects that a function moves.
+    fn copied(&self, addr: u64, copies: &Copies, start: &Said<(u64, u8)>, next: &mut Said<(u64, u8)>, locals: &mut Said<(u64, i64)>) {
+        if copies.0.is_empty() {
+            return;
+        }
+        let word = i64::from(self.program.image.abi.word());
+        let stack = locals.range((addr, i64::MIN)..=(addr, i64::MAX)).filter_map(|(k, name)| Some((Value::Stack(k.1), name.clone()?)));
+        let mut known: Vec<(Value, String)> = stack.collect();
+        for p in [start, &*next] {
+            known.extend(p.range((addr, 0)..=(addr, u8::MAX)).filter_map(|(k, name)| Some((Value::Param(k.1, 0), name.clone()?))));
+        }
+        let mut seen: Vec<Value> = known.iter().map(|k| k.0).collect();
+        while let Some((object, name)) = known.pop() {
+            for (other, set) in copies.others(object, word) {
+                if seen.contains(&other) {
+                    // Another object is there at another time.
+                    if let (Value::Stack(at), true) = (other, set) {
+                        let entry = locals.entry((addr, at)).or_default();
+                        *entry = entry.take().filter(|old| *old == name);
+                    }
+                    continue;
+                }
+                seen.push(other);
+                match other {
+                    Value::Param(own, 0) => self.say(next, (addr, own), &name),
+                    Value::Stack(at) if at.checked_add_unsigned(self.records[&name].size).is_some_and(|end| end <= 0) => self.say(locals, (addr, at), &name),
+                    _ => continue,
+                }
+                known.push((other, name.clone()));
+            }
+        }
+    }
+
     /// The structure of a library that a pointer leads to, when it has a size.
     fn object(&self, t: &CType) -> Option<String> {
         let CType::Pointer(t) = t else { return None };
@@ -162,7 +250,7 @@ impl Finder<'_> {
     fn look(&self, addr: u64, t: &Trace, params: &Said<(u64, u8)>, next: &mut Said<(u64, u8)>, locals: &mut Said<(u64, i64)>) {
         // A call in a loop can receive one element after the other, and nothing
         // tells where they stop.
-        let mut places: BTreeMap<(u64, u8), BTreeSet<(i64, &str)>> = BTreeMap::new();
+        let mut places: BTreeMap<(u64, u8), BTreeSet<(i64, String)>> = BTreeMap::new();
         let (mut target, mut call) = (&Target::Unknown, 0);
         let object = self.program.pack.text_object(&self.program.image);
         let text = object.as_ref().map(|t| t.record).filter(|r| self.names.contains_key(*r));
@@ -170,6 +258,7 @@ impl Finder<'_> {
         // of a first text is then the text itself.
         let inside = object.map_or(0, |t| (t.small - t.text) as i64);
         let starts: BTreeSet<i64> = t.events.iter().filter_map(|e| if let Event::Text(Value::Stack(at)) = e { Some(*at) } else { None }).collect();
+        let given = &self.program.image.told.types.receives;
         for e in &t.events {
             match e {
                 Event::Text(place) => match (place, text) {
@@ -185,10 +274,12 @@ impl Finder<'_> {
                             Target::Code(to) => params.get(&(*to, n)).and_then(Option::as_ref),
                             Target::Unknown => None,
                         };
-                        let Some(name) = name else { continue };
+                        // Some calls tell what others to the same function do not.
+                        let own = given.get(&call).filter(|_| n == 0).and_then(|t| self.object(t));
+                        let Some(name) = own.as_ref().or(name) else { continue };
                         match v {
                             Value::Param(own, 0) => self.say(next, (addr, own), name),
-                            Value::Stack(at) if at.checked_add_unsigned(self.records[name].size).is_some_and(|end| end <= 0) => drop(places.entry((call, n)).or_default().insert((at, name))),
+                            Value::Stack(at) if at.checked_add_unsigned(self.records[name].size).is_some_and(|end| end <= 0) => drop(places.entry((call, n)).or_default().insert((at, name.clone()))),
                             _ => {}
                         }
                     }
@@ -197,7 +288,7 @@ impl Finder<'_> {
             }
         }
         for place in places.values().filter(|p| p.len() == 1).flatten() {
-            self.say(locals, (addr, place.0), place.1);
+            self.say(locals, (addr, place.0), &place.1);
         }
     }
 

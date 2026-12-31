@@ -60,6 +60,9 @@ pub enum Event {
     Access { place: Value, size: u8, float: bool },
     /// What is written there. Only from `follow`.
     Written { place: Value, value: Value },
+    /// A word that goes from one place to another. Only from `follow`, in programs
+    /// whose library is included with its objects.
+    Copied { to: Value, from: Value },
     /// A text of a library, which has the address of its own memory. Only from
     /// `follow`.
     Text(Value),
@@ -88,6 +91,8 @@ struct Tracer<'a> {
     read: u32,
     /// Where such a text has its address, and where its own memory is.
     text: Option<(i64, i64)>,
+    /// Whether to tell what goes from one place to another.
+    copies: bool,
 }
 
 /// Everything that a function does with addresses.
@@ -140,7 +145,7 @@ fn run(program: &Program, f: &Function, all: bool) -> Trace {
         return Trace { read: u32::MAX, ..Trace::default() };
     }
     let text = program.pack.text_object(&program.image).filter(|t| all && t.small > t.text).map(|t| (t.text as i64, t.small as i64));
-    let mut t = Tracer { program, word: program.image.abi.word(), events: Vec::new(), all, sources: Vec::new(), numbers: HashMap::new(), read: 0, text };
+    let mut t = Tracer { program, word: program.image.abi.word(), events: Vec::new(), all, sources: Vec::new(), numbers: HashMap::new(), read: 0, text, copies: all && !program.image.told.types.short.is_empty() };
     let mut seen: HashSet<u64> = HashSet::new();
     let mut visits: HashMap<u64, Vec<State>> = HashMap::new();
     let mut queue = vec![(f.addr, t.start())];
@@ -280,7 +285,7 @@ impl Tracer<'_> {
         if let Some(Value::Param(n, _)) = known {
             self.read |= 1 << n;
         }
-        if known.is_some() || !self.all || matches!(place, Value::Stack(_)) {
+        if known.is_some() || !self.all || matches!(place, Value::Stack(_)) && !self.copies {
             return known;
         }
         self.make(Source::Memory(place))
@@ -347,6 +352,11 @@ impl Tracer<'_> {
         if let (Some((text, small)), Some(place)) = (self.text, place) {
             if value == Some(shifted(place, small - text)) && size >= self.word {
                 self.events.push(Event::Text(shifted(place, -text)));
+            }
+        }
+        if let (true, Some(to), Some(Value::Made(n, 0))) = (self.copies && size >= self.word, place, value) {
+            if let Source::Memory(from) = self.sources[n] {
+                self.events.push(Event::Copied { to, from });
             }
         }
         let object = match place {

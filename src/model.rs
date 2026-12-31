@@ -660,6 +660,13 @@ impl Program {
                 self.library.names.insert(s.name, s.short);
             }
         }
+        // The included library can have symbols that the rest does not.
+        let told = &image.told;
+        let all = self.functions.keys().filter(|a| !told.included.contains_key(a));
+        let (with, without): (Vec<u64>, Vec<u64>) = all.partition(|a| self.symbols.functions.contains_key(a) && !told.types.functions.contains_key(a));
+        if with.len() <= without.len() {
+            self.library.names.extend(told.types.short.clone());
+        }
         let imported = image.imports.iter().map(|(a, i)| (*a | IMPORTED, &i.name));
         let variables: Vec<(u64, CType)> = imported.chain(self.symbol_names.iter().map(|(a, n)| (*a, n))).filter_map(|(a, n)| Some((a, pack.library_variable(n, image)?))).collect();
         for (addr, t) in variables {

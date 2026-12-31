@@ -5,6 +5,7 @@ mod code;
 mod format;
 mod known;
 mod library;
+mod lists;
 mod names;
 mod places;
 mod tables;
@@ -153,6 +154,11 @@ impl LanguagePack for RustPack {
         known::describe(image, &all, &named, &mut told.types);
         told.types.text = Some(CType::Record(TEXT.into()));
         told.types.add_whole(image.abi.word());
+        let mut full: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for s in functions(image) {
+            full.entry(s.addr).or_default().extend(names::decode(&s.name));
+        }
+        told.silent.extend(lists::describe(image, &all, &full, &mut told.types));
         known::describe_forwards(image, &all, &constants.receivers(&told.lengths), &mut told.types);
         told.complete = !image.unwind.is_empty();
         if told.complete {

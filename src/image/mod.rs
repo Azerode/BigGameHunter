@@ -325,6 +325,11 @@ pub struct Types {
     /// languages where they are an address followed by one or two numbers.
     pub text: Option<CType>,
     pub list: Option<CType>,
+    /// What the first parameter leads to, for functions of the included library
+    /// that take an object, and for some calls: by the address of either.
+    pub receives: BTreeMap<u64, CType>,
+    /// Name for the variables of the structures of the included library.
+    pub short: BTreeMap<String, &'static str>,
 }
 
 impl Types {
