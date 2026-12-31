@@ -99,6 +99,7 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 
 - [ ] **P2** `new` of a class whose constructor was copied into its caller: it appears as `operator_new`, then what the constructor does. `new` of an array, of a list or of a number too. In programs of Visual C++ without symbols, that function has no name either. The test `if (p != NULL)` stays before `delete`
 - [ ] **P2** Library: other code that the compiler copied stays there in full: `map[key]`, moving a text, `+=` of one character, the counters of `shared_ptr`, destroying a whole list. In programs of Visual C++, so do making and destroying a text
+- [ ] **P2** Library: the key and the value of a map have no name: they appear as `ptr1 + 1` and `ptr1[2].color`, a field of the element that follows
 - [ ] **P2** Library: the `struct` that a list keeps has no fields, so what follows a text in the same object appears as `*(int64_t *)((char *)&text + 32)`
 - [ ] **P2** Library: when the code of two objects that share a place of the stack is too mixed, they stay one array
 - [ ] **P2** Exceptions of 32-bit programs of Visual C++: functions that start with `__EH_prolog`, as in MFC and ATL, do not show their `try`.
