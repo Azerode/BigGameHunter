@@ -94,6 +94,29 @@ pub enum Memory {
     Give,
 }
 
+/// How a library keeps a text whose memory it manages: the distance of each part
+/// from the start of the object. Short texts are inside.
+#[derive(Debug, Clone, Copy)]
+pub struct TextObject {
+    pub text: u64,
+    pub length: u64,
+    pub small: u64,
+    pub capacity: u64,
+    pub size: u64,
+    /// The name of the structure.
+    pub record: &'static str,
+    /// The symbol of what gives its memory back.
+    pub destructor: &'static str,
+    /// That of what compares two texts.
+    pub compare: Option<&'static str>,
+    /// That of what takes memory for many characters, and the name to show for
+    /// what makes a text from characters and their number.
+    pub taker: &'static str,
+    pub maker: &'static str,
+    /// The start of the symbols of what does it from the first one and the end.
+    pub filler: &'static str,
+}
+
 /// What a function of the runtime does with a call that the source writes with
 /// `go` or `defer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +396,17 @@ pub trait LanguagePack: Sync {
 
     /// The words of the source for a phrase about errors, by its first parameter.
     fn errors(&self, _phrase: Phrase, _value: i32) -> Option<&'static str> {
+        None
+    }
+
+    /// The texts of the library, when compilers copy its code into programs.
+    fn text_object(&self, _image: &Image) -> Option<TextObject> {
+        None
+    }
+
+    /// What adds one value at the end of a list that grows, and what makes it there
+    /// from several others, when compilers copy this code into programs.
+    fn adds(&self) -> Option<(&'static str, &'static str)> {
         None
     }
 

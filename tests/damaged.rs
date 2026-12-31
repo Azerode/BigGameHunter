@@ -121,7 +121,7 @@ fn damaged_classes_never_crash() {
 #[test]
 fn damaged_exceptions_never_crash() {
     let dir = common::scratch("damaged-exceptions");
-    let source = |name| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name);
+    let source = |name: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(name);
     let mut files = Vec::new();
     for compiler in ["g++", "x86_64-w64-mingw32-g++", "i686-w64-mingw32-g++"].into_iter().filter(|c| common::installed(c)) {
         files.push(dir.join(format!("{compiler}.exe")));
@@ -130,6 +130,12 @@ fn damaged_exceptions_never_crash() {
     if common::makes_visual() {
         files.push(dir.join("visual.exe"));
         common::compile_visual(["x86_64", "i386:x86-64"], &["-fexceptions", "-fcxx-exceptions", "-O1"], &source("exceptions/visual.cpp"), files.last().unwrap()).unwrap();
+        for name in ["visual.cpp", "registered.s"] {
+            files.push(dir.join(format!("{name}.x86.exe")));
+            let code = source(&format!("exceptions/{name}"));
+            let flags: &[&str] = if name.ends_with(".s") { &[] } else { &["-fexceptions", "-fcxx-exceptions", "-O1"] };
+            common::compile_visual(["i686", "i386"], flags, &code, files.last().unwrap()).unwrap();
+        }
     }
     if files.is_empty() {
         return;

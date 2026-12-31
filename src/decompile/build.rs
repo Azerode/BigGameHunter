@@ -13,7 +13,7 @@ use crate::image::{Abi, Format};
 use crate::model::{Function, Program, IMPORTED};
 use crate::objects::{variant, Meaning, VARIANT_SIZE};
 use crate::symbols::FrameBase;
-use crate::x64::{Insn, Operand, RegClass, RAX, RBP, RDX, RSP};
+use crate::x64::{Insn, Operand, RegClass, RAX, RCX, RBP, RDX, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Memory in the stack frame whose address is used, such as an array.
@@ -42,7 +42,8 @@ pub struct Built {
     pub save_order: Vec<(usize, u8)>,
 }
 
-pub fn build(source: &Function, cx: &Context) -> Built {
+/// `whole` are places of the stack that are known to be one object each.
+pub fn build(source: &Function, cx: &Context, whole: &[StackObject]) -> Built {
     let mut func = Func::new(source.addr, cx.program.image.abi.word());
     func.loose = cx.objects().is_some();
     func.methods = source.code.keys().copied().filter(|a| !cx.program.image.told.types.records.is_empty() || cx.family(*a).is_some()).collect();
@@ -85,7 +86,7 @@ pub fn build(source: &Function, cx: &Context) -> Built {
         drop_debug_fill(&mut func);
     }
     func.named = locals.iter().map(|l| l.start).collect();
-    let (objects, stack_params) = promote_slots(cx, &mut func, &locals, &kept);
+    let (objects, stack_params) = promote_slots(cx, &mut func, &locals, &kept, whole);
     Built { func, objects, locals, stack_params, save_order }
 }
 
@@ -124,22 +125,42 @@ fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlo
     out
 }
 
-/// The objects of libraries that the code shows in the frame.
-fn library_slots(program: &Program, addr: u64) -> Vec<NamedSlot> {
+/// The objects of libraries that the code shows in the frame. Several can share
+/// a place.
+pub fn library_objects(program: &Program, addr: u64) -> Vec<NamedSlot> {
     let library = &program.library;
-    let mut found: Vec<NamedSlot> = Vec::new();
     // On ARM64, no address is on the stack before the function starts.
     let above = if program.image.abi.is_arm64() { i64::from(program.image.abi.word()) } else { 0 };
-    for (&at, name) in library.locals.get(&addr).into_iter().flatten() {
+    let known = library.locals.get(&addr).into_iter().flatten().map(|(&at, name)| {
         let start = at + above;
         let size = program.symbols.records.get(name).map_or(0, |r| r.size) as i64;
-        let new = NamedSlot { start, end: start + size, name: library.names[name].to_string(), t: CType::Record(name.clone()) };
-        match found.last_mut().filter(|old| old.end > start) {
+        NamedSlot { start, end: start + size, name: library.names[name].to_string(), t: CType::Record(name.clone()) }
+    });
+    known.collect()
+}
+
+/// Those that can each have a place of their own, with different names.
+fn library_slots(program: &Program, addr: u64) -> Vec<NamedSlot> {
+    let mut found: Vec<NamedSlot> = Vec::new();
+    for new in library_objects(program, addr) {
+        match found.last_mut().filter(|old| old.end > new.start) {
             // A part of the object before.
             Some(old) if new.end <= old.end && new.start > old.start => {}
-            Some(old) if old.end - old.start >= size => {}
+            Some(old) if old.end - old.start >= new.end - new.start => {}
             Some(old) => *old = new,
             None => found.push(new),
+        }
+    }
+    number(program, &mut found);
+    found
+}
+
+/// Gives a number to the objects of libraries that have the same name.
+pub fn number(program: &Program, found: &mut [NamedSlot]) {
+    let names = &program.library.names;
+    for slot in found.iter_mut() {
+        if let Some(name) = if let CType::Record(r) = &slot.t { names.get(r) } else { None } {
+            slot.name = name.to_string();
         }
     }
     let all: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
@@ -148,7 +169,6 @@ fn library_slots(program: &Program, addr: u64) -> Vec<NamedSlot> {
         let number = all[i..].iter().filter(|n| **n == all[i]).count();
         slot.name = format!("{}{number}", slot.name);
     }
-    found
 }
 
 /// Compilers that do not optimise compute `frame + 4 * i`, and subtract the
@@ -646,6 +666,8 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let mut exits = Exits { first: starts.len(), list: Vec::new() };
     let apart = source.ways.values().flatten().any(|w| matches!(w.catch.place, Start::Apart { .. }));
     let kept = apart.then(|| Kept::new(func, cx, source));
+    let listed = listed(cx, source);
+    let room = if abi == Abi::X86 { makes_room(source) } else { None };
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
         let mut lifter = Lifter::new(func).with_image(&cx.program.image);
@@ -666,7 +688,19 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             let first = lifter.stmts.len();
             origins.push((first, insn.addr));
             lifter.compares = abi == Abi::X86 && insn.name == "sbb" && compares_next(source, insn);
+            let listing = listed.filter(|l| is_listing(insn, *l));
+            if let (Some(l), Some(k), [Operand::Mem(m), Operand::Reg(r)]) = (listing, &kept, &insn.operands[..]) {
+                // Where the stack is when the function goes on after a `catch`.
+                if m.disp - l == *LISTED.start() && !k.parts.iter().any(|p| (p.0..p.1).contains(&at)) {
+                    lifter.stmts.push(Stmt::Assign(k.registers[0].1, Expr::Var(r.num.into()), Origins::default()));
+                }
+            }
             let flow = match tail {
+                _ if listing.is_some() => Flow::Next,
+                _ if room == Some(at) => {
+                    lifter.move_stack(-4);
+                    Flow::Next
+                }
                 Some(jump) => Flow::Jump(jump.target(), None),
                 None => match lifter.insn(insn) {
                     Flow::Call(None, pointer) => Flow::Call(cx.reached(insn), pointer),
@@ -854,6 +888,10 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 Flow::Return if source.detours.get(&at).is_some_and(|t| index.contains_key(t)) => {
                     // The function of a `catch` goes back to the one around it.
                     match &kept {
+                        Some(Kept { listed: Some(listed), registers: [stack, frame], .. }) => {
+                            lifter.set(stack.0, Expr::Var(stack.1));
+                            lifter.set(frame.0, Expr::bin(Bin::Add, 4, Expr::Var(frame.1), Expr::int(*listed as u64, 4)));
+                        }
                         Some(k) => k.registers.iter().for_each(|(register, value)| lifter.set(*register, Expr::Var(*value))),
                         None => lifter.move_stack(4),
                     }
@@ -943,6 +981,53 @@ struct Kept {
     registers: [(VarId, VarId); 2],
     /// The code of the `catch`, which has its own frame.
     parts: Vec<(u64, u64)>,
+    /// For x86, where the frame has what the function keeps for exceptions.
+    listed: Option<i64>,
+}
+
+/// What a function for x86 keeps in its frame for exceptions, before the place
+/// that gives the frame to a `catch`: the stack to go back to, the next function
+/// of the list, the handler, and the state.
+const LISTED: std::ops::RangeInclusive<i64> = -16..=-4;
+
+/// Where the frame of a function for x86 has it.
+fn listed(cx: &Context, source: &Function) -> Option<i64> {
+    let image = &cx.program.image;
+    let protected = image.protected.iter().find(|p| p.start == source.addr);
+    protected.filter(|_| image.abi == Abi::X86).and_then(|p| p.frame).map(|f| -i64::from(f.1))
+}
+
+/// Compilers for x86 make room for a variable of four bytes with a `push` of
+/// `ecx`, whatever it has. Such an instruction does not read a parameter: the
+/// function writes there, or gives the address, before it reads this place.
+fn makes_room(source: &Function) -> Option<u64> {
+    let mut place = None;
+    for i in source.instructions().skip_while(|i| i.addr < source.addr).take(16) {
+        match (i.name, &i.operands[..], place) {
+            ("mov", [Operand::Reg(to), Operand::Reg(from)], None) if to.num == RBP && from.num == RSP => place = Some(0),
+            ("push", [Operand::Reg(r)], Some(at)) if r.num == RCX && r.class == RegClass::Gp => {
+                let own = |o: &Operand| matches!(o, Operand::Mem(m) if m.base == Some(RBP) && m.index.is_none() && m.segment.is_none() && m.disp == at - 4);
+                let first = source.instructions().filter(|n| n.addr > i.addr).find(|n| n.operands.iter().any(own))?;
+                let writes = first.name == "lea" || first.name == "mov" && first.operands.first().is_some_and(own);
+                return writes.then_some(i.addr);
+            }
+            ("push", _, Some(at)) => place = Some(at - 4),
+            ("mov" | "lea", [Operand::Reg(r), ..], _) if r.num != RCX && r.num != RSP => {}
+            ("push", _, None) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Whether an instruction only puts the function in the list of those that
+/// receive exceptions, takes it out, or changes the state.
+fn is_listing(insn: &Insn, listed: i64) -> bool {
+    let own = |o: &Operand| match o {
+        Operand::Mem(m) => m.segment == Some(4) && m.base.is_none() && m.index.is_none() && m.disp == 0 || m.base == Some(RBP) && m.index.is_none() && m.segment.is_none() && LISTED.contains(&(m.disp - listed)),
+        _ => false,
+    };
+    matches!(insn.name, "mov" | "lea" | "and" | "or") && insn.operands.iter().any(own)
 }
 
 impl Kept {
@@ -952,7 +1037,7 @@ impl Kept {
         let mut keep = |n| func.new_var(word, Origin::StackSlot(i64::MIN + n));
         let frame = if cx.program.image.abi.is_arm64() { 29 } else { RBP.into() };
         let parts = source.ways.values().flatten().filter_map(|w| cx.program.part_at(w.start)).collect();
-        Kept { entry: keep(0), registers: [(RSP.into(), keep(1)), (frame, keep(2))], parts }
+        Kept { entry: keep(0), registers: [(RSP.into(), keep(1)), (frame, keep(2))], parts, listed: listed(cx, source) }
     }
 
     fn of(&self, register: VarId) -> VarId {
@@ -998,11 +1083,15 @@ impl<'a> Exits<'a> {
             if let (Start::Apart { .. }, Some(kept)) = (&w.catch.place, kept) {
                 // The code that throws can itself be in a `catch`.
                 if !kept.parts.iter().any(|p| (p.0..p.1).contains(&call.addr)) {
-                    lifter.stmts.extend(kept.registers.iter().map(|(register, value)| Stmt::Assign(*value, Expr::Var(*register), Origins::default())));
+                    // Functions for x86 say themselves where the stack is then.
+                    let changed = usize::from(kept.listed.is_some());
+                    lifter.stmts.extend(kept.registers[changed..].iter().map(|(register, value)| Stmt::Assign(*value, Expr::Var(*register), Origins::default())));
                 }
                 let frame = image.protected.iter().find(|p| p.start == source.addr).and_then(|p| p.frame);
                 let (register, before) = frame.unwrap_or((RSP, 0));
-                let (second, start) = if image.abi.is_arm64() {
+                let (second, start) = if image.abi == Abi::X86 {
+                    (RBP.into(), Expr::bin(Bin::Sub, 4, Expr::Var(kept.of(register.into())), Expr::int(before.into(), 4)))
+                } else if image.abi.is_arm64() {
                     (1, Expr::Var(kept.entry))
                 } else {
                     (RDX.into(), Expr::bin(Bin::Sub, 8, Expr::Var(kept.of(register.into())), Expr::int(before.into(), 8)))
@@ -1028,7 +1117,11 @@ impl<'a> Exits<'a> {
             match &w.catch.place {
                 Start::Shared { .. } => stmts.push(Stmt::Assign(register, Expr::Var(object), Origins::default())),
                 Start::Apart { object: Some(at), copied, .. } => {
-                    let second = Expr::Var(if image.abi.is_arm64() { 1 } else { RDX.into() });
+                    let second = Expr::Var(match image.abi {
+                        Abi::X86 => RBP.into(),
+                        abi if abi.is_arm64() => 1,
+                        _ => RDX.into(),
+                    });
                     let addr = Expr::bin(Bin::Add, word, second, Expr::int(*at as u64, word));
                     // Only numbers and addresses are known here with their size.
                     let known = w.catch.what.as_ref().and_then(|t| cx.caught(t));
@@ -1798,7 +1891,7 @@ fn remove_guard(func: &mut Func) -> Option<i64> {
 }
 
 /// `kept` are the slots that must stay in memory.
-fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTreeSet<i64>) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
+fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTreeSet<i64>, whole: &[StackObject]) -> (Vec<StackObject>, BTreeMap<usize, VarId>) {
     let guard = remove_guard(func);
     // Nothing of the source is above the frame of the caller.
     let told = &cx.program.image.told;
@@ -1899,6 +1992,8 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
             objects.push(StackObject { start, end: next + 1 });
         }
     }
+    objects.extend(texts(cx, func));
+    objects.extend(whole.iter().cloned());
     // Structures and arrays stay whole, even when only some parts are used.
     let whole = locals.iter().filter(|l| matches!(l.t, CType::Record(_) | CType::Array(..)));
     objects.extend(whole.map(|l| StackObject { start: l.start, end: l.end }));
@@ -1964,6 +2059,63 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
         .map(|(&k, &v)| ((k / word - 1) as usize, v))
         .collect();
     (merged, params)
+}
+
+/// The texts of a library that start with the address of their own memory, or
+/// that the program compares with it.
+fn texts(cx: &Context, func: &Func) -> Vec<StackObject> {
+    let Some(text) = cx.program.pack.text_object(&cx.program.image).filter(|t| t.small > t.text) else { return Vec::new() };
+    /// What a register holds: an address of the stack, or what is there.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Held {
+        Address(i64),
+        Content(i64),
+    }
+    let mut out = Vec::new();
+    let inside = (text.small - text.text) as i64;
+    for b in &func.blocks {
+        let mut held: BTreeMap<VarId, Held> = BTreeMap::new();
+        let known = |held: &BTreeMap<VarId, Held>, e: &Expr| match e {
+            Expr::Stack(k) => Some(Held::Address(*k)),
+            Expr::Load { addr, size, .. } if *size == func.word => if let Expr::Stack(k) = **addr { Some(Held::Content(k)) } else { None },
+            Expr::Var(x) => held.get(x).copied(),
+            _ => None,
+        };
+        let mut note = |place: i64, address: Option<Held>| {
+            if address == Some(Held::Address(place + inside)) {
+                let start = place - text.text as i64;
+                out.push(StackObject { start, end: start + text.size as i64 });
+            }
+        };
+        let compared = |held: &BTreeMap<VarId, Held>, e: &Expr, note: &mut dyn FnMut(i64, Option<Held>)| {
+            e.visit(&mut |e| {
+                let (Expr::Flags { op: FlagOp::Sub, a, b, .. } | Expr::Bin(Bin::Eq | Bin::Ne, _, a, b)) = e else { return };
+                for (x, y) in [(a, b), (b, a)] {
+                    if let Some(Held::Content(k)) = known(held, x) {
+                        note(k, known(held, y));
+                    }
+                }
+            })
+        };
+        for s in &b.stmts {
+            s.exprs().into_iter().for_each(|e| compared(&held, e, &mut note));
+            match s {
+                Stmt::Assign(v, e, _) => {
+                    let value = known(&held, e);
+                    held.remove(v);
+                    held.extend(value.map(|k| (*v, k)));
+                }
+                Stmt::Store { addr: Expr::Stack(k), value, .. } => note(*k, known(&held, value)),
+                _ => {}
+            }
+        }
+        b.term.exprs().into_iter().for_each(|e| compared(&held, e, &mut note));
+    }
+    // The address of a text can be just before it: what looks like the memory of
+    // a first text is then the text itself.
+    let starts: BTreeSet<i64> = out.iter().map(|o| o.start).collect();
+    out.retain(|o| !starts.contains(&(o.start + inside)));
+    out
 }
 
 /// The bottom of the frame holds the arguments of each call in turn. When they

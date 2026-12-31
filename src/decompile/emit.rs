@@ -541,8 +541,10 @@ impl Printer<'_> {
     fn object_base(&self, i: usize, k: i64) -> Base {
         let element = self.typed.objects[i].clone();
         let o = &self.body.objects[i];
-        let array = self.body.local_object(i).is_some_and(|l| matches!(l.t, CType::Array(..)));
-        let scalar = !array && o.end - o.start == self.files.size(&element) as i64;
+        let local = self.body.local_object(i);
+        let array = local.is_some_and(|l| matches!(l.t, CType::Array(..)));
+        let start = local.is_some_and(|l| l.end < o.end);
+        let scalar = start || !array && o.end - o.start == self.files.size(&element) as i64;
         Base {
             text: Text::new(self.object_names[i].clone(), ATOM, element.clone().pointer()),
             element,
@@ -736,6 +738,11 @@ impl Printer<'_> {
         let parts = split(addr, &|e| self.is_pointer(e));
         if let Some(base) = parts.base.and_then(|b| self.base(b)) {
             let offset = parts.offset.wrapping_add(base.delta);
+            // What follows a structure, in a larger one that nothing describes.
+            if matches!((&base.kind, &base.element), (Kind::Scalar, CType::Record(_))) && parts.terms.is_empty() && offset >= self.files.size(&base.element) as i64 {
+                let address = self.byte_address(&base, &parts.terms, offset);
+                return Text::new(format!("*({} *){}", wanted.name(), address.at(UNARY)), UNARY, wanted);
+            }
             if let Some(text) = self.part(&base, &parts.terms, offset, Part::Value(size, float)) {
                 return text;
             }
@@ -947,8 +954,27 @@ impl Printer<'_> {
         self.convert(inner, target)
     }
 
+    /// The address of the first field of a structure instead of its own, when
+    /// that is the wanted type: `&list->end`.
+    fn first_field(&self, t: &Text, target: &CType) -> Option<Text> {
+        let (CType::Pointer(from), CType::Pointer(to)) = (&t.t, target) else { return None };
+        if from == to || !matches!((&**from, &**to), (CType::Record(_), CType::Record(_))) {
+            return None;
+        }
+        let (steps, found) = self.files.cx.program.symbols.path(from, 0, &[], Part::Address)?;
+        let [Step::Field(name)] = &steps[..] else { return None };
+        let place = match t.s.strip_prefix('&').filter(|s| is_path(s)) {
+            Some(object) => format!("{object}."),
+            None => format!("{}->", t.at(POSTFIX)),
+        };
+        (found == **to).then(|| Text::new(format!("&{place}{name}"), UNARY, target.clone()))
+    }
+
     fn convert(&self, t: Text, target: &CType) -> Text {
         if t.t == *target {
+            return t;
+        }
+        if let Some(t) = self.first_field(&t, target) {
             return t;
         }
         if let (Some(v), CType::Truth(_)) = (t.constant, target) {
@@ -1337,6 +1363,8 @@ impl Printer<'_> {
             Bin::Eq | Bin::Ne => {
                 let (s, p) = if op == Bin::Eq { ("==", 7) } else { ("!=", 7) };
                 let (mut x, mut y) = (self.exact(a), self.exact(b));
+                x = self.first_field(&x, &y.t).unwrap_or(x);
+                y = self.first_field(&y, &x.t).unwrap_or(y);
                 if x.t.is_pointer() && (b.is_const(0) || y.t == x.t) {
                     if b.is_const(0) {
                         y = self.convert(y, &x.t);

@@ -457,6 +457,11 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
     for (addr, known) in &mut found {
         known.retain(|n, _| !missing.contains(&(*addr, *n)));
     }
+    if cx.program.image.told.rare_pairs {
+        for (addr, known) in &mut found {
+            known.retain(|n, _| *n == 0 || asked.contains(&(*addr, *n)));
+        }
+    }
     // A result that comes from another function is one there too.
     let mut queue: Vec<u64> = facts.keys().copied().collect();
     while let Some(addr) = queue.pop() {

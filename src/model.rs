@@ -617,8 +617,8 @@ impl Program {
         self.classes.shapes = Shapes::new(&self.classes);
         self.add_library_structures();
         let traces = flow::traces(self);
-        let mut flow = flow::find(self, &traces);
         self.library = library::find(self, &traces);
+        let mut flow = flow::find(self, &traces);
         // Symbols know the names of the fields. Those of the runtime alone do
         // not count.
         flow.shown = self.classes.methods.keys().all(|a| self.described(*a).is_none());
@@ -825,7 +825,7 @@ impl Program {
         loop {
             let Some(addr) = queue.pop() else {
                 let inside = |t: u64| self.functions.range(..=t).rev().take(8).any(|(_, f)| f.code.contains_key(&t));
-                let Some(t) = listed.find(|&t| !starts.contains_key(&t) && !inside(t)) else { break };
+                let Some(t) = listed.find(|&t| !starts.contains_key(&t) && !inside(t) && !self.parts.contains_key(&t)) else { break };
                 starts.insert(t, Found::Referenced);
                 queue.push(t);
                 continue;
@@ -874,7 +874,7 @@ impl Program {
             }
             for (t, how) in references {
                 let listed = how == Found::Referenced && !self.image.told.included.is_empty();
-                let table = listed || how == Found::Referenced && self.outline.as_ref().is_some_and(|o| !o.has_code(t));
+                let table = listed || how == Found::Referenced && self.parts.contains_key(&t) || how == Found::Referenced && self.outline.as_ref().is_some_and(|o| !o.has_code(t));
                 if self.image.is_code(t) && !table && !starts.contains_key(&t) && !self.inside_described(t) {
                     starts.insert(t, how);
                     queue.push(t);
@@ -1201,6 +1201,9 @@ impl Program {
     /// The function of a `catch` gives the address where the one around it goes
     /// on, or its number in a list.
     fn ways_on(&self, start: u64, list: &[u64]) -> Vec<(u64, u64)> {
+        if self.image.abi == Abi::X86 {
+            return self.ways_on_through_eax(start);
+        }
         let Some(&end) = self.unwind_ends.get(&start) else { return Vec::new() };
         let mut out = Vec::new();
         let (mut at, mut result) = (start, None);
@@ -1225,6 +1228,36 @@ impl Program {
                 out.extend(one.filter(|t| self.image.is_code(*t)).map(|t| (at, t)));
             }
             at = i.end();
+        }
+        out
+    }
+
+    /// The same for 32-bit programs, where the code of a `catch` can be inside the
+    /// function: it goes from its start to each `ret`.
+    fn ways_on_through_eax(&self, start: u64) -> Vec<(u64, u64)> {
+        const MOST: usize = 10_000;
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue = vec![(start, None)];
+        while let Some((mut at, mut result)) = queue.pop() {
+            while seen.len() < MOST && seen.insert(at) {
+                let Some(i) = self.decode(at) else { break };
+                match i.operands[..] {
+                    [Operand::Reg(r), Operand::Imm(v)] if i.name == "mov" && r.num == RAX => result = Some(v as u64 & 0xffff_ffff),
+                    _ if i.name == "call" => result = None,
+                    _ => {}
+                }
+                if i.name == "ret" {
+                    out.extend(result.filter(|t| self.image.is_code(*t)).map(|t| (at, t)));
+                }
+                if matches!(i.name, "j" | "jmp") {
+                    queue.extend(i.target().map(|t| (t, result)));
+                }
+                if i.stops() {
+                    break;
+                }
+                at = i.end();
+            }
         }
         out
     }

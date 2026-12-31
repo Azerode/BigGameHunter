@@ -164,8 +164,19 @@ impl Finder<'_> {
         // tells where they stop.
         let mut places: BTreeMap<(u64, u8), BTreeSet<(i64, &str)>> = BTreeMap::new();
         let (mut target, mut call) = (&Target::Unknown, 0);
+        let object = self.program.pack.text_object(&self.program.image);
+        let text = object.as_ref().map(|t| t.record).filter(|r| self.names.contains_key(*r));
+        // The address of a text can be just before it: what looks like the memory
+        // of a first text is then the text itself.
+        let inside = object.map_or(0, |t| (t.small - t.text) as i64);
+        let starts: BTreeSet<i64> = t.events.iter().filter_map(|e| if let Event::Text(Value::Stack(at)) = e { Some(*at) } else { None }).collect();
         for e in &t.events {
             match e {
+                Event::Text(place) => match (place, text) {
+                    (Value::Param(own, 0), Some(name)) => self.say(next, (addr, *own), name),
+                    (Value::Stack(at), Some(name)) if !starts.contains(&(at + inside)) => self.say(locals, (addr, *at), name),
+                    _ => {}
+                },
                 Event::Call { target: to, at, .. } => (target, call) = (to, *at),
                 Event::Given { args, .. } => {
                     for (n, v) in args.iter().enumerate().filter_map(|(n, v)| Some((n as u8, (*v)?))) {

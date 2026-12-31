@@ -82,6 +82,41 @@ fn functions_with_names_have_their_types() {
     }
 }
 
+/// The code of the library that the compiler copied is one call again: adding to
+/// a list, making, comparing and destroying a text.
+#[test]
+fn copied_code_of_the_library_is_one_call() {
+    if cfg!(windows) || !installed("g++") {
+        return;
+    }
+    let file = scratch("library-copied").join("containers.exe");
+    compile("g++", &["-std=c++17", "-O2"], &source("containers.cpp"), &file).unwrap();
+    let (code, header) = decompiled(&file, &[]);
+    let of = |name: &str| code.split("\n}\n").map(|f| format!("{f}\n}}\n")).find(|f| f.contains(&format!(" {name}(struct ")) || f.contains(&format!("*{name}(struct "))).unwrap();
+    let numbers = of("numbers");
+    has(&file, &numbers, &["std_vector_push_back(a1, &local1);"]);
+    let names = of("names");
+    has(&file, &names, &["    std_vector_push_back(a1, a2);\n", "    std_vector_push_back(a1, &text);\n    std_string_destructor(&text);\n"]);
+    let items = of("items");
+    // What comes after the text in the same object is still there.
+    has(&file, &items, &["4321;\n", "std_string_from(&text, a2, ", "    std_vector_push_back(a1, &text);\n    std_string_destructor(&text);\n"]);
+    let lookup = of("lookup");
+    has(&file, &lookup, &["a1->end.parent", "std_string_compare(", "->right"]);
+    let before = of("before");
+    has(&file, &before, &["std_string_compare(a1, a2)"]);
+    has(&file, &of("sum"), &["->next", "&a1->end"]);
+    let cut = of("cut");
+    has(&file, &cut, &["std_string_from(a1, a2->text, a2->length);"]);
+    let split = of("split");
+    has(&file, &split, &["    struct std_string text;\n", "std_vector_push_back(a1, &text);", "text.length = 0;", "    std_string_destructor(&text);\n    return a1;\n"]);
+    for (part, name) in [(&numbers, "numbers"), (&names, "names"), (&items, "items"), (&lookup, "lookup"), (&before, "before"), (&cut, "cut"), (&split, "split")] {
+        for left in ["realloc", "_M_create", "memcmp", "operator_delete", "not set", "unknown value"] {
+            assert!(!part.contains(left), "{name}: `{left}` in\n{part}");
+        }
+    }
+    has(&file, &header, &["struct std_map {", "struct std_list {"]);
+}
+
 /// The names of Visual C++ have the results of the functions, which can come
 /// after the object.
 #[test]
