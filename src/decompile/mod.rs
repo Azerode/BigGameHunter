@@ -37,6 +37,7 @@ mod reactions;
 mod records;
 mod reals;
 mod several;
+mod shared;
 mod signature;
 mod simplify;
 mod split;
@@ -595,6 +596,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
         grown::find(cx, &body.objects, &mut body.func);
     }
     copied::find(cx, &mut body.objects, &mut body.func);
+    shared::find(cx, &mut body.objects, &mut body.locals, &mut body.func);
     ssa::split_critical_edges(&mut body.func);
     if program.image.abi == Abi::X86 {
         optimize::restore_table_starts(&mut body.func, &|from, to| {

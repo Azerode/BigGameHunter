@@ -125,22 +125,42 @@ fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlo
     out
 }
 
-/// The objects of libraries that the code shows in the frame.
-fn library_slots(program: &Program, addr: u64) -> Vec<NamedSlot> {
+/// The objects of libraries that the code shows in the frame. Several can share
+/// a place.
+pub fn library_objects(program: &Program, addr: u64) -> Vec<NamedSlot> {
     let library = &program.library;
-    let mut found: Vec<NamedSlot> = Vec::new();
     // On ARM64, no address is on the stack before the function starts.
     let above = if program.image.abi.is_arm64() { i64::from(program.image.abi.word()) } else { 0 };
-    for (&at, name) in library.locals.get(&addr).into_iter().flatten() {
+    let known = library.locals.get(&addr).into_iter().flatten().map(|(&at, name)| {
         let start = at + above;
         let size = program.symbols.records.get(name).map_or(0, |r| r.size) as i64;
-        let new = NamedSlot { start, end: start + size, name: library.names[name].to_string(), t: CType::Record(name.clone()) };
-        match found.last_mut().filter(|old| old.end > start) {
+        NamedSlot { start, end: start + size, name: library.names[name].to_string(), t: CType::Record(name.clone()) }
+    });
+    known.collect()
+}
+
+/// Those that can each have a place of their own, with different names.
+fn library_slots(program: &Program, addr: u64) -> Vec<NamedSlot> {
+    let mut found: Vec<NamedSlot> = Vec::new();
+    for new in library_objects(program, addr) {
+        match found.last_mut().filter(|old| old.end > new.start) {
             // A part of the object before.
             Some(old) if new.end <= old.end && new.start > old.start => {}
-            Some(old) if old.end - old.start >= size => {}
+            Some(old) if old.end - old.start >= new.end - new.start => {}
             Some(old) => *old = new,
             None => found.push(new),
+        }
+    }
+    number(program, &mut found);
+    found
+}
+
+/// Gives a number to the objects of libraries that have the same name.
+pub fn number(program: &Program, found: &mut [NamedSlot]) {
+    let names = &program.library.names;
+    for slot in found.iter_mut() {
+        if let Some(name) = if let CType::Record(r) = &slot.t { names.get(r) } else { None } {
+            slot.name = name.to_string();
         }
     }
     let all: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
@@ -149,7 +169,6 @@ fn library_slots(program: &Program, addr: u64) -> Vec<NamedSlot> {
         let number = all[i..].iter().filter(|n| **n == all[i]).count();
         slot.name = format!("{}{number}", slot.name);
     }
-    found
 }
 
 /// Compilers that do not optimise compute `frame + 4 * i`, and subtract the
