@@ -268,8 +268,12 @@ fn check_lists(file: &Path) {
 
 #[test]
 fn lists_take_one_line() {
-    let targets = [None, Some("aarch64-unknown-linux-gnu"), Some("i686-unknown-linux-gnu"), Some("x86_64-pc-windows-gnu")];
-    check_program("lists.rs", "rust-lists", &targets, &["-O"], &check_lists);
+    // Microsoft tools put the names in another file: the test without names has
+    // such a program.
+    let here = if cfg!(windows) { &[][..] } else { &[None] };
+    check_program("lists.rs", "rust-lists", here, &["-O"], &check_lists);
+    let others = ["aarch64-unknown-linux-gnu", "i686-unknown-linux-gnu", "x86_64-pc-windows-gnu"].map(Some);
+    check_program("lists.rs", "rust-lists-others", &others, &["-O"], &check_lists);
 }
 
 /// Without names, the functions of the library are known from what they do.
