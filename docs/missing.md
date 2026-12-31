@@ -17,7 +17,7 @@ Priorities:
 
 ### Reading programs
 
-- [ ] **P2** Structures of programs without symbols are found from what the functions do with them, so some are only partly right. Compared with the symbols of SQLite and Lua, 82 to 89% of the parameters that lead to a structure have one. Two structures that begin the same can be shown as one, and a structure can appear under several names when no call links its functions
+- [ ] **P2** Structures of programs without symbols are found from what the functions do with them, so some are only partly right. Compared with the symbols of SQLite and Lua, 81 to 88% of the parameters that lead to a structure have one. Two structures that begin the same can be shown as one, and a structure can appear under several names when no call links its functions
 - [ ] **P2** Structures of programs without symbols that are still offsets: arrays of them on the stack, in global variables, or read with a counter as Clang does (`a1 + v2 * 8`), and those whose fields all have the same size and no pointer, which look like arrays
 - [ ] **P2** 32-bit GCC programs: the functions that only their file uses receive their parameters in registers, and most of their structures are not found: 60% of the parameters that lead to one have it in Lua, and 16% in SQLite
 - [ ] **P3** Structures of programs without symbols: a field used with several types appears as `*(double *)&a->field_8`, and a pointer that starts at a field and then follows a list keeps the type of the field
