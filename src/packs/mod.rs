@@ -94,6 +94,19 @@ pub enum Memory {
     Give,
 }
 
+/// How a library keeps a text whose memory it manages: the distance of each part
+/// from the start of the object. Short texts are inside.
+#[derive(Debug, Clone, Copy)]
+pub struct TextObject {
+    pub text: u64,
+    pub length: u64,
+    pub small: u64,
+    pub capacity: u64,
+    pub size: u64,
+    /// The symbol of what gives its memory back.
+    pub destructor: &'static str,
+}
+
 /// What a function of the runtime does with a call that the source writes with
 /// `go` or `defer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,6 +386,11 @@ pub trait LanguagePack: Sync {
 
     /// The words of the source for a phrase about errors, by its first parameter.
     fn errors(&self, _phrase: Phrase, _value: i32) -> Option<&'static str> {
+        None
+    }
+
+    /// The texts of the library, when compilers copy its code into programs.
+    fn text_object(&self, _image: &Image) -> Option<TextObject> {
         None
     }
 

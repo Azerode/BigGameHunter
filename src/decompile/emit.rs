@@ -947,8 +947,27 @@ impl Printer<'_> {
         self.convert(inner, target)
     }
 
+    /// The address of the first field of a structure instead of its own, when
+    /// that is the wanted type: `&list->end`.
+    fn first_field(&self, t: &Text, target: &CType) -> Option<Text> {
+        let (CType::Pointer(from), CType::Pointer(to)) = (&t.t, target) else { return None };
+        if from == to || !matches!((&**from, &**to), (CType::Record(_), CType::Record(_))) {
+            return None;
+        }
+        let (steps, found) = self.files.cx.program.symbols.path(from, 0, &[], Part::Address)?;
+        let [Step::Field(name)] = &steps[..] else { return None };
+        let place = match t.s.strip_prefix('&').filter(|s| is_path(s)) {
+            Some(object) => format!("{object}."),
+            None => format!("{}->", t.at(POSTFIX)),
+        };
+        (found == **to).then(|| Text::new(format!("&{place}{name}"), UNARY, target.clone()))
+    }
+
     fn convert(&self, t: Text, target: &CType) -> Text {
         if t.t == *target {
+            return t;
+        }
+        if let Some(t) = self.first_field(&t, target) {
             return t;
         }
         if let (Some(v), CType::Truth(_)) = (t.constant, target) {
@@ -1337,6 +1356,8 @@ impl Printer<'_> {
             Bin::Eq | Bin::Ne => {
                 let (s, p) = if op == Bin::Eq { ("==", 7) } else { ("!=", 7) };
                 let (mut x, mut y) = (self.exact(a), self.exact(b));
+                x = self.first_field(&x, &y.t).unwrap_or(x);
+                y = self.first_field(&y, &x.t).unwrap_or(y);
                 if x.t.is_pointer() && (b.is_const(0) || y.t == x.t) {
                     if b.is_const(0) {
                         y = self.convert(y, &x.t);

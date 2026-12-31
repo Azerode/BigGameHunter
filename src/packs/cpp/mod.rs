@@ -12,7 +12,7 @@ mod visual;
 use super::c::CPack;
 use super::{DeclaredTypes, Detection, LanguagePack, Manifest, Owner, Structure, CONTRACT};
 use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
-use crate::packs::Memory;
+use crate::packs::{Memory, TextObject};
 use crate::ctype::{CType, Prototype};
 use crate::exceptions::{Exceptions, Step};
 use crate::image::{Format, Image};
@@ -46,6 +46,13 @@ impl LanguagePack for CppPack {
         let classes = gnu::has_classes(image) || visual::has_classes(image);
         evidence.extend(classes.then(|| "describes its classes".to_string()));
         Detection { score: [0, 85, 95, 100][evidence.len().min(3)], evidence }
+    }
+
+    fn prepare(&self, image: &mut Image) {
+        // Small objects of two parts, such as a place in a map and whether it is
+        // new. Windows gives them by their address.
+        image.told.pairs = image.format == Format::Elf;
+        image.told.rare_pairs = image.told.pairs;
     }
 
     fn classes(&self, image: &Image) -> Vec<Class> {
@@ -134,6 +141,12 @@ impl LanguagePack for CppPack {
 
     fn method_of(&self, class: &str, position: u64, image: &Image) -> Option<String> {
         caught::method_of(class, position, image)
+    }
+
+    fn text_object(&self, image: &Image) -> Option<TextObject> {
+        let word = u64::from(image.abi.word());
+        let destructor = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev";
+        self.destroys_in_two(image).then_some(TextObject { text: 0, length: word, small: 2 * word, capacity: 2 * word, size: 2 * word + 16, destructor })
     }
 
     fn memory(&self, symbol: &str) -> Option<Memory> {

@@ -12,6 +12,7 @@ mod arm64_vector;
 mod bits;
 mod build;
 mod caught;
+mod copied;
 mod creation;
 mod compute;
 mod emit;
@@ -597,6 +598,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     tries::find(cx, &mut body.func);
     optimize::merge_blocks(&mut body.func);
     tries::throws(cx, &mut body.func);
+    copied::find(cx, &body.objects, &mut body.func);
     creation::find(cx, &mut body.func);
     later::find(cx, &mut body.func);
     optimize::thread_conditions(&mut body.func);

@@ -265,6 +265,8 @@ pub struct Told {
     /// Functions can return two numbers, in the first two registers for results
     /// of the processor.
     pub pairs: bool,
+    /// Few functions do: only what a caller does with the second one shows it.
+    pub rare_pairs: bool,
     /// Nothing but its code tells what the functions of the included library
     /// receive and return.
     pub silent_library: bool,

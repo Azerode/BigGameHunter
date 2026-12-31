@@ -57,13 +57,8 @@ const SIZES: &[(&str, [u64; 5])] = &[
     ("std_streambuf", [64, 32, 64, 64, 32]),
     ("std_ios_base", [216, 112, 216, 216, 112]),
     ("std_locale", [8, 4, 8, 8, 4]),
-    ("std_map", [48, 24, 48, 48, 24]),
-    ("std_multimap", [48, 24, 48, 48, 24]),
-    ("std_set", [48, 24, 48, 48, 24]),
-    ("std_multiset", [48, 24, 48, 48, 24]),
     ("std_unordered_map", [56, 28, 56, 56, 28]),
     ("std_unordered_set", [56, 28, 56, 56, 28]),
-    ("std_list", [24, 12, 24, 24, 12]),
     ("std_deque", [80, 40, 80, 80, 40]),
     ("std_function", [32, 16, 32, 32, 16]),
     ("std_filesystem_path", [40, 28, 40, 40, 28]),
@@ -495,6 +490,22 @@ impl<'a> Reading<'a> {
             let fields = vec![self.field("color", 0, CType::Int(4, true)), link("parent", 1), link("left", 2), link("right", 3)];
             return Some(Record { union: false, size: 4 * word, fields });
         }
+        if matches!(short, "map" | "multimap" | "set" | "multiset" | "_Rb_tree") {
+            // What compares two keys has no content, most of the time. The root is
+            // the parent of the end.
+            let node = self.ty("std::_Rb_tree_node_base")?;
+            let fields = vec![self.field("compare", 0, CType::Int(1, false)), self.field("end", 1, node), self.field("length", 5, CType::Int(self.word, false))];
+            return Some(Record { union: false, size: 6 * word, fields });
+        }
+        if short == "list" && !old {
+            let node = self.ty("std::__detail::_List_node_base")?;
+            let fields = vec![self.field("end", 0, node), self.field("length", 2, CType::Int(self.word, false))];
+            return Some(Record { union: false, size: 3 * word, fields });
+        }
+        if tag.ends_with("_List_node_base") {
+            let link = |name, words| self.field(name, words, CType::Record(format!("struct {tag}")).pointer());
+            return Some(Record { union: false, size: 2 * word, fields: vec![link("next", 0), link("previous", 1)] });
+        }
         let column = match (self.image.abi, self.image.format) {
             (Abi::Win64, _) => 3,
             (Abi::X86, Format::Pe) => 4,
@@ -723,7 +734,8 @@ fn short_name(class: &str) -> &'static str {
         "thread" => "thread",
         "shared_ptr" | "weak_ptr" => "shared",
         c if c.ends_with("stream") => "stream",
-        "_Rb_tree_node_base" => "node",
+        "_Rb_tree" => "map",
+        "_Rb_tree_node_base" | "_List_node_base" => "node",
         _ => "object",
     }
 }

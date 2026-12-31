@@ -1899,6 +1899,7 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
             objects.push(StackObject { start, end: next + 1 });
         }
     }
+    objects.extend(texts(cx, func));
     // Structures and arrays stay whole, even when only some parts are used.
     let whole = locals.iter().filter(|l| matches!(l.t, CType::Record(_) | CType::Array(..)));
     objects.extend(whole.map(|l| StackObject { start: l.start, end: l.end }));
@@ -1964,6 +1965,42 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
         .map(|(&k, &v)| ((k / word - 1) as usize, v))
         .collect();
     (merged, params)
+}
+
+/// The texts of a library that start with the address of their own memory.
+fn texts(cx: &Context, func: &Func) -> Vec<StackObject> {
+    let Some(text) = cx.program.pack.text_object(&cx.program.image).filter(|t| t.small > t.text) else { return Vec::new() };
+    let mut out = Vec::new();
+    for b in &func.blocks {
+        // Registers that hold an address of the stack.
+        let mut held: BTreeMap<VarId, i64> = BTreeMap::new();
+        for s in &b.stmts {
+            match s {
+                Stmt::Assign(v, e, _) => {
+                    let known = match e {
+                        Expr::Stack(k) => Some(*k),
+                        Expr::Var(x) => held.get(x).copied(),
+                        _ => None,
+                    };
+                    held.remove(v);
+                    held.extend(known.map(|k| (*v, k)));
+                }
+                Stmt::Store { addr: Expr::Stack(k), value, .. } => {
+                    let start = k - text.text as i64;
+                    let value = match value {
+                        Expr::Var(v) => held.get(v).copied(),
+                        Expr::Stack(k) => Some(*k),
+                        _ => None,
+                    };
+                    if value == Some(start + text.small as i64) {
+                        out.push(StackObject { start, end: start + text.size as i64 });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// The bottom of the frame holds the arguments of each call in turn. When they
