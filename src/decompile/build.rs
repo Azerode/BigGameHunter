@@ -125,6 +125,9 @@ fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlo
     out
 }
 
+/// Name for the structures on the stack that nothing describes.
+const OBJECT: &str = "object";
+
 /// The objects of libraries that the code shows in the frame. Several can share
 /// a place.
 pub fn library_objects(program: &Program, addr: u64) -> Vec<NamedSlot> {
@@ -136,7 +139,14 @@ pub fn library_objects(program: &Program, addr: u64) -> Vec<NamedSlot> {
         let size = program.symbols.records.get(name).map_or(0, |r| r.size) as i64;
         NamedSlot { start, end: start + size, name: library.names[name].to_string(), t: CType::Record(name.clone()) }
     });
-    known.collect()
+    let own = program.structs.locals.get(&addr).into_iter().flatten().map(|(&at, name)| {
+        let start = at + above;
+        let size = program.symbols.size(&CType::Record(name.clone())) as i64;
+        NamedSlot { start, end: start + size, name: OBJECT.to_string(), t: CType::Record(name.clone()) }
+    });
+    let mut all: Vec<NamedSlot> = known.chain(own).filter(|s| s.end > s.start).collect();
+    all.sort_by_key(|s| s.start);
+    all
 }
 
 /// Those that can each have a place of their own, with different names.

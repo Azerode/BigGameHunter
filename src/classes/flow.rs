@@ -110,7 +110,7 @@ pub fn own_position(program: &Program) -> u8 {
 /// What each function of the program does with addresses, when there is
 /// something to follow.
 pub fn traces(program: &Program) -> Vec<(u64, Trace)> {
-    if program.library.names.is_empty() && program.classes.list.iter().all(|c| c.tables.is_empty()) {
+    if program.library.names.is_empty() && program.classes.list.iter().all(|c| c.tables.is_empty()) && !super::structs::wanted(program) {
         return Vec::new();
     }
     let order: Vec<u64> = program.own_functions().map(|f| f.addr).collect();
@@ -619,23 +619,23 @@ impl Follower<'_> {
 
 /// How the code uses a field.
 #[derive(Default)]
-struct Uses {
-    sizes: BTreeMap<(u8, bool), usize>,
+pub(super) struct Uses {
+    pub sizes: BTreeMap<(u8, bool), usize>,
     /// What is read where the field leads.
-    elements: BTreeSet<(u8, bool)>,
+    pub elements: BTreeSet<(u8, bool)>,
     /// Read at some distance from there.
-    beyond: bool,
+    pub beyond: bool,
     /// The type that a function of a library wants.
-    declared: Option<CType>,
+    pub declared: Option<CType>,
     /// Has the address of a function.
-    called: bool,
+    pub called: bool,
     /// Has the address of a text.
-    text: bool,
+    pub text: bool,
 }
 
 impl Uses {
     /// The type that these uses show, and how many there are.
-    fn field(&self, word: u8, held: Option<CType>) -> Option<(CType, usize)> {
+    pub fn field(&self, word: u8, held: Option<CType>) -> Option<(CType, usize)> {
         let sizes = self.sizes.iter().filter(|s| matches!(s.0 .0, 1 | 2 | 4 | 8));
         let size = sizes.max_by_key(|s| *s.1)?.0 .0;
         let of = |float: bool| self.sizes.get(&(size, float)).copied().unwrap_or(0);
@@ -659,7 +659,7 @@ impl Uses {
 }
 
 /// Leaves out the fields that share memory with others that are used more.
-fn apart(all: BTreeMap<i64, (CType, usize)>, word: u8) -> BTreeMap<i64, CType> {
+pub(super) fn apart(all: BTreeMap<i64, (CType, usize)>, word: u8) -> BTreeMap<i64, CType> {
     let mut out: Vec<(i64, CType, usize)> = Vec::new();
     for (offset, (t, count)) in all {
         let covers = out.last().is_some_and(|l| l.0 + i64::from(l.1.size(word)) > offset);

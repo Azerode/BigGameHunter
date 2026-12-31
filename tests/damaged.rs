@@ -65,9 +65,10 @@ fn damaged_files_never_crash() {
     let others = [("x86_64-w64-mingw32-gcc", "-g0"), ("i686-w64-mingw32-gcc", "-g0"), ("aarch64-linux-gnu-gcc", "-g0")];
     compilers.extend(others.into_iter().filter(|c| common::installed(c.0)));
     for (i, (c, target)) in compilers.iter().enumerate() {
-        for (name, flags) in [("switches", "-O0"), ("numbers", "-O2")] {
+        for (name, flags) in [("switches", "-O0"), ("numbers", "-O2"), ("orders", "-O2")] {
             let out = dir.join(format!("{name}{i}"));
-            let source = common::programs().into_iter().find(|p| p.ends_with(format!("{name}.c"))).unwrap();
+            let orders = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/structs/orders.c");
+            let source = common::programs().into_iter().chain([orders]).find(|p| p.ends_with(format!("{name}.c"))).unwrap();
             common::compile(c, &[flags, target, "-s"], &source, &out).unwrap();
             let out = if out.exists() { out } else { out.with_extension("exe") };
             originals.push(std::fs::read(out).unwrap());
