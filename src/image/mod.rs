@@ -328,6 +328,10 @@ pub struct Types {
     /// What the first parameter leads to, for functions of the included library
     /// that take an object, and for some calls: by the address of either.
     pub receives: BTreeMap<u64, CType>,
+    /// The objects of the included library that functions have, by where they are:
+    /// at some distance from what a parameter leads to, by position, or on the
+    /// stack from its top at the start of the function.
+    pub kept: BTreeMap<u64, BTreeMap<(Option<u8>, i64), String>>,
     /// Name for the variables of the structures of the included library.
     pub short: BTreeMap<String, &'static str>,
 }

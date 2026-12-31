@@ -21,12 +21,16 @@ const LONGEST: usize = 90;
 /// Registers to follow. The next ones are for vectors.
 const REGISTERS: usize = 32;
 
+/// Stands for the stack of the function, where parameters have their position.
+const STACK: u8 = u8::MAX;
+
 /// What a register or a place of the stack has.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Value {
     /// What the function receives, by position.
     Param(u8),
-    /// A word that this parameter leads to, or a multiple of it.
+    /// A word that this parameter leads to, or a multiple of it. `STACK` is for
+    /// those on the stack.
     Word { of: u8, at: i64, times: u64 },
     Number(u64),
     Stack(i64),
@@ -74,8 +78,10 @@ struct Reader {
     word: i64,
     registers: [Option<Value>; REGISTERS],
     stack: BTreeMap<i64, Value>,
-    /// Distance between the stack pointer and where it was at the start.
+    /// Distance between the stack pointer and where it was at the start, and the
+    /// largest one.
     top: i64,
+    lowest: i64,
 }
 
 /// Registers of the parameters. On x86, the functions of a program receive two
@@ -106,7 +112,7 @@ impl Reader {
         for (n, r) in parameters(image.abi).iter().enumerate() {
             registers[usize::from(*r)] = Some(Value::Param(n as u8));
         }
-        Reader { abi: image.abi, word: image.abi.word().into(), registers, stack: BTreeMap::new(), top: 0 }
+        Reader { abi: image.abi, word: image.abi.word().into(), registers, stack: BTreeMap::new(), top: 0, lowest: 0 }
     }
 
     /// The number of the stack pointer.
@@ -132,7 +138,12 @@ impl Reader {
     fn read(&self, base: Option<Value>, by: i64, size: u8) -> Option<Value> {
         match base? {
             Value::Param(of) if i64::from(size) == self.word => Some(Value::Word { of, at: by, times: 1 }),
-            Value::Stack(k) => self.stack.get(&k.wrapping_add(by)).copied(),
+            Value::Stack(k) => {
+                let at = k.wrapping_add(by);
+                // On x86, calls leave too much there.
+                let word = Some(Value::Word { of: STACK, at, times: 1 }).filter(|_| self.abi != Abi::X86 && i64::from(size) == self.word);
+                self.stack.get(&at).copied().or(word)
+            }
             _ => None,
         }
     }
@@ -163,9 +174,22 @@ impl Reader {
         self.stack.get(&(self.top + on_stack as i64 * self.word)).copied()
     }
 
-    /// A call takes the parameters on the stack away on x86.
+    /// The called function can change what is on the stack.
     fn leave_call(&mut self) {
         changed(self.abi).iter().for_each(|r| self.set(*r, None));
+        self.stack.retain(|_, v| matches!(v, Value::Param(_) | Value::Stack(_)));
+    }
+
+    /// Follows an instruction that is not a call, and tells which words of its
+    /// parameters it writes.
+    fn step(&mut self, i: &Insn) -> Vec<(u8, i64)> {
+        let changes = if i.word != 0 { self.arm(&arm64::decode(i.word, i.addr)) } else { self.intel(i).into_iter().collect() };
+        self.lowest = self.lowest.min(self.top);
+        if i.stops() {
+            // What comes next is from before the end of the function.
+            self.top = self.lowest;
+        }
+        changes
     }
 
     fn times(value: Option<Value>, by: u64) -> Option<Value> {
@@ -374,8 +398,7 @@ fn grower(image: &Image, f: &Function, all: &BTreeMap<u64, &Function>) -> Option
             r.leave_call();
             continue;
         }
-        let changes = if i.word != 0 { r.arm(&arm64::decode(i.word, i.addr)) } else { r.intel(&i).into_iter().collect() };
-        for (_, at) in changes.into_iter().filter(|c| c.0 == 0) {
+        for (_, at) in r.step(&i).into_iter().filter(|c| c.0 == 0) {
             if !called {
                 return None;
             }
@@ -392,6 +415,10 @@ fn grower(image: &Image, f: &Function, all: &BTreeMap<u64, &Function>) -> Option
     let both = written.iter().copied().eq([0, word]);
     both.then_some(Grower { grows, capacity_first: capacity == 0 })
 }
+
+/// Lists that a function must give back the memory of, to be the one of the
+/// library.
+const USUAL: usize = 4;
 
 /// Position of the alignment in what takes the memory, after its result, the
 /// capacity, the address and the new capacity. The size is next.
@@ -423,7 +450,10 @@ impl Named {
     fn of(e: Element) -> Named {
         let align = e.align.min(8) as u8;
         let t = if align == 1 { CType::Int(1, false) } else { CType::Int(align, true) };
-        Named { name: format!("{}_bytes", e.size), t }
+        // Most elements of this size have another alignment.
+        let usual = Element::of_size(e.size, 8) == Some(e);
+        let name = if usual { format!("{}_bytes", e.size) } else { format!("{}_bytes_by_{}", e.size, e.align) };
+        Named { name, t }
     }
 
     /// From what the source says. Only texts and numbers have a type of their
@@ -482,7 +512,7 @@ impl Shapes {
         let r = self.record("array", named.t);
         // Two types can have the same last name.
         match self.records.get(&name) {
-            Some(old) if *old != r => return self.list(e, None),
+            Some(old) if *old != r && source.is_some() => return self.list(e, None),
             _ => self.records.insert(name.clone(), r),
         };
         name
@@ -556,13 +586,29 @@ pub fn describe(image: &Image, all: &[Function], names: &BTreeMap<u64, Vec<Strin
         }
     }
     for (addr, all) in names {
-        if !found.contains_key(addr) && all.iter().all(|n| takes_text(n)) {
+        if !found.contains_key(addr) && !all.is_empty() && all.iter().all(|n| takes_text(n)) {
             found.insert(*addr, shapes.text());
         }
     }
-    for f in all.iter().filter(|f| f.calls.iter().any(|c| open.contains_key(c))) {
-        for (at, e) in calls(image, f, &open) {
+    let word = i64::from(image.abi.word());
+    let order = if first { [word, 0] } else { [0, word] };
+    let calls: Vec<(u64, Calls)> = all.iter().map(|f| (f.start, calls(image, f, &open, order))).collect();
+    let mut votes: BTreeMap<u64, usize> = BTreeMap::new();
+    for (target, _, _) in calls.iter().flat_map(|c| &c.1.free) {
+        *votes.entry(*target).or_default() += 1;
+    }
+    for (start, c) in calls {
+        for (at, e) in c.grow {
             types.receives.insert(at, CType::Record(shapes.list(e, None)).pointer());
+        }
+        let mut kept: BTreeMap<(u8, i64), Option<Element>> = BTreeMap::new();
+        for (_, place, e) in c.free.into_iter().filter(|f| votes[&f.0] >= USUAL) {
+            let known = kept.entry(place).or_insert(Some(e));
+            *known = known.filter(|k| *k == e);
+        }
+        for ((of, at), e) in kept.into_iter().filter_map(|(k, e)| Some((k, e?))) {
+            let position = Some(of).filter(|o| *o != STACK);
+            types.kept.entry(start).or_default().insert((position, at), shapes.list(e, None));
         }
     }
     for (addr, record) in found {
@@ -575,28 +621,49 @@ pub fn describe(image: &Image, all: &[Function], names: &BTreeMap<u64, Vec<Strin
     growers.into_keys().collect()
 }
 
-/// The calls that give the alignment and the size of the elements, by address.
-fn calls(image: &Image, f: &Function, open: &BTreeMap<u64, u8>) -> Vec<(u64, Element)> {
+/// What the calls of a function tell about lists.
+#[derive(Default)]
+struct Calls {
+    /// Those that give the alignment and the size of the elements, by address.
+    grow: Vec<(u64, Element)>,
+    /// Those that give the memory of a list back: the called function, where the
+    /// list is, and its elements.
+    free: Vec<(u64, (u8, i64), Element)>,
+}
+
+/// Reads the calls of a function. `address` is where a list has the address of
+/// its elements, and `capacity` how many it has room for.
+fn calls(image: &Image, f: &Function, open: &BTreeMap<u64, u8>, [address, capacity]: [i64; 2]) -> Calls {
     let mut r = Reader::new(image);
-    let mut out = Vec::new();
+    let mut out = Calls::default();
     let mut at = f.start;
     while let Some(i) = image.instruction(at).filter(|_| at < f.end) {
         at = i.end();
-        if i.name == "call" {
-            if i.target() == Some(at) {
-                r.push(None);
-                continue;
+        let leaves = i.name == "jmp" && i.target().is_none_or(|t| !(f.start..f.end).contains(&t));
+        if i.name != "call" && !leaves {
+            r.step(&i);
+            continue;
+        }
+        if i.target() == Some(at) {
+            r.push(None);
+            continue;
+        }
+        let target = i.target().or_else(|| super::code::kept_target(image, &i));
+        if let Some(p) = target.and_then(|t| open.get(&t)) {
+            if let (Some(Value::Number(align)), Some(Value::Number(size))) = (r.argument((*p).into()), r.argument(usize::from(*p) + 1)) {
+                out.grow.extend(Element::new(align, size).map(|e| (i.addr, e)));
             }
-            if let Some(p) = i.target().and_then(|t| open.get(&t)) {
-                if let (Some(Value::Number(align)), Some(Value::Number(size))) = (r.argument((*p).into()), r.argument(usize::from(*p) + 1)) {
-                    out.extend(Element::new(align, size).map(|e| (i.addr, e)));
-                }
+        }
+        let args = (r.argument(0), r.argument(1), r.argument(2));
+        if let (Some(target), (Some(Value::Word { of, at, times: 1 }), Some(Value::Word { of: f, at: t, times }), Some(Value::Number(align)))) = (target, args) {
+            let start = at.wrapping_sub(address);
+            if f == of && start == t.wrapping_sub(capacity) {
+                out.free.extend(Element::new(align, times).map(|e| (target, (of, start), e)));
             }
-            r.leave_call();
-        } else if i.word != 0 {
-            r.arm(&arm64::decode(i.word, i.addr));
-        } else {
-            r.intel(&i);
+        }
+        r.leave_call();
+        if leaves {
+            r.step(&i);
         }
     }
     out

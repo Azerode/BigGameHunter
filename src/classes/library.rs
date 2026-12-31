@@ -40,6 +40,8 @@ struct Finder<'a> {
     wanted: HashMap<&'a str, Wanted>,
     /// The parameters on the stack that functions read, for x86.
     read: HashMap<u64, u32>,
+    /// All the callers of a function must show the object that it receives.
+    sure: bool,
 }
 
 /// Finds the objects, from what each function does.
@@ -50,7 +52,7 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
     }
     let names = out.names.clone();
     let read = traces.iter().filter(|_| program.image.abi == Abi::X86).map(|(a, t)| (*a, t.read)).collect();
-    let mut f = Finder { program, names, records: &program.symbols.records, wanted: HashMap::new(), read };
+    let mut f = Finder { program, names, records: &program.symbols.records, wanted: HashMap::new(), read, sure: !program.image.told.types.short.is_empty() };
     for (_, t) in traces {
         for e in &t.events {
             let Event::Call { target: Target::Import(name), .. } = e else { continue };
@@ -71,16 +73,26 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
     }
     let start: Said<(u64, u8)> = fixed.iter().filter_map(|(k, t)| Some((*k, Some(f.object(t)?)))).collect();
     // Objects that move, in languages where this is a copy of their words, and
-    // parameters that lead to something larger.
+    // parameters that lead to something larger, or made of other parts.
     let moves = !program.image.told.types.short.is_empty();
     let moved: HashMap<u64, Copies> = traces.iter().filter(|_| moves).map(|(a, t)| (*a, Copies::read(t))).collect();
     let largest = f.records.iter().filter(|r| f.names.contains_key(r.0)).map(|r| r.1.size as i64).max().unwrap_or(0);
+    let word = i64::from(program.image.abi.word());
     let mut larger: BTreeSet<(u64, u8)> = BTreeSet::new();
     for (addr, t) in traces.iter().filter(|_| moves) {
         larger.extend(t.events.iter().filter_map(|e| match e {
-            Event::Access { place: Value::Param(n, by), .. } if *by >= largest || *by < 0 => Some((*addr, *n)),
+            Event::Access { place: Value::Param(n, by), size, .. } if !(0..largest).contains(by) || by % word != 0 || i64::from(*size) % word != 0 => Some((*addr, *n)),
             _ => None,
         }));
+    }
+    for _ in 0..if moves { ROUNDS } else { 0 } {
+        let before = larger.len();
+        for (addr, t) in traces {
+            larger.extend(passed(t).filter(|p| larger.contains(&(p.1, p.2))).map(|p| (*addr, p.0)).collect::<Vec<_>>());
+        }
+        if larger.len() == before {
+            break;
+        }
     }
     // What functions do with objects. Each round goes one call further.
     let (mut params, mut locals) = (start.clone(), Said::new());
@@ -89,6 +101,13 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
         locals.clear();
         for (addr, t) in traces {
             f.look(*addr, t, &params, &mut next, &mut locals);
+            for ((position, at), name) in program.image.told.types.kept.get(addr).into_iter().flatten() {
+                match position {
+                    Some(n) if *at == 0 => f.say(&mut next, (*addr, *n), name),
+                    None => f.say(&mut locals, (*addr, *at), name),
+                    _ => {}
+                }
+            }
             if let Some(copies) = moved.get(addr) {
                 f.copied(*addr, copies, &start, &mut next, &mut locals);
             }
@@ -126,6 +145,24 @@ pub fn find(program: &Program, traces: &[(u64, Trace)]) -> Library {
         out.locals.entry(addr).or_default().insert(at, name);
     }
     out
+}
+
+/// The parameters that a function gives as they are to another one, with the
+/// position there.
+fn passed(t: &Trace) -> impl Iterator<Item = (u8, u64, u8)> + '_ {
+    let mut target = None;
+    t.events.iter().flat_map(move |e| {
+        let mut out = Vec::new();
+        match e {
+            Event::Call { target: to, .. } => target = if let Target::Code(a) = to { Some(*a) } else { None },
+            Event::Given { args, .. } => {
+                let own = |(n, v): (usize, &Option<Value>)| if let Some(Value::Param(own, 0)) = v { Some((*own, target?, n as u8)) } else { None };
+                out.extend(args.iter().enumerate().filter_map(own));
+            }
+            _ => {}
+        }
+        out
+    })
 }
 
 /// The words that a function moves, from one place to another, and whether it is
@@ -302,11 +339,12 @@ impl Finder<'_> {
                     let Some(to) = target else { continue };
                     // On x86, the stack also has what remains of other calls.
                     let takes = |n: u8| n == 0 || self.read.get(&to).is_none_or(|read| read & 1 << n != 0);
-                    for (n, v) in args.iter().enumerate().filter_map(|(n, v)| Some((n as u8, (*v)?))).filter(|a| takes(a.0)) {
+                    for (n, v) in args.iter().enumerate().map(|(n, v)| (n as u8, *v)).filter(|a| takes(a.0)) {
                         let name = match v {
-                            Value::Param(own, 0) => params.iter().find_map(|p| p.get(&(addr, own))),
+                            Some(Value::Param(own, 0)) => params.iter().find_map(|p| p.get(&(addr, own))),
                             // Another variable shows that it is something else.
-                            Value::Stack(at) => Some(locals.get(&(addr, at)).unwrap_or(&None)),
+                            Some(Value::Stack(at)) => Some(locals.get(&(addr, at)).unwrap_or(&None)),
+                            _ if self.sure => Some(&None),
                             _ => None,
                         };
                         match name {

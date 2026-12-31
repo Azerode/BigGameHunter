@@ -139,6 +139,16 @@ fn is_table(cx: &Context, t: &CType) -> bool {
     cx.program.image.told.types.table.is_some() && matches!(t, CType::Pointer(t) if matches!(&**t, CType::Record(n) if n.contains("_methods")))
 }
 
+/// Whether a type leads to an object of the included library, that was followed
+/// from one function to the next before.
+fn is_followed(cx: &Context, t: &CType) -> bool {
+    match t {
+        CType::Record(n) => cx.program.image.told.types.short.contains_key(n),
+        CType::Pointer(t) | CType::Array(t, _) => is_followed(cx, t),
+        _ => false,
+    }
+}
+
 /// Whether a type leads to a structure.
 fn of_record(t: &CType) -> bool {
     match t {
@@ -355,6 +365,10 @@ impl Inference<'_> {
             return;
         }
         if matches!(e, Expr::Var(v) if self.not_tables.contains(v)) && is_table(self.cx, t) {
+            return;
+        }
+        // What a function receives was followed too.
+        if matches!(e, Expr::Var(v) if self.body.param_vars.contains(&Some(*v)) && self.vars[*v].declared.as_ref() != Some(t)) && is_followed(self.cx, t) {
             return;
         }
         match e {
@@ -811,7 +825,7 @@ fn collect_hints(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Sh
                 if let Expr::Call(c) = e {
                     if let Callee::Address(f) = c.callee {
                         for (i, a) in c.args.iter().enumerate() {
-                            if let Some(kind) = simple_type(a, t, body, cx).filter(|t| t.is_pointer() && !is_table(cx, t)) {
+                            if let Some(kind) = simple_type(a, t, body, cx).filter(|t| t.is_pointer() && !is_table(cx, t) && !is_followed(cx, t)) {
                                 shared.hints.entry((f, i)).or_insert(kind);
                             }
                         }
@@ -826,7 +840,7 @@ fn collect_hints(bodies: &[Body], typed: &[Typed], cx: &Context, shared: &mut Sh
 fn agreed(bodies: &[Body], typed: &[Typed], cx: &Context) -> BTreeMap<(u64, usize), Option<CType>> {
     let mut out: BTreeMap<(u64, usize), Option<CType>> = BTreeMap::new();
     let mut note = |f: u64, i: usize, t: CType| {
-        if matches!(&t, CType::Pointer(inner) if matches!(**inner, CType::Record(_))) {
+        if matches!(&t, CType::Pointer(inner) if matches!(**inner, CType::Record(_))) && !is_followed(cx, &t) {
             let known = out.entry((f, i)).or_insert_with(|| Some(t.clone()));
             if known.as_ref() != Some(&t) {
                 *known = None;
