@@ -109,8 +109,8 @@ pub struct TextObject {
     pub destructor: &'static str,
     /// That of what compares two texts.
     pub compare: Option<&'static str>,
-    /// That of what takes memory for many characters, and that of what makes a
-    /// text from characters and their number.
+    /// That of what takes memory for many characters, and the name to show for
+    /// what makes a text from characters and their number.
     pub taker: &'static str,
     pub maker: &'static str,
     /// The start of the symbols of what does it from the first one and the end.

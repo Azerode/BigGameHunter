@@ -422,7 +422,12 @@ impl Finder<'_, '_> {
 
     /// A call of a function of the library that has no result.
     pub(super) fn library(&self, symbol: &str, args: Vec<Expr>, site: u64) -> Expr {
-        let types = self.types(symbol);
+        let types = if symbol == self.text.maker {
+            let object = self.types(self.text.destructor).into_iter().take(1);
+            object.chain([CType::Char.pointer(), CType::Int(self.word, false)]).collect()
+        } else {
+            self.types(symbol)
+        };
         Expr::Call(Box::new(Call { site, callee: Callee::Import(symbol.into()), args, types, guessed_from: usize::MAX, size: 0, float: false, result: None }))
     }
 }
