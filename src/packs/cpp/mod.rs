@@ -7,6 +7,7 @@ mod itanium;
 mod library;
 mod microsoft;
 mod names;
+mod registered;
 mod visual;
 
 use super::c::CPack;
@@ -53,6 +54,9 @@ impl LanguagePack for CppPack {
         // new. Windows gives them by their address.
         image.told.pairs = image.format == Format::Elf;
         image.told.rare_pairs = image.told.pairs;
+        let (protected, apart) = registered::find(image);
+        image.protected.extend(protected);
+        image.unwind.extend(apart);
     }
 
     fn classes(&self, image: &Image) -> Vec<Class> {

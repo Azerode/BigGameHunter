@@ -1,7 +1,7 @@
 //! Tables that tell which calls are inside a `try`, and what is caught: those
 //! of GCC and Clang, and the two formats of Visual C++.
 
-use super::{itanium, microsoft, text};
+use super::{itanium, microsoft, registered, text};
 use crate::exceptions::{Catch, Exceptions, Start, Region};
 use crate::image::frames::Cursor;
 use crate::image::{Abi, Image, Protected};
@@ -17,6 +17,11 @@ pub fn read(image: &Image) -> Exceptions {
     // The same function handles exceptions in the same way everywhere.
     let mut compressed: HashMap<u64, bool> = HashMap::new();
     for p in &image.protected {
+        if image.abi == Abi::X86 && is_plain(image, p.data) {
+            out.extend(registered::regions(image, p));
+            cleaners.extend(registered::only_for_exceptions(image, p));
+            continue;
+        }
         if made_by_gcc(image, p) {
             out.extend(gnu(image, p).unwrap_or_default());
             continue;
@@ -174,10 +179,15 @@ fn described(symbol: &str) -> Option<String> {
 
 /// A `try` of Visual C++: the states of the calls that it has, and what it
 /// catches.
-struct Try {
+pub struct Try {
     low: i64,
-    high: i64,
-    catches: Vec<Catch>,
+    pub high: i64,
+    pub catches: Vec<Catch>,
+}
+
+/// What catches the exceptions of a state. Those inside come first.
+pub fn catches(tries: &[Try], state: i64) -> Vec<Catch> {
+    tries.iter().filter(|t| t.low <= state && state <= t.high).flat_map(|t| t.catches.clone()).take(MOST_ACTIONS).collect()
 }
 
 /// The state from each address on.
@@ -193,8 +203,7 @@ fn join(image: &Image, tries: &[Try], states: &States) -> Vec<Region> {
     }
     for (i, &(start, state)) in states.iter().enumerate() {
         let end = states.get(i + 1).map_or_else(|| image.protected.iter().filter(|p| p.start <= start && start <= p.end).map(|p| p.end + 1).next().unwrap_or(start), |n| n.0);
-        // Those inside come first.
-        let catches: Vec<Catch> = tries.iter().filter(|t| t.low <= state && state <= t.high).flat_map(|t| t.catches.clone()).take(MOST_ACTIONS).collect();
+        let catches = catches(tries, state);
         if !catches.is_empty() {
             out.push(Region { start: start - before, end: end.saturating_sub(before), catches, cleaning: None });
         }
@@ -217,24 +226,33 @@ fn visual_catch(image: &Image, flags: u64, description: Option<u64>, object: Opt
 }
 
 /// Whether the tables have the older format, which starts with a date.
-fn is_plain(image: &Image, info: u64) -> bool {
+pub fn is_plain(image: &Image, info: u64) -> bool {
     image.read_uint(info, 4).is_some_and(|m| (0x1993_0520..=0x1993_0522).contains(&(m & 0x1fff_ffff)))
+}
+
+/// The list of all the `try` of a function. `address` reads an address, and the
+/// description of each `catch` takes `size` bytes.
+pub fn tries(image: &Image, info: u64, size: u64, address: &dyn Fn(u64) -> Option<u64>) -> Option<Vec<Try>> {
+    let number = |at: u64| image.read_uint(at, 4);
+    let state = |at: u64| number(at).map(|v| i64::from(v as u32 as i32));
+    let mut tries = Vec::new();
+    for i in 0..number(info + 12)?.min(MOST) {
+        let at = address(info + 16)? + i * 20;
+        let mut catches = Vec::new();
+        for j in 0..number(at + 12)?.min(1000) {
+            let h = address(at + 16)? + j * size;
+            let object = state(h + 8)?;
+            catches.extend(visual_catch(image, number(h)?, address(h + 4), (object != 0).then_some(object), address(h + 12)?, Vec::new()));
+        }
+        tries.push(Try { low: state(at)?, high: state(at + 4)?, catches });
+    }
+    Some(tries)
 }
 
 fn plain(image: &Image, info: u64) -> Option<Vec<Region>> {
     let number = |at: u64| image.read_uint(at, 4);
     let state = |at: u64| number(at).map(|v| i64::from(v as u32 as i32));
-    let mut tries = Vec::new();
-    for i in 0..number(info + 12)?.min(MOST) {
-        let at = relative(image, info + 16)? + i * 20;
-        let mut catches = Vec::new();
-        for j in 0..number(at + 12)?.min(1000) {
-            let h = relative(image, at + 16)? + j * 20;
-            let object = state(h + 8)?;
-            catches.extend(visual_catch(image, number(h)?, relative(image, h + 4), (object != 0).then_some(object), relative(image, h + 12)?, Vec::new()));
-        }
-        tries.push(Try { low: state(at)?, high: state(at + 4)?, catches });
-    }
+    let tries = tries(image, info, 20, &|at| relative(image, at))?;
     if tries.is_empty() {
         return Some(Vec::new());
     }

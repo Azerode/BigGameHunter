@@ -666,6 +666,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let mut exits = Exits { first: starts.len(), list: Vec::new() };
     let apart = source.ways.values().flatten().any(|w| matches!(w.catch.place, Start::Apart { .. }));
     let kept = apart.then(|| Kept::new(func, cx, source));
+    let listed = listed(cx, source);
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
         let mut lifter = Lifter::new(func).with_image(&cx.program.image);
@@ -686,7 +687,15 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             let first = lifter.stmts.len();
             origins.push((first, insn.addr));
             lifter.compares = abi == Abi::X86 && insn.name == "sbb" && compares_next(source, insn);
+            let listing = listed.filter(|l| is_listing(insn, *l));
+            if let (Some(l), Some(k), [Operand::Mem(m), Operand::Reg(r)]) = (listing, &kept, &insn.operands[..]) {
+                // Where the stack is when the function goes on after a `catch`.
+                if m.disp - l == *LISTED.start() && !k.parts.iter().any(|p| (p.0..p.1).contains(&at)) {
+                    lifter.stmts.push(Stmt::Assign(k.registers[0].1, Expr::Var(r.num.into()), Origins::default()));
+                }
+            }
             let flow = match tail {
+                _ if listing.is_some() => Flow::Next,
                 Some(jump) => Flow::Jump(jump.target(), None),
                 None => match lifter.insn(insn) {
                     Flow::Call(None, pointer) => Flow::Call(cx.reached(insn), pointer),
@@ -874,6 +883,10 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 Flow::Return if source.detours.get(&at).is_some_and(|t| index.contains_key(t)) => {
                     // The function of a `catch` goes back to the one around it.
                     match &kept {
+                        Some(Kept { listed: Some(listed), registers: [stack, frame], .. }) => {
+                            lifter.set(stack.0, Expr::Var(stack.1));
+                            lifter.set(frame.0, Expr::bin(Bin::Add, 4, Expr::Var(frame.1), Expr::int(*listed as u64, 4)));
+                        }
                         Some(k) => k.registers.iter().for_each(|(register, value)| lifter.set(*register, Expr::Var(*value))),
                         None => lifter.move_stack(4),
                     }
@@ -963,6 +976,30 @@ struct Kept {
     registers: [(VarId, VarId); 2],
     /// The code of the `catch`, which has its own frame.
     parts: Vec<(u64, u64)>,
+    /// For x86, where the frame has what the function keeps for exceptions.
+    listed: Option<i64>,
+}
+
+/// What a function for x86 keeps in its frame for exceptions, before the place
+/// that gives the frame to a `catch`: the stack to go back to, the next function
+/// of the list, the handler, and the state.
+const LISTED: std::ops::RangeInclusive<i64> = -16..=-4;
+
+/// Where the frame of a function for x86 has it.
+fn listed(cx: &Context, source: &Function) -> Option<i64> {
+    let image = &cx.program.image;
+    let protected = image.protected.iter().find(|p| p.start == source.addr);
+    protected.filter(|_| image.abi == Abi::X86).and_then(|p| p.frame).map(|f| -i64::from(f.1))
+}
+
+/// Whether an instruction only puts the function in the list of those that
+/// receive exceptions, takes it out, or changes the state.
+fn is_listing(insn: &Insn, listed: i64) -> bool {
+    let own = |o: &Operand| match o {
+        Operand::Mem(m) => m.segment == Some(4) && m.base.is_none() && m.index.is_none() && m.disp == 0 || m.base == Some(RBP) && m.index.is_none() && m.segment.is_none() && LISTED.contains(&(m.disp - listed)),
+        _ => false,
+    };
+    matches!(insn.name, "mov" | "lea" | "and" | "or") && insn.operands.iter().any(own)
 }
 
 impl Kept {
@@ -972,7 +1009,7 @@ impl Kept {
         let mut keep = |n| func.new_var(word, Origin::StackSlot(i64::MIN + n));
         let frame = if cx.program.image.abi.is_arm64() { 29 } else { RBP.into() };
         let parts = source.ways.values().flatten().filter_map(|w| cx.program.part_at(w.start)).collect();
-        Kept { entry: keep(0), registers: [(RSP.into(), keep(1)), (frame, keep(2))], parts }
+        Kept { entry: keep(0), registers: [(RSP.into(), keep(1)), (frame, keep(2))], parts, listed: listed(cx, source) }
     }
 
     fn of(&self, register: VarId) -> VarId {
@@ -1018,11 +1055,15 @@ impl<'a> Exits<'a> {
             if let (Start::Apart { .. }, Some(kept)) = (&w.catch.place, kept) {
                 // The code that throws can itself be in a `catch`.
                 if !kept.parts.iter().any(|p| (p.0..p.1).contains(&call.addr)) {
-                    lifter.stmts.extend(kept.registers.iter().map(|(register, value)| Stmt::Assign(*value, Expr::Var(*register), Origins::default())));
+                    // Functions for x86 say themselves where the stack is then.
+                    let changed = usize::from(kept.listed.is_some());
+                    lifter.stmts.extend(kept.registers[changed..].iter().map(|(register, value)| Stmt::Assign(*value, Expr::Var(*register), Origins::default())));
                 }
                 let frame = image.protected.iter().find(|p| p.start == source.addr).and_then(|p| p.frame);
                 let (register, before) = frame.unwrap_or((RSP, 0));
-                let (second, start) = if image.abi.is_arm64() {
+                let (second, start) = if image.abi == Abi::X86 {
+                    (RBP.into(), Expr::bin(Bin::Sub, 4, Expr::Var(kept.of(register.into())), Expr::int(before.into(), 4)))
+                } else if image.abi.is_arm64() {
                     (1, Expr::Var(kept.entry))
                 } else {
                     (RDX.into(), Expr::bin(Bin::Sub, 8, Expr::Var(kept.of(register.into())), Expr::int(before.into(), 8)))
@@ -1048,7 +1089,11 @@ impl<'a> Exits<'a> {
             match &w.catch.place {
                 Start::Shared { .. } => stmts.push(Stmt::Assign(register, Expr::Var(object), Origins::default())),
                 Start::Apart { object: Some(at), copied, .. } => {
-                    let second = Expr::Var(if image.abi.is_arm64() { 1 } else { RDX.into() });
+                    let second = Expr::Var(match image.abi {
+                        Abi::X86 => RBP.into(),
+                        abi if abi.is_arm64() => 1,
+                        _ => RDX.into(),
+                    });
                     let addr = Expr::bin(Bin::Add, word, second, Expr::int(*at as u64, word));
                     // Only numbers and addresses are known here with their size.
                     let known = w.catch.what.as_ref().and_then(|t| cx.caught(t));
