@@ -861,6 +861,15 @@ const AT_ONCE: usize = 256;
 /// Infers the types of some functions, each with what those before it show. They
 /// are all read at once, then again when one of them changed what they asked.
 fn infer_group(group: &[Body], cx: &Context, shared: &mut Shared, typed: &mut Vec<Typed>) {
+    let size: usize = group.iter().map(|b| cx.program.functions[&b.addr].code.len()).sum();
+    if size < super::SMALL {
+        for body in group {
+            let t = infer(body, cx, shared);
+            shared.learn(body, &t, cx, &mut BTreeSet::new());
+            typed.push(t);
+        }
+        return;
+    }
     let all: Vec<u64> = (0..group.len() as u64).collect();
     let known = &*shared;
     let found = super::in_parallel(&all, |i| {

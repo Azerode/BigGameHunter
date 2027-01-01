@@ -510,7 +510,7 @@ impl<'a> Decompiler<'a> {
             }
             if round == 0 {
                 progress::RESULTS.start();
-                let again = in_parallel(&order, |addr| {
+                let again = spread(program, &order, |addr| {
                     progress::RESULTS.step(order.len());
                     analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied(), &[]).1
                 });
@@ -530,7 +530,7 @@ impl<'a> Decompiler<'a> {
         }
         let own: Vec<u64> = order.iter().copied().filter(|a| !program.functions[a].library).collect();
         progress::BODIES.start();
-        let bodies = in_parallel(&own, |addr| {
+        let bodies = spread(program, &own, |addr| {
             progress::BODIES.step(own.len());
             body(&cx, addr, &[])
         });
@@ -559,7 +559,7 @@ impl<'a> Decompiler<'a> {
         let mut partial = wanted.partial.clone();
         loop {
             let addresses: Vec<u64> = partial.iter().map(|p| p.function).collect();
-            let cut = in_parallel(&addresses, |addr| {
+            let cut = spread(self.cx.program, &addresses, |addr| {
                 let known = partial.iter().find(|p| p.function == addr)?;
                 let mut b = body(&self.cx, addr, &known.values);
                 b.part = Some(known.reason.clone());
@@ -822,6 +822,14 @@ pub(crate) fn in_parallel<T: Send>(order: &[u64], work: impl Fn(u64) -> T + Sync
     let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
     results.sort_by_key(|r| r.0);
     results.into_iter().map(|r| r.1).collect()
+}
+
+/// The same for functions of the program. Little code is read on one processor:
+/// each wait for the other threads would take longer, when the computer is busy.
+pub(crate) fn spread<T: Send>(program: &Program, order: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<Option<T>> {
+    const LITTLE: usize = 4_000;
+    let size: usize = order.iter().map(|a| program.functions.get(a).map_or(0, |f| f.code.len())).sum();
+    if size < LITTLE { one_by_one(order, work) } else { in_parallel(order, work) }
 }
 
 /// The same on one processor. Threads must wait for each other at the end, which

@@ -114,7 +114,7 @@ pub fn asked(cx: &Context) -> BTreeMap<u64, BTreeSet<usize>> {
         calls.filter_map(look).collect::<Vec<_>>()
     };
     let mut out: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
-    for (callee, read) in super::in_parallel(&order, one).into_iter().flatten().flatten() {
+    for (callee, read) in super::spread(cx.program, &order, one).into_iter().flatten().flatten() {
         out.entry(program.behind(callee).unwrap_or(callee)).or_default().extend(read);
     }
     out
