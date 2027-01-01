@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 31 December 2026, with the analysis process of Windows, cut off from files and the network. Before it, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 1 January 2027, with the functions that had a value or an instruction missing, four to ten times fewer. Before it, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -37,7 +37,8 @@ Priorities:
 ### Known weaknesses
 
 - [ ] **P3** On Windows, the analysis process can still open files on a disk without permissions, such as a USB stick in FAT32 or exFAT. With Wine, it cannot be isolated, so `--no-isolation` is needed
-- [ ] **P1** About 3 to 4% of the functions of optimised programs have a value or an instruction that is not recovered (1% on ARM64 Linux). They say so
+- [ ] **P2** Up to 1% of the functions of optimised programs still have a value or an instruction that is not recovered: 0.7% in SQLite and Lua for 32 bits, 0 to 0.7% for 64 bits. They say so. What remains is mostly results that only some ways out of a function give, and small structures returned in two registers
+- [ ] **P3** `long double` is read as `double`, without its extra digits. On ARM64 Linux, its operations are calls to functions of the compiler such as `__multf3`, without their values
 - [ ] **P2** Assignments of whole structures appear as several moves, each of a few bytes
 - [ ] **P2** 9 to 17% of the functions of optimised programs still use `goto`
 - [ ] **P2** Functions that nothing refers to are not found when the program has no symbols and no table for exceptions
