@@ -5,6 +5,7 @@ use crate::ctype::{CType, Prototype};
 use crate::image::Image;
 use crate::objects::{reference, variant, Action, Class, Meaning, Member, Objects};
 use crate::packs::Phrase;
+use crate::typelib::identifier;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -165,19 +166,6 @@ pub fn objects() -> Objects {
     }
     all.unnamed = all.named("Global");
     all
-}
-
-/// Reads an identifier in its usual form, as the programs keep it.
-pub fn identifier(text: &str) -> Option<[u8; 16]> {
-    let digits: String = text.chars().filter(|c| *c != '-').collect();
-    let mut out = [0; 16];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(digits.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    out[..4].reverse();
-    out[4..6].reverse();
-    out[6..8].reverse();
-    Some(out)
 }
 
 #[cfg(test)]

@@ -126,6 +126,11 @@ pub struct Class {
     pub name: String,
     /// By their place in the table of the object.
     pub members: BTreeMap<u32, Member>,
+    /// By the number that the code uses when it only knows the object when it
+    /// runs.
+    pub numbers: BTreeMap<i32, Member>,
+    /// Variables with a name, by their distance from the start of an object.
+    pub fields: BTreeMap<i64, (String, CType)>,
 }
 
 /// A function of the author, as the program describes it.
@@ -148,6 +153,11 @@ pub struct Objects {
     /// Classes of the project by the address of what describes them.
     pub descriptions: BTreeMap<u64, usize>,
     pub functions: BTreeMap<u64, Described>,
+    /// Classes of libraries by their full name, such as `Library.Class`.
+    pub kinds: BTreeMap<String, usize>,
+    /// Members that have the same number in all the classes that have them: their
+    /// name, and whether they are methods.
+    pub shared: BTreeMap<i32, (&'static str, bool)>,
     /// The class whose members the source uses without naming an object.
     pub unnamed: Option<usize>,
 }

@@ -190,6 +190,8 @@ f8 LinkMode short
 200 DataMember text
 208 DataFormat object
 204 SetFocus()
+21c Refresh()
+224 Move(float,variant,variant,variant)
 
 [33ad4ee9-6699-11cf-b70c-00aa0060d393 Frame]
 48 Name text
@@ -273,6 +275,7 @@ f8 DragMode short
 190 Style short
 198 CausesValidation truth
 1a4 SetFocus()
+1b4 Move(float,variant,variant,variant)
 
 [33ad4ef9-6699-11cf-b70c-00aa0060d393 CheckBox]
 48 Name text
@@ -486,6 +489,7 @@ f8 Text text
 1f8 DataFormat object
 1e8 Clear()
 1ec AddItem(text,variant)
+204 Move(float,variant,variant,variant)
 
 [33ad4f29-6699-11cf-b70c-00aa0060d393 Timer]
 48 Name text
@@ -573,6 +577,8 @@ f8 ScaleTop float
 2c4 Cls()
 2e4 TextWidth(text) float
 2e8 TextHeight(text) float
+2a8 SetFocus()
+2c8 Line(short,float,float,float,float,int)
 
 [33ad4f69-6699-11cf-b70c-00aa0060d393 Menu]
 48 Name text
@@ -625,8 +631,9 @@ f8 Container object
 60 Fonts[short] text
 70 ActiveControl object
 78 MousePointer short
-88 TwipsPerPixelX float
 98 Width float
+80 TwipsPerPixelX float
+88 TwipsPerPixelY float
 
 [33ad4f49-6699-11cf-b70c-00aa0060d393 Clipboard]
 50 Clear()

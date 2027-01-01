@@ -67,7 +67,9 @@ Options:
   --depth N           `export` follows N calls, and only declares what is further
   --part-size N       characters in each part of `export --for-ai` (default 40000)
   --symbols FILE      separate symbols of this program (.pdb or .debug); found by
-                      themselves when they are next to it under the same name
+                      themselves when they are next to it under the same name.
+                      For Visual Basic 6, a control or a library that it uses
+                      (.ocx, .dll, .tlb, .olb), also found next to it
   --signatures FILE   recognise one more library, from a file that `bgh signatures`
                       made; can be repeated
   --project FILE      apply the names, types and comments of a project
@@ -290,6 +292,27 @@ fn symbols_beside(file: &Path, limits: &Limits) -> Option<PathBuf> {
     places.into_iter().find(|p| p != file && fits(p))
 }
 
+/// The files next to a program that have a type library, for programs that take
+/// names from them. The analysis keeps the ones that the program uses.
+fn types_beside(file: &Path, program: &[u8]) -> Vec<Vec<u8>> {
+    /// Bytes to read at most, in a folder that can have thousands of files.
+    const MOST: u64 = 128 << 20;
+    const ENDS: [&str; 4] = ["ocx", "tlb", "olb", "dll"];
+    if !bgh::packs::uses_type_libraries(program) {
+        return Vec::new();
+    }
+    let folder = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mentioned = bgh::typelib::mentioned(program);
+    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut found: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    found.retain(|p| p != file && p.extension().is_some_and(|e| ENDS.iter().any(|end| e.eq_ignore_ascii_case(end))));
+    found.sort_by_key(|p| (!mentioned.contains(&name(p)), name(p)));
+    let mut left = MOST;
+    let sizes = found.into_iter().filter_map(|p| Some((std::fs::metadata(&p).ok().filter(|m| m.is_file())?.len(), p)));
+    let fits = sizes.take_while(|(size, _)| left.checked_sub(*size).map(|l| left = l).is_some());
+    fits.filter_map(|(_, p)| std::fs::read(p).ok()).filter(|f| bgh::typelib::is_inside(f)).collect()
+}
+
 /// Puts the files one after the other, and completes the request with what they
 /// are. Also returns a warning.
 fn gather(options: &mut Options) -> Result<(Vec<u8>, Option<String>), String> {
@@ -312,10 +335,15 @@ fn gather(options: &mut Options) -> Result<(Vec<u8>, Option<String>), String> {
             (None, Some(found)) => read(found).ok().map(|s| (commands::BESIDE, s)),
             _ => None,
         };
+        let types = types_beside(file, &input);
         // The worker receives all files, one after the other.
         if let Some((how, symbols)) = symbols {
             options.request.extend([how.to_string(), symbols.len().to_string()]);
             input.extend(symbols);
+        }
+        for library in types {
+            options.request.extend([commands::TYPES.to_string(), library.len().to_string()]);
+            input.extend(library);
         }
     }
     if let Some(name) = options.file.as_ref().and_then(|f| f.file_name()).filter(|_| options.request.iter().any(|r| r == "--for-ai")) {

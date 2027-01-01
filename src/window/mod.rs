@@ -844,7 +844,7 @@ impl App {
                 let end = file.extension().unwrap_or_default().to_ascii_lowercase();
                 let purpose = match end.to_str() {
                     Some("bgh") => Purpose::Project,
-                    Some("pdb" | "debug") if self.document.is_some() => Purpose::Symbols,
+                    Some("pdb" | "debug" | "tlb" | "olb") if self.document.is_some() => Purpose::Symbols,
                     Some("sig") if self.document.is_some() => Purpose::Signatures,
                     _ => Purpose::Program,
                 };

@@ -34,7 +34,7 @@ impl Purpose {
     /// The usual files, and the ends of their names.
     fn usual(self) -> Option<(&'static str, &'static [&'static str])> {
         match self {
-            Purpose::Symbols => Some(("Symbols (.pdb, .debug)", &["pdb", "debug", "dbg"])),
+            Purpose::Symbols => Some(("Symbols (.pdb, .debug) and type libraries (.ocx, .tlb, .olb, .dll)", &["pdb", "debug", "dbg", "ocx", "tlb", "olb", "dll"])),
             Purpose::Signatures => Some(("Signatures (.sig)", &["sig"])),
             _ => None,
         }

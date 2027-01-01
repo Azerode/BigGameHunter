@@ -155,6 +155,12 @@ pub trait LanguagePack: Sync {
     /// Estimates whether the program uses this language.
     fn detect(&self, image: &Image) -> Detection;
 
+    /// Whether programs of this language, such as this file, take their names from
+    /// the type libraries of other files.
+    fn uses_type_libraries(&self, _file: &[u8]) -> bool {
+        false
+    }
+
     /// Adds to the image what the tables of the language say: how functions call
     /// each other, their names, their texts. Comes before everything else.
     fn prepare(&self, _image: &mut Image) {}
@@ -504,6 +510,11 @@ static PLAIN: &dyn LanguagePack = &c::CPack;
 
 pub fn all() -> &'static [&'static dyn LanguagePack] {
     PACKS
+}
+
+/// Whether the files next to a program can give it names.
+pub fn uses_type_libraries(file: &[u8]) -> bool {
+    PACKS.iter().any(|p| p.uses_type_libraries(file))
 }
 
 /// The pack with the best detection score. One that crashes does not count.

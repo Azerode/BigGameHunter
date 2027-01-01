@@ -3,6 +3,7 @@
 
 mod events;
 mod form;
+mod libraries;
 mod members;
 mod project;
 mod reader;
@@ -34,6 +35,10 @@ impl LanguagePack for Vb6Pack {
         let mut evidence = vec!["has the tables of a Visual Basic project".to_string()];
         evidence.extend(runtime.map(|l| format!("uses the Visual Basic library {l}")));
         Detection { score: if runtime.is_some() { 100 } else { 70 }, evidence }
+    }
+
+    fn uses_type_libraries(&self, file: &[u8]) -> bool {
+        file.starts_with(b"MZ") && file.windows(project::MAGIC.len()).any(|w| w == project::MAGIC)
     }
 
     fn outline(&self, image: &Image) -> Option<Outline> {

@@ -3,6 +3,7 @@
 
 pub mod baml;
 pub mod forms;
+pub mod typelib;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

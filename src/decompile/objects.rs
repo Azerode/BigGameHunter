@@ -41,8 +41,8 @@ impl Site {
 
     pub fn callee(&self) -> Callee {
         match &self.member {
-            Some(m) => Callee::Member { name: m.name.clone(), action: m.action, function: m.function },
-            None => Callee::Member { name: format!("method_{:x}", self.place), action: Action::Call, function: None },
+            Some(m) => Callee::Member { name: m.name.clone(), action: m.action, function: m.function, number: None },
+            None => Callee::Member { name: format!("method_{:x}", self.place), action: Action::Call, function: None, number: None },
         }
     }
 }
@@ -769,8 +769,8 @@ impl Written<'_, '_, '_> {
             call.args.remove(0);
             call.types.remove(0);
             call.callee = match member.action {
-                Action::Get => Callee::Member { name: member.name.clone(), action: Action::Name, function: None },
-                _ => Callee::Member { name: member.name.clone(), action: Action::Function, function: None },
+                Action::Get => Callee::Member { name: member.name.clone(), action: Action::Name, function: None, number: None },
+                _ => Callee::Member { name: member.name.clone(), action: Action::Function, function: None, number: None },
             };
         }
         call.guessed_from = call.args.len();
@@ -832,7 +832,7 @@ impl Written<'_, '_, '_> {
             Meaning::New | Meaning::Create => {
                 let found = class(call.args.first()).and_then(|(o, addr)| o.described(image, addr).map(|c| (o, c)));
                 let (Some((objects, c)), to) = (found, call.args.get(1).cloned()) else { return self.keep(call) };
-                call.callee = Callee::Member { name: objects.classes[c].name.clone(), action: Action::New, function: None };
+                call.callee = Callee::Member { name: objects.classes[c].name.clone(), action: Action::New, function: None, number: None };
                 (call.args, call.types, call.guessed_from) = (Vec::new(), Vec::new(), 0);
                 let t = objects.reference(c);
                 match to.filter(|_| meaning == Meaning::Create) {
@@ -859,7 +859,7 @@ impl Written<'_, '_, '_> {
                 }
                 call.guessed_from = call.args.len();
                 if !symbol.is_empty() {
-                    call.callee = Callee::Member { name: symbol.to_string(), action: Action::Operator, function: None };
+                    call.callee = Callee::Member { name: symbol.to_string(), action: Action::Operator, function: None, number: None };
                     call.result = to.is_none().then_some(CType::Truth(4));
                 }
                 match to {
@@ -912,21 +912,24 @@ impl Written<'_, '_, '_> {
             }
             Meaning::Index => {
                 let to = call.args.first().cloned();
-                call.callee = Callee::Member { name: String::new(), action: Action::Get, function: None };
+                call.callee = Callee::Member { name: String::new(), action: Action::Get, function: None, number: None };
                 self.late(call, 1, None, to);
             }
             Meaning::Call(object) | Meaning::Put(object) => {
                 let to = object.checked_sub(1).and_then(|i| call.args.get(i).cloned());
                 let name = match call.args.get(object + 1) {
-                    Some(Expr::Addr(a) | Expr::Const(a, _)) => name_at(image, *a).or(Some(format!("member_{:x}", *a as u32))),
+                    Some(Expr::Addr(a) | Expr::Const(a, _)) => Some(match name_at(image, *a) {
+                        Some(name) => (name, None),
+                        None => (format!("member_{:x}", *a as u32), Some(*a as u32 as i32)),
+                    }),
                     _ => None,
                 };
-                let Some(name) = name else {
+                let Some((name, number)) = name else {
                     self.values(&mut call, object.checked_sub(1));
                     return self.keep(call);
                 };
                 let action = if meaning == Meaning::Put(object) { Action::Put } else { Action::Call };
-                call.callee = Callee::Member { name, action, function: None };
+                call.callee = Callee::Member { name, action, function: None, number };
                 self.late(call, object, Some(object + 1), to);
             }
             Meaning::Raise => {
@@ -934,7 +937,7 @@ impl Written<'_, '_, '_> {
                     Some(Expr::Const(id, _)) => format!("event_{id:x}"),
                     _ => return self.keep(call),
                 };
-                call.callee = Callee::Member { name, action: Action::Raise, function: None };
+                call.callee = Callee::Member { name, action: Action::Raise, function: None, number: None };
                 self.late(call, 0, Some(1), None);
             }
         }

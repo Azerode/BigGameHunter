@@ -160,6 +160,7 @@ pub fn load(bytes: &[u8]) -> Result<(Image, Vec<u8>), LoadError> {
         dotnet: None,
         resources: Default::default(),
         texts: BTreeMap::new(),
+        types: Vec::new(),
         told: Default::default(),
     };
 

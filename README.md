@@ -86,6 +86,8 @@ bgh project new app.exe --out app.bgh    keep names, types and comments in a fil
 
 When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused. For .NET programs, they give the names of the local variables.
 
+A VB6 program does not contain the names of what it calls in the controls and libraries of other makers. BigGameHunter knows the most common ones, and reads the others from their own files: put the `.ocx`, `.dll`, `.tlb` or `.olb` next to the program, or give one with `--symbols FILE`.
+
 A program can include whole libraries. BigGameHunter recognises the functions of common C libraries, names them and hides them, so that only the program's own code is left. `--all` shows them. To recognise another library, make its signatures once from its `.a` or `.lib` file, then add `--signatures lua.sig` to any command.
 
 Each line of C knows the instructions that it comes from. `bgh decompile app.exe --asm` writes them under it:

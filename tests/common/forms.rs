@@ -123,7 +123,7 @@ enum Code<'a> {
 }
 
 /// Functions of the runtime, with their number.
-const LIBRARY: [(&str, u32); 18] = [
+const LIBRARY: [(&str, u32); 19] = [
     ("start", 100),
     ("FpI4", 125),
     ("FreeObj", 129),
@@ -137,6 +137,7 @@ const LIBRARY: [(&str, u32); 18] = [
     ("FreeStrList", 244),
     ("ExitProc", 223),
     ("HresultCheckObj", 258),
+    ("LateIdSt", 290),
     ("LateMemSt", 323),
     ("ObjSet", 349),
     ("OnError", 352),
@@ -196,6 +197,55 @@ fn form() -> Vec<u8> {
     ];
     out.extend(parts.concat());
     out
+}
+
+/// An identifier, by its first number and the 12 bytes after it.
+fn identifier(w: &mut Writer, name: &str, first: u32, rest: [u32; 3]) {
+    w.table(name, 16, &[(0, Value::Long(first)), (4, Value::Long(rest[0])), (8, Value::Long(rest[1])), (12, Value::Long(rest[2]))]);
+}
+
+/// The classes that other makers wrote: one from a file that comes with the
+/// program, and a list of Windows, for which the compiler made an identifier.
+fn others(w: &mut Writer) {
+    const LIST: [u32; 3] = [0x11d1_858b, 0xc000_6ab1, 0x2836_28f0];
+    identifier(w, "Gauge", super::typelib::GAUGE[0], [super::typelib::GAUGE[1], super::typelib::GAUGE[2], super::typelib::GAUGE[3]]);
+    w.table("kind of other", 8, &[(4, Value::At("Gauge"))]);
+    identifier(w, "ListView", 0x1234_5678, [1, 2, 3]);
+    w.table("kind of list", 8, &[(4, Value::At("ListView"))]);
+    let mut control = vec![(0, Value::Long(0xa0)), (0x2c, Value::Long(0x88)), (0x58, Value::Long(0xbdd1_f049)), (0x78, Value::Long(0x1234_5678))];
+    control.extend((1..4).map(|i| (0x78 + 4 * i, Value::Long(i as u32))));
+    control.extend(LIST.iter().enumerate().map(|(i, n)| (0x5c + 4 * i, Value::Long(*n))));
+    let name = b"MSComctlLib.ListView";
+    control.extend(name.chunks(4).enumerate().map(|(i, c)| (0x88 + 4 * i, Value::Long(u32::from_le_bytes(c.try_into().unwrap())))));
+    w.table("controls of others", 0xa0, &control);
+}
+
+/// What a menu does with the objects of other makers. Its source:
+///
+/// ```text
+/// other.Level = 5
+/// other.Zero = 3
+/// list.Refresh
+/// watched.Start ' of an unknown class: Private WithEvents watched As Clock
+/// ```
+fn menu(w: &mut Writer) {
+    use Code::{Bytes, Library};
+    let code = [
+        // push ebp; mov ebp, esp; push esi; mov esi, [ebp+8]
+        Bytes(&[0x55, 0x8b, 0xec, 0x56, 0x8b, 0x75, 8]),
+        // mov eax, [esi+0x3c]; push 5; push eax; mov ecx, [eax]; call [ecx+0x20]
+        Bytes(&[0x8b, 0x46, 0x3c, 0x6a, 5, 0x50, 0x8b, 0x08, 0xff, 0x51, 0x20]),
+        // sub esp, 16; mov ecx, esp; mov [ecx], 2; mov [ecx+8], 3; push 7; push [esi+0x3c]
+        Bytes(&[0x83, 0xec, 16, 0x8b, 0xcc, 0xc7, 0x01, 2, 0, 0, 0, 0xc7, 0x41, 8, 3, 0, 0, 0, 0x6a, 7, 0xff, 0x76, 0x3c]),
+        Library("LateIdSt"),
+        // mov eax, [esi+0x40]; push eax; mov ecx, [eax]; call [ecx+0x11c]
+        Bytes(&[0x8b, 0x46, 0x40, 0x50, 0x8b, 0x08, 0xff, 0x91, 0x1c, 1, 0, 0]),
+        // mov eax, [esi+0x44]; push eax; mov ecx, [eax]; call [ecx+0x1c]
+        Bytes(&[0x8b, 0x46, 0x44, 0x50, 0x8b, 0x08, 0xff, 0x51, 0x1c]),
+        // xor eax, eax; pop esi; pop ebp; ret 4
+        Bytes(&[0x33, 0xc0, 0x5e, 0x5d, 0xc2, 4, 0]),
+    ];
+    w.code("frmMain_mnuOpen_Click", &code);
 }
 
 /// A control in the tables of its object, with the function of each event.
@@ -401,11 +451,12 @@ fn loops(w: &mut Writer) {
 pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     use Value::{At, Long, Short, Text};
     let mut w = Writer::default();
-    for text in ["Accounts", "frmMain", "modTools", "Counter", "Form", "cmdGo", "optKind", "mnuOpen", "Total", "Value", "MSVBVM60.DLL"] {
+    for text in ["Accounts", "frmMain", "modTools", "Counter", "Form", "cmdGo", "optKind", "mnuOpen", "Total", "Value", "count", "other", "list", "watched", "MSVBVM60.DLL"] {
         w.text(text);
     }
 
     constants(&mut w);
+    others(&mut w);
 
     // The code: push ebp; mov ebp, esp ... pop ebp; ret n
     const ENTER: Code = Code::Bytes(&[0x55, 0x8b, 0xec]);
@@ -415,7 +466,7 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     w.code("frmMain_cmdGo_Click", &[ENTER, Code::Bytes(&[0x6a, 7]), Code::Call("helper"), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(1))]);
     w.code("frmMain_Form_Load", &[ENTER, Code::Bytes(&store(1)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(1))]);
     w.code("frmMain_optKind_Click", &[ENTER, Code::Bytes(&store(2)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
-    w.code("frmMain_mnuOpen_Click", &[ENTER, Code::Bytes(&store(3)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(1))]);
+    menu(&mut w);
     w.code("frmMain_Total", &[ENTER, Code::Bytes(&store(4)), Code::Bytes(&[0x33, 0xc0]), Code::Bytes(&leave(2))]);
     method(&mut w);
     w.code("modTools_Main", &[ENTER, Code::Bytes(&[0x6a, 9]), Code::Call("helper"), Code::Bytes(&[0x6a, 5]), Code::Call("loops"), Code::Bytes(&[0x5d, 0xc3])]);
@@ -454,7 +505,10 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
         let row = 0x28 * i;
         rows.extend([(row + 2, Short(c.2)), (row + 8, At(id)), (row + 0x18, At(sink)), (row + 0x20, Text(c.0))]);
     }
-    w.table("frmMain.controls", 0x28 * controls.len(), &rows);
+    // A variable that receives events, with the place of what listens.
+    let row = 0x28 * controls.len();
+    rows.extend([(row, Short(0xe)), (row + 4, Long(0x48)), (row + 0x20, Text("watched"))]);
+    w.table("frmMain.controls", row + 0x28, &rows);
 
     // The names of what is public, and the place of each one in its object.
     w.table("frmMain.names", 4, &[(0, Text("Total"))]);
@@ -464,14 +518,19 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     w.table("get Value", 0x20, &[(0, Short(1)), (2, Short(0x1c))]);
     w.table("let Value", 0x24, &[(0, Short(6)), (2, Short(0x20)), (0x20, Long(0x800))]);
     w.addresses("Counter.types", &["get Value", "let Value"]);
-    w.table("frmMain.private", 0x40, &[(0x18, At("frmMain.types"))]);
+    // Its public variables: the two places that read and change each one.
+    w.table("count", 0x20, &[(0, Text("count")), (0xc, Long(0x6003_0000)), (0x12, Short(0x700)), (0x14, Long(0x34)), (0x18, Long(8))]);
+    w.table("other", 0x20, &[(0, Text("other")), (0xc, Long(0x6003_0001)), (0x12, Short(0x708)), (0x14, Long(0x3c)), (0x18, Long(0x1c)), (0x1c, At("kind of other"))]);
+    w.table("list", 0x20, &[(0, Text("list")), (0xc, Long(0x6003_0002)), (0x12, Short(0x714)), (0x14, Long(0x40)), (0x18, Long(0x1c)), (0x1c, At("kind of list"))]);
+    w.addresses("frmMain.variables", &["count", "other", "list"]);
+    w.table("frmMain.private", 0x40, &[(0x10, Short(3)), (0x18, At("frmMain.types")), (0x20, At("frmMain.variables"))]);
     w.table("Counter.private", 0x40, &[(0x18, At("Counter.types"))]);
 
     const MORE: usize = 0x38;
     w.table(
         "frmMain.info",
         0x80,
-        &[(0xc, At("frmMain.private")), (MORE + 0x20, Long(4)), (MORE + 0x24, At("frmMain.controls")), (MORE + 0x28, Short(6)), (MORE + 0x30, At("frmMain.links"))],
+        &[(0xc, At("frmMain.private")), (MORE + 0x20, Long(5)), (MORE + 0x24, At("frmMain.controls")), (MORE + 0x28, Short(6)), (MORE + 0x30, At("frmMain.links"))],
     );
     w.table("modTools.info", 0x38, &[(0xc, Long(u32::MAX))]);
     w.table("Counter.info", 0x80, &[(0xc, At("Counter.private")), (MORE + 0x28, Short(3)), (MORE + 0x30, At("Counter.links"))]);
@@ -492,7 +551,7 @@ pub fn program(native: bool) -> (Vec<u8>, BTreeMap<String, u32>) {
     w.at("form data");
     w.bytes.extend(&form);
     w.table("forms", 0x50, &[(0, Long(0x50)), (0x40, Long(form.len() as u32)), (0x48, At("form data"))]);
-    w.table("header", 0x80, &[(0, Long(u32::from_le_bytes(*b"VB5!"))), (0x2c, At("modTools_Main")), (0x30, At("project")), (0x44, Short(1)), (0x4c, At("forms"))]);
+    w.table("header", 0x80, &[(0, Long(u32::from_le_bytes(*b"VB5!"))), (0x2c, At("modTools_Main")), (0x30, At("project")), (0x44, Short(1)), (0x46, Short(1)), (0x4c, At("forms")), (0x50, At("controls of others"))]);
 
     // The only import is the runtime, which never comes back to the program.
     w.code("runtime", &[Code::Bytes(&[0xff, 0x25])]);

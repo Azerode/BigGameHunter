@@ -405,7 +405,7 @@ rtcDoEvents 598 DoEvents std int -
 rtcEndOfFile 571 EOF std short short
 rtcEnvironBstr 667 Environ std text variant*
 rtcEnvironVar 666 Environ std void variant*,variant* into:0:16
-rtcErrObj 685 Err c object -
+rtcErrObj 685 Err c Err -
 rtcExp 586 Exp std double double
 rtcFileAttributes 555 FileAttr std int short,short
 rtcFileCopy 576 FileCopy std void text,text

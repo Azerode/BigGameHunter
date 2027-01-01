@@ -224,6 +224,8 @@ pub struct Image {
     /// Constant texts of two bytes per character that the code uses, when only
     /// the language of the program tells where they are.
     pub texts: BTreeMap<u64, String>,
+    /// The type libraries that the user gave with the program.
+    pub types: Vec<crate::typelib::Library>,
     /// What the pack of the language found in the tables of the program.
     pub told: Told,
 }
