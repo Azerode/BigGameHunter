@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 1 January 2027, with three times fewer `goto` in C#. Before it, shorter checks on GitHub for each pull request, the libraries inside a program, now apart from its own code in the map of features, very large programs: faster, with less memory, and a percentage while they are read, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 1 January 2027, with the classes of Free Pascal and their virtual calls. Before it, three times fewer `goto` in C#, shorter checks on GitHub for each pull request, the libraries inside a program, now apart from its own code in the map of features, very large programs: faster, with less memory, and a percentage while they are read, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -218,12 +218,13 @@ Functions have readable names when the program has symbols. Without them, the pl
 
 ### Free Pascal programs
 
-A small pack, made as an example for the guide. Names, constant texts and the start of the program are read, and the library is left out when there are symbols. What is left:
+A small pack, made as an example for the guide. Names, constant texts, classes with their virtual calls, and the start of the program are read, and the library is left out when there are symbols. What is left:
 
-- [ ] **P1** Classes: their methods have a name, but the tables that describe them are not read, so virtual calls stay addresses
 - [ ] **P2** Without symbols, the library is not told from the code of the author
 - [ ] **P2** Texts and lists that are parameters or variables are only addresses, and the parts of a record are offsets
-- [ ] **P2** `try`, `except` and `finally` appear as calls to `fpc_setjmp`
+- [ ] **P2** `try`, `except` and `finally` appear as calls to `fpc_setjmp`. Each constructor has one that the compiler adds, with what asks for the memory of the object
+- [ ] **P2** Without symbols, virtual methods have the real name of their class, but a number in place of their own name: `zoo_TBird_method_15`. The 13 that all classes have keep their name
+- [ ] **P2** A parameter after one of a type that is not a class, a number or a text, such as a record, is only found from the code
 - [ ] **P3** Numbers with a fraction that are written on the screen use the old registers of the processor, whose instructions are shown as comments on x64
 - [ ] **P3** Tried on x64 Linux only, with version 3.2.2
 

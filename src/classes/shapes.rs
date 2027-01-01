@@ -102,11 +102,14 @@ impl Classes {
         let mut used = BTreeSet::new();
         (0..t.slots.len())
             .map(|i| {
+                if let Some(word) = self.common_name(i) {
+                    return word.to_string();
+                }
                 let (root, offset) = self.origin(class, t.offset, i);
                 let known = self.shapes.labels.get(&(root, offset, i)).cloned();
                 let name = known.unwrap_or_else(|| match t.slots[i] {
-                    Slot::Empty => ["destructor", "delete_object"].get(i).map_or_else(|| format!("method_{i}"), |n| n.to_string()),
-                    _ => format!("method_{i}"),
+                    Slot::Empty => ["destructor", "delete_object"].get(i).filter(|_| self.words.is_empty()).map_or_else(|| format!("method_{}", i - self.words.len()), |n| n.to_string()),
+                    _ => format!("method_{}", i - self.words.len()),
                 });
                 if used.insert(name.clone()) { name } else { format!("{name}_{i}") }
             })

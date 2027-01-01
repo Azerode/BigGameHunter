@@ -44,6 +44,8 @@ jobs:
       # `gcc-multilib` itself refuses to be installed next to the ARM64 compiler.
       - name: Install the compilers used by the tests
         if: runner.os == 'Linux'
+        # It takes one minute, and has already waited for a server without end.
+        timeout-minutes: 10
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update

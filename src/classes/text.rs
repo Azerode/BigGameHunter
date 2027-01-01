@@ -95,7 +95,7 @@ impl Writer<'_> {
             }
             let place = if t.offset == 0 { String::new() } else { format!(", for its part at +{}", t.offset) };
             out.push(plain(format!("    Virtual methods{place} (table at 0x{:x})", t.address)));
-            for (i, s) in t.slots.iter().enumerate() {
+            for (i, s) in t.slots.iter().enumerate().skip(self.classes.words.len()) {
                 out.push(self.slot(c, t.offset, i, s));
             }
         }
@@ -126,7 +126,7 @@ impl Writer<'_> {
     }
 
     fn slot(&self, c: usize, offset: i64, position: usize, s: &Slot) -> Line {
-        let start = format!("        {position}");
+        let start = format!("        {}", position - self.classes.words.len());
         match s {
             Slot::Abstract => plain(format!("{start}: abstract, left to the classes based on this one")),
             Slot::Empty => plain(format!("{start}: none")),

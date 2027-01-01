@@ -1,7 +1,10 @@
 //! Symbols of Free Pascal: `P$SHOP$_$TCOUNTER_$__$$_NEXT$LONGINT$$LONGINT` is
-//! `shop.tcounter.next(longint): longint`. The capitals of the source are lost.
+//! `shop.tcounter.next(longint): longint`. The capitals of the
+//! source are lost, except in the names of classes, which their tables have.
 
+use crate::image::{Held, Received};
 use crate::packs::Owner;
+use std::collections::HashMap;
 
 /// Before the name of a program. The one of a unit is alone.
 const PROGRAM: &str = "P$";
@@ -27,8 +30,41 @@ const LIBRARY: &[&str] = &[
     "system", "objpas", "sysutils", "classes", "strutils", "dateutils", "math", "types", "typinfo", "rtlconsts", "sysconst", "variants", "varutils",
     "unix", "baseunix", "unixtype", "unixutil", "linux", "syscall", "termio", "initc", "ctypes", "dynlibs", "windows", "crt", "dos", "keyboard", "mouse",
     "video", "heaptrc", "lineinfo", "exeinfo", "cthreads", "cmem", "cwstring", "fgl", "contnrs", "character", "charset", "unicodedata", "getopts",
-    "strings", "objects", "printer", "sockets", "matrix", "ucomplex", "si_prc", "si_c", "si_c21", "si_dll", "sysinitpas", "sysinitcyg", "sysinitgprof",
+    "strings", "errors", "objects", "printer", "sockets", "matrix", "ucomplex", "si_prc", "si_c", "si_c21", "si_dll", "sysinitpas", "sysinitcyg", "sysinitgprof",
 ];
+
+/// Texts, which functions give back at an address that they receive.
+const TEXTS: [&str; 5] = ["ansistring", "unicodestring", "widestring", "shortstring", "rawbytestring"];
+
+/// What a simple type is in C.
+fn number(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "longint" | "smallint" | "shortint" => "int",
+        "longword" | "word" | "byte" | "dword" | "cardinal" => "unsigned int",
+        "int64" => "long long",
+        "qword" => "unsigned long long",
+        "boolean" => "bool",
+        "char" => "char",
+        "double" => "double",
+        "single" => "float",
+        _ => return None,
+    })
+}
+
+/// Bytes that the same type takes.
+fn number_size(name: &str) -> Option<u8> {
+    Some(match name {
+        "int" | "unsigned int" | "float" => 4,
+        "long long" | "unsigned long long" | "double" => 8,
+        "bool" | "char" => 1,
+        _ => return None,
+    })
+}
+
+/// Whether a unit comes with the compiler.
+pub fn is_library(unit: &str) -> bool {
+    LIBRARY.contains(&unit.to_lowercase().as_str())
+}
 
 /// A symbol, once read.
 #[derive(Debug, PartialEq)]
@@ -64,6 +100,67 @@ impl Name {
         out
     }
 
+    /// What the machine code of a method receives after its object, in the form
+    /// of C++: a class is always an address. A type of the program that is not a
+    /// class also looks like one, and can then take several registers.
+    pub fn received(&self) -> Vec<String> {
+        let own = self.owner().and_then(|o| o.name.rsplit('.').next().map(str::to_string));
+        let result = self.result.as_deref();
+        let makes = own.is_some() && result == own.as_deref() && self.name.starts_with("create");
+        // Constructors and destructors also receive whether they must ask for
+        // the memory, or give it back.
+        let mut out = Vec::new();
+        if makes || own.is_some() && self.name == "destroy" {
+            out.push("long long".to_string());
+        } else if let Some(r) = result.filter(|r| number(r).is_none() && Some(*r) != own.as_deref()) {
+            // The place for a large result comes first.
+            if !TEXTS.contains(&r) {
+                return Vec::new();
+            }
+            out.push("void*".to_string());
+        }
+        for p in &self.params {
+            match (number(p), p.strip_prefix("array_of_")) {
+                (Some(c), _) => out.push(c.to_string()),
+                // The position of the last element comes next.
+                (_, Some(of)) => out.extend([format!("{of}{}", if number(of).is_some() { "*" } else { "**" }), "long long".to_string()]),
+                _ if TEXTS.contains(&p.as_str()) || p == "pchar" || p == "pansichar" => out.push("char*".to_string()),
+                _ if p == "pointer" => out.push("void*".to_string()),
+                _ => out.push(format!("{p}*")),
+            }
+        }
+        out
+    }
+
+    /// The registers of the first ones, and of the object, up to a type that is
+    /// not known. `is_class` tells for a name.
+    pub fn registers(&self, is_class: &dyn Fn(&str) -> bool) -> Vec<Received> {
+        let (mut general, mut float) = (0, 0);
+        let mut out = Vec::new();
+        let object = self.class.map(|_| "void*".to_string());
+        for p in object.into_iter().chain(self.received()) {
+            let name = p.trim_end_matches('*');
+            if name.len() < p.len() && !matches!(name, "void" | "char") && number_size(name).is_none() && !is_class(name) {
+                break;
+            }
+            let is_float = matches!(p.as_str(), "double" | "float");
+            let n = if is_float { &mut float } else { &mut general };
+            *n += 1;
+            // The others are on the stack.
+            if *n > if is_float { 8 } else { 6 } {
+                break;
+            }
+            let place = if is_float { Held::Float(*n - 1) } else { Held::General(*n - 1) };
+            out.push(Received { place, size: number_size(&p).unwrap_or(8) });
+        }
+        out
+    }
+
+    /// The name alone.
+    pub fn own(&self) -> String {
+        crate::model::identifier(&self.name)
+    }
+
     /// The class that has the function.
     pub fn owner(&self) -> Option<Owner> {
         let place = self.place.get(..self.class?)?;
@@ -72,8 +169,34 @@ impl Name {
 
     /// Whether the author surely did not write it.
     pub fn is_library(&self) -> bool {
-        self.added || LIBRARY.contains(&self.place[0].as_str())
+        self.added || is_library(&self.place[0])
     }
+}
+
+/// Symbols only have capitals, and the source can have any. The names of classes
+/// were put back as in the source.
+pub fn plain(name: &str) -> String {
+    let word = |w: &str| {
+        let fine = w.contains(|c: char| c.is_ascii_uppercase()) && w.contains(|c: char| c.is_ascii_lowercase());
+        if fine { w.to_string() } else { w.to_lowercase() }
+    };
+    let words = name.split_inclusive(|c: char| !c.is_ascii_alphanumeric());
+    words.map(word).collect()
+}
+
+/// Puts back the names of classes in a symbol. `known` has them by their name in
+/// capitals.
+pub fn with_classes(symbol: &str, known: &HashMap<String, String>) -> Option<String> {
+    let mut changed = false;
+    let mut out = String::with_capacity(symbol.len());
+    for part in symbol.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+        let word = part.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        let class = known.get(word);
+        changed |= class.is_some();
+        out.push_str(class.map_or(word, String::as_str));
+        out.push_str(&part[word.len()..]);
+    }
+    changed.then_some(out)
 }
 
 /// The start of a symbol that is too long: the compiler replaces its end with
@@ -96,7 +219,7 @@ pub fn read(symbol: &str) -> Option<Name> {
     if let Some((unit, name)) = STEPS.iter().find_map(|(start, name)| Some((symbol.strip_prefix(start)?, *name))) {
         // Only units have such parts: for a program, the compiler makes empty ones.
         let (unit, added) = unit.strip_prefix(PROGRAM).map_or((unit, false), |program| (program, true));
-        let place = vec![unit.to_lowercase()];
+        let place = vec![plain(unit)];
         return Some(Name { kind, place, name: name.to_string(), params: Vec::new(), result: None, class: None, added });
     }
     let symbol = symbol.strip_prefix(PROGRAM).unwrap_or(symbol);
@@ -104,7 +227,7 @@ pub fn read(symbol: &str) -> Option<Name> {
     // A function around another one has its parameters too.
     // Only the name of a class ends with this mark.
     let class = place.split(INSIDE).position(|part| part.ends_with("_$_") || part.ends_with("_$__")).map(|i| i + 1);
-    let around = |part: &str| part.trim_end_matches("_$_").split('$').next().unwrap_or_default().to_lowercase();
+    let around = |part: &str| plain(part.trim_end_matches("_$_").trim_start_matches("$").split('$').next().unwrap_or_default());
     let place: Vec<String> = place.split(INSIDE).map(around).collect();
     // `$assign$BYTE$$VARIANT` is an operator.
     let rest = rest.strip_prefix('$').unwrap_or(rest);
@@ -122,10 +245,10 @@ pub fn read(symbol: &str) -> Option<Name> {
         Some(result) => (params.to_string(), Some(format!("{result}{more}"))),
         None => (format!("{params}{more}"), None),
     };
-    let params = params.split('$').filter(|p| !p.is_empty()).map(str::to_lowercase).collect();
-    let result = result.filter(|r| !r.is_empty()).map(|r| r.to_lowercase());
+    let params = params.split('$').filter(|p| !p.is_empty()).map(plain).collect();
+    let result = result.filter(|r| !r.is_empty()).map(|r| plain(&r));
     let added = name.ends_with("_implicit") || symbol.starts_with(WRAPPER);
-    Some(Name { kind, place, name: name.to_lowercase(), params, result, class, added })
+    Some(Name { kind, place, name: plain(name), params, result, class, added })
 }
 
 #[cfg(test)]
@@ -148,6 +271,9 @@ mod tests {
             ("SHAPES_$$_$plus$POINT$POINT$$POINT", "shapes_plus", "shapes.plus(point, point): point"),
             ("STOCK_$$_SEARCH$ANSISTRING$TIT$crc5A30FEB1", "stock_search", "stock.search(ansistring, tit...)"),
             ("INIT$_$STOCK", "stock_initialization", "stock.initialization"),
+            ("P$SHOP$_$TCounter_$__$$_NEXT$TCounter$$LONGINT", "shop_TCounter_next", "shop.TCounter.next(TCounter): longint"),
+            // What is around can be too long, and is then only a number.
+            ("CLASSES$_$$CRC6543510B_$$_PROCESSBINARY", "classes_crc6543510b_processbinary", "classes.crc6543510b.processbinary"),
             ("VMT_$P$SHOP_$$_TCOUNTER", "shop_tcounter_class", "class shop.tcounter"),
         ];
         for (symbol, short, full) in expected {

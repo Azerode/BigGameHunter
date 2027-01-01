@@ -127,6 +127,10 @@ impl Context<'_> {
         let t = &classes.list[class].tables[table];
         let mut out = format!("\n{name} {{\n");
         for (i, (label, slot)) in classes.labels(class, table).iter().zip(&t.slots).enumerate() {
+            if classes.words.get(i).is_some() {
+                out.push_str(&format!("    {};\n", CType::Int(self.program.image.abi.word(), true).declare(&label)));
+                continue;
+            }
             let family = (class, t.offset, i);
             let own = own_place(self);
             let params = self.shown_by(family).and_then(|f| self.signatures.get(&f)).map_or(&[][..], |s| &s.params);

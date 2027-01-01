@@ -188,7 +188,11 @@ impl Follower<'_> {
             let offset = self.classes.list[m.class].tables.iter().find(has).map_or(0, |t| t.offset);
             out.insert(Place::Param(*addr, own), Lead { depth: 1, class: m.class, offset });
         }
-        let names: HashMap<&str, usize> = self.classes.list.iter().enumerate().rev().map(|(i, c)| (c.name.as_str(), i)).collect();
+        let mut names: HashMap<&str, usize> = self.classes.list.iter().enumerate().rev().map(|(i, c)| (c.name.as_str(), i)).collect();
+        // Some symbols do not tell where the class of a parameter is.
+        for (i, c) in self.classes.list.iter().enumerate().filter(|_| !self.classes.words.is_empty()) {
+            names.entry(c.name.rsplit('.').next().unwrap_or_default()).or_insert(i);
+        }
         for w in self.program.functions.values().flat_map(|f| f.ways.values().flatten()) {
             let class = w.catch.what.as_deref().and_then(|w| names.get(w.trim_end_matches(['*', ' ']).trim_end_matches(" const")));
             out.extend(class.map(|c| (Place::Result(w.start), Lead::to(*c))));
@@ -219,6 +223,10 @@ impl Follower<'_> {
                 if depth == 0 && !is_whole(name) {
                     break;
                 }
+                // A type that is not a class can take several registers.
+                if !self.classes.words.is_empty() && !matches!(name, "char" | "void") && !is_whole(name) && !names.contains_key(name) {
+                    break;
+                }
                 if depth == 0 {
                     plain.insert(Place::Param(*addr, first + i as u8));
                 }
@@ -231,6 +239,13 @@ impl Follower<'_> {
         // their first part leads to one.
         plain.extend(self.program.library.params.keys().map(|(addr, n)| Place::Param(*addr, *n)));
         (out, members, plain)
+    }
+
+    /// The class whose table a call receives as its object, when constructors
+    /// work so.
+    fn asked_for(&self, args: &[Option<Value>]) -> Option<usize> {
+        let Some(Some(Value::Address(a))) = args.get(usize::from(own_position(self.program))) else { return None };
+        self.tables.get(a).filter(|_| !self.classes.words.is_empty()).map(|t| t.0)
     }
 
     /// Where a value leads, from what is known.
@@ -399,6 +414,11 @@ impl Follower<'_> {
                     }
                 }
                 Event::Given { args, through } => {
+                    // A table in place of the object: the function makes one.
+                    if let Some(class) = self.asked_for(args) {
+                        // Its result can be of a class based on the one that it declares.
+                        out.insert(Place::Result(call.0), Guess { given: Some(Some(Lead::to(class))), needed: None });
+                    }
                     let targets = match &call.1 {
                         Target::Code(a) => vec![*a],
                         Target::Import(name) => {

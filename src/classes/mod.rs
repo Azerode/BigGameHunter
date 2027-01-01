@@ -98,6 +98,10 @@ pub struct Method {
 #[derive(Debug, Clone, Default)]
 pub struct Classes {
     pub list: Vec<Class>,
+    /// Names of the words that come before the methods in each table.
+    pub words: &'static [&'static str],
+    /// Names of the methods that all the classes have, just after.
+    pub first: &'static [&'static str],
     /// By address of the function.
     pub methods: BTreeMap<u64, Method>,
     /// The class and the position of each table, by address.
@@ -117,7 +121,7 @@ impl Classes {
         for c in &mut list {
             c.bases.retain(|b| b.class < count);
         }
-        Classes { list, ..Classes::default() }
+        Classes { list, words: pack.table_words(), first: pack.first_methods(), ..Classes::default() }
     }
 
     /// Compilers leave out the tables of classes without any object of their own.
@@ -141,6 +145,11 @@ impl Classes {
                 self.list[class].tables.push(Table { address: 0, offset: 0, slots: vec![Slot::Empty; count] });
             }
         }
+    }
+
+    /// The name of a position of the tables that is the same in all the classes.
+    pub fn common_name(&self, position: usize) -> Option<&'static str> {
+        self.words.iter().chain(self.first).nth(position).copied()
     }
 
     /// The functions that the tables lead to.

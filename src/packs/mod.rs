@@ -325,6 +325,17 @@ pub trait LanguagePack: Sync {
         Vec::new()
     }
 
+    /// Names of the words that come before the methods in the tables of classes,
+    /// when objects have the address of the first one.
+    fn table_words(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Names of the first methods, when all the classes have the same ones.
+    fn first_methods(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Whether the code can have classes that the program does not describe.
     fn has_classes(&self) -> bool {
         false
