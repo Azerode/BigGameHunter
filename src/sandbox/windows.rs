@@ -366,7 +366,9 @@ pub fn confine_self(_: &Limits) -> Result<()> {
     let token = own_token(TOKEN_QUERY)?;
     // SAFETY: the token is open.
     unsafe {
-        check(IsTokenRestricted(token.as_raw_handle()), "IsTokenRestricted")?;
+        if IsTokenRestricted(token.as_raw_handle()) == 0 {
+            return Err(Error::other("this process has all the rights of the user"));
+        }
         check(RevertToSelf(), "RevertToSelf")
     }
 }
