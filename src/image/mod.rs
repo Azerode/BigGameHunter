@@ -250,6 +250,8 @@ pub struct Told {
     pub outer: Option<usize>,
     /// The parameters that functions receive.
     pub received: BTreeMap<u64, Vec<Received>>,
+    /// The first ones, when only the names of the functions tell them.
+    pub named: BTreeMap<u64, Vec<Received>>,
     /// Parameters, one after the other, that are parts of the same value: the
     /// first one and their number.
     pub joined: BTreeMap<u64, Vec<(usize, usize)>>,

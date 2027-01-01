@@ -2,7 +2,7 @@
 
 Everything that depends on a language is in a pack: a folder of [`src/packs`](../src/packs) with a type that implements the `LanguagePack` trait. The rest of the application does not know which languages exist, and a test checks it.
 
-[`src/packs/pascal`](../src/packs/pascal) is the example. It reads the programs of Free Pascal, in two files and about 300 lines, tests included. This page follows it.
+[`src/packs/pascal`](../src/packs/pascal) is the example. It reads the programs of Free Pascal, in three files and about 600 lines, tests included. This page follows it.
 
 A pack is compiled into the application for now. Packs added as files are on the [list of what is missing](missing.md).
 
@@ -65,6 +65,7 @@ Add the module and the pack to `PACKS`, in [`src/packs/mod.rs`](../src/packs/mod
 | `written` | Texts that the program stores in another form, such as a length and then the letters | Pascal, Rust |
 | `internal` | Data that describes types. It is announced, and its bytes are not shown | Pascal, Go |
 | `received`, `returned` | Parameters and results of functions with another convention than C | Go |
+| `named` | The first parameters of a function, when only its name tells them | Pascal |
 | `joined`, `groups`, and `text` and `list` in `types` | Which parameters and results are the parts of one text or one list: they get one name. With only `text`, they are found from the code | Go, Rust |
 | `types` | Structures, functions and variables that the program describes | Go, Rust |
 | `short`, `receives` and `frees` in `types` | Structures of the library that have a short name and are worth following from one function to the next, what these functions receive, and which ones give memory back | Rust |
@@ -75,7 +76,7 @@ The other methods answer questions while the program is read:
 | Method | Question | In the example |
 | --- | --- | --- |
 | `readable` | What is the name for C, and the name as the author wrote it, behind this symbol? | `shop_total`, and `shop.total(titems): longint` |
-| `owner` | Which class, or type with methods, has this function? The window lists it there | `shop.tcounter` for `shop.tcounter.next` |
+| `owner` | Which class, or type with methods, has this function? The window lists it there | `shop.TCounter` for `shop.TCounter.next` |
 | `find_functions` | Does the start of the program lead to functions that nothing else names? | Finds `main` without symbols |
 | `is_invisible` | Did the compiler add this call, with nothing in the source? | `FPC_IOCHECK`, after each `write` |
 | `never_returns` | Does the program stop there? | `fpc_do_exit` |
@@ -83,7 +84,10 @@ The other methods answer questions while the program is read:
 | `introduction` | What should the reader know first? | Two lines at the top of `program.c` |
 | `prototype`, `header` | How is this library function declared? | As in C |
 | `list_calls` | How to call the work on the lists of the library, which compilers copy into programs: make, add, extend and free | As in C, no name |
-| `classes`, `exceptions`, `outline` | What does the program say about its classes, its errors, its windows? | Not used |
+| `classes` | What does the program say about its classes: their names, what each one is based on, their virtual methods? | Reads the tables that objects start with, in `tables.rs` |
+| `table_words`, `first_methods` | What comes before the methods in these tables, and which methods do all the classes have? | Twelve words, then `destroy` and twelve others |
+| `declared_types` | Which class has this method, and what does it receive? | `void*` for the place of a text that is given back, then the parameters |
+| `exceptions`, `outline` | What does the program say about its errors, its windows? | Not used |
 
 A method that replaces the answer of C often needs it too: `RUNTIME.iter().any(…) || CPack.is_runtime(name)`.
 

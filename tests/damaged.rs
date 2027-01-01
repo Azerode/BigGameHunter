@@ -185,16 +185,16 @@ fn damaged_go_programs_never_crash() {
     });
 }
 
-/// The version, the names, the constant texts and the table that leads to the
-/// start of the program.
+/// The version, the names, the constant texts, the tables of the classes and the
+/// table that leads to the start of the program.
 #[test]
 fn damaged_pascal_programs_never_crash() {
     let dir = common::scratch("damaged-pascal");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pascal/shop.pas");
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pascal");
     let mut originals: Vec<(Vec<u8>, Vec<(usize, usize)>)> = Vec::new();
-    for symbols in ["-Xs-", "-Xs"] {
-        let file = dir.join(format!("shop{symbols}.exe"));
-        if !common::compile_pascal(&["-O2", symbols], &source, &file) {
+    for (name, symbols) in [("shop", "-Xs-"), ("shop", "-Xs"), ("zoo", "-Xs-"), ("zoo", "-Xs")] {
+        let file = dir.join(format!("{name}{symbols}.exe"));
+        if !common::compile_pascal(&["-O2", symbols], &sources.join(format!("{name}.pas")), &file) {
             return;
         }
         let bytes = std::fs::read(file).unwrap();
@@ -205,6 +205,9 @@ fn damaged_pascal_programs_never_crash() {
         // The table is at the start of the variables.
         areas.extend(areas.clone().iter().map(|a| (a.0, a.0 + 64)));
         areas.extend(bytes.windows(7).position(|w| w == b"P$SHOP_").map(|at| (at, at + 400)));
+        // The name of a class is between its table and the next one.
+        let class = bytes.windows(5).position(|w| w == b"\x04TDog").map(|at| (at - 240, at + 240));
+        areas.extend([class; 4].into_iter().flatten());
         assert!(areas.len() >= 4, "{areas:?}");
         originals.push((bytes, areas));
     }

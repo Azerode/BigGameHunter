@@ -135,7 +135,7 @@ impl Context<'_> {
     /// What the tables of the program say about the parameters of a function.
     fn told(&self, addr: u64) -> Option<Signature> {
         let image = &self.program.image;
-        let mut out = image.told.received.get(&addr).map(|p| Signature::from_tables(p, image.abi))?;
+        let mut out = image.told.received.get(&addr).or_else(|| image.told.named.get(&addr)).map(|p| Signature::from_tables(p, image.abi))?;
         out.set_stacked(image, addr);
         Some(out)
     }

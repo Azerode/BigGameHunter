@@ -2,10 +2,12 @@
 //! small, and it only says what the program surely has.
 
 mod names;
+mod tables;
 
 use super::c::CPack;
-use super::{Detection, LanguagePack, Manifest, Owner, CONTRACT};
-use crate::image::{Image, Section, SymbolKind};
+use super::{DeclaredTypes, Detection, LanguagePack, Manifest, Owner, CONTRACT};
+use crate::classes::Class;
+use crate::image::{Abi, Image, Section, SymbolKind};
 use crate::machine::Operand;
 use crate::model::Program;
 
@@ -94,6 +96,21 @@ impl LanguagePack for PascalPack {
     fn prepare(&self, image: &mut Image) {
         // Numbers that the compiler gives to constants, not names.
         image.symbols.retain(|s| !s.name.contains("$_Ld") && !s.name.starts_with(".L"));
+        let classes = tables::find(image);
+        let known = classes.iter().filter(|c| c.name.bytes().all(|b| b.is_ascii_alphanumeric())).map(|c| (c.name.to_uppercase(), c.name.clone())).collect();
+        for s in &mut image.symbols {
+            if let Some(name) = names::with_classes(&s.name, &known) {
+                s.name = name;
+            }
+        }
+        let is_class = |name: &str| classes.iter().any(|c| names::plain(&c.name) == name);
+        for s in image.symbols.iter().filter(|s| s.kind == SymbolKind::Function && image.abi == Abi::SysV) {
+            image.told.named.extend(names::read(&s.name).map(|n| (s.addr, n.registers(&is_class))).filter(|n| !n.1.is_empty()));
+        }
+        // Without symbols, the tables still tell where some of the library is.
+        for c in classes.iter().filter(|c| c.unit.as_deref().is_some_and(names::is_library)) {
+            image.told.included.extend(c.methods.iter().map(|m| (*m, LIBRARY)));
+        }
         for s in image.symbols.iter().filter(|s| s.kind == SymbolKind::Function) {
             let library = names::read(&s.name).map_or_else(|| self.is_runtime(&s.name), |n| n.is_library());
             if library {
@@ -105,6 +122,7 @@ impl LanguagePack for PascalPack {
         let tables = image.symbols.iter().filter(|s| s.kind == SymbolKind::Object && TABLES.iter().any(|t| s.name.starts_with(t)));
         image.told.internal = tables.map(|s| (s.addr, s.addr.saturating_add(s.size))).collect();
         let word = usize::from(image.abi.word());
+        image.told.internal.extend(classes.iter().map(|c| (c.address, c.address.saturating_add(((tables::WORDS.len() + c.methods.len() + 1) * word) as u64))));
         for s in image.sections.iter().filter(|s| !s.exec && !s.write) {
             let (long, short) = texts(s, word);
             image.told.lengths.extend(long);
@@ -119,6 +137,35 @@ impl LanguagePack for PascalPack {
 
     fn readable(&self, symbol: &str) -> Option<(String, String)> {
         names::read(symbol).map(|n| (n.short(), n.full()))
+    }
+
+    fn classes(&self, image: &Image) -> Vec<Class> {
+        tables::classes(image, &names::is_library)
+    }
+
+    fn has_classes(&self) -> bool {
+        true
+    }
+
+    fn table_words(&self) -> &'static [&'static str] {
+        &tables::WORDS
+    }
+
+    fn method_name(&self, symbol: &str) -> Option<String> {
+        names::read(symbol).filter(|n| n.owner().is_some()).map(|n| n.own())
+    }
+
+    fn declared_types(&self, symbol: &str) -> Option<DeclaredTypes> {
+        let name = names::read(symbol)?;
+        Some(DeclaredTypes { class: name.owner().map(|o| o.name), params: name.received() })
+    }
+
+    fn first_methods(&self) -> &'static [&'static str] {
+        &tables::METHODS
+    }
+
+    fn is_abstract(&self, name: &str) -> bool {
+        name.to_lowercase().starts_with("fpc_abstracterror")
     }
 
     fn owner(&self, symbol: &str) -> Option<Owner> {
@@ -140,6 +187,6 @@ impl LanguagePack for PascalPack {
 
     fn introduction(&self) -> &'static str {
         "This is C with the functions of Free Pascal: it is made to be read, not to\n\
-         be compiled. Names are in small letters, since the program only has capitals."
+         be compiled. Most names are in small letters, since the program only has capitals."
     }
 }

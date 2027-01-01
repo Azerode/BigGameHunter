@@ -8,6 +8,7 @@ use crate::exceptions::{Exceptions, Start, Way};
 use crate::image::{Abi, Arch, Image, SymbolKind};
 use crate::classes::library::{self, Library};
 use crate::classes::structs::{self, Structs};
+use crate::classes::flow::Lead;
 use crate::classes::{self, flow, Classes, Shapes};
 use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
@@ -634,7 +635,16 @@ impl Program {
                 self.symbols.records.entry(name).or_insert(record);
             }
             for (&addr, lead) in &flow.globals {
-                self.describe_variable(addr, self.classes.lead_type(lead));
+                // The elements of an array can be of several classes.
+                let end = self.objects.get(&addr).map_or(addr, |o| addr.saturating_add(o.1)).max(addr + 1);
+                let mut others = flow.globals.range(addr + 1..end).map(|o| *o.1);
+                let common = others.try_fold(*lead, |a, b| {
+                    let class = self.classes.common(a.class, b.class).filter(|_| a.depth == b.depth)?;
+                    Some(Lead { class, ..a })
+                });
+                if let Some(lead) = common {
+                    self.describe_variable(addr, self.classes.lead_type(&lead));
+                }
             }
         }
         self.classes.flow = flow;
@@ -663,8 +673,11 @@ impl Program {
             // It can be longer, or an array.
             return;
         }
+        // Several of them, one after the other.
+        let count = if t.is_pointer() && size > 0 && known % size == 0 { known / size } else { 1 };
+        let t = if count > 1 { CType::Array(Box::new(t), count) } else { t };
         let object = self.objects.entry(addr).or_insert_with(|| (format!("g_{addr:x}"), size));
-        object.1 = object.1.max(if t.is_pointer() { 0 } else { size });
+        object.1 = object.1.max(if t.is_pointer() || count > 1 { 0 } else { size });
         let name = object.0.clone();
         self.symbols.variables.insert(addr, Variable { name, t });
     }
@@ -987,7 +1000,7 @@ impl Program {
             return addr % 4 == 0 && word(code).is_some_and(|w| w != 0) && before.last_chunk::<4>().is_none_or(|b| word(b).is_some_and(ends));
         }
         // Filling between two functions, which only leads to the next one.
-        const FILLING: &[&[u8]] = &[&[0xcc], &[0x66, 0x90], &[0x0f, 0x1f], &[0x66, 0x0f, 0x1f], &[0x2e, 0x8d], &[0x66, 0x66], &[0x66, 0x2e], &[0x2e, 0x0f, 0x1f]];
+        const FILLING: &[&[u8]] = &[&[0, 0], &[0xcc], &[0x66, 0x90], &[0x0f, 0x1f], &[0x66, 0x0f, 0x1f], &[0x2e, 0x8d], &[0x66, 0x66], &[0x66, 0x2e], &[0x2e, 0x0f, 0x1f]];
         if addr % 16 != 0 && FILLING.iter().any(|p| code.starts_with(p)) {
             return false;
         }

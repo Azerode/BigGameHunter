@@ -731,8 +731,7 @@ impl<'a> Declarer<'a> {
 
     /// Keeps what the commands say about a method.
     fn sum_up(&mut self, code: &Code) {
-        let mut gotos = 0;
-        code.stmts.iter().for_each(|s| s.walk(&mut |s| gotos += usize::from(matches!(s, Stmt::Goto(_)))));
+        let gotos = crate::dotnet::jumps::count(&code.stmts);
         if code.is_stub {
             return;
         }

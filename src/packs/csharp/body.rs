@@ -14,6 +14,7 @@ use crate::decompile::guarded;
 use crate::dotnet::flow::structure;
 use crate::dotnet::lift::AGAIN;
 use crate::dotnet::signature::Type;
+use crate::dotnet::jumps;
 use crate::dotnet::shape::INNER;
 use crate::dotnet::simplify::{simplify, uses_var};
 use crate::dotnet::texts::TEXTS;
@@ -672,6 +673,8 @@ pub fn initial(e: &Stmt, vars: &[Var]) -> Option<(usize, Expr)> {
 pub struct Writer<'p, 'a> {
     pub p: &'p Printer<'a>,
     addr: u64,
+    /// For each `switch` around, the places that `goto case` can name.
+    cases: Vec<BTreeMap<u32, String>>,
 }
 
 /// What is needed to write the expressions of a method.
@@ -853,7 +856,7 @@ fn inside(e: &Expr, out: &mut Vec<u64>) {
 
 impl<'p, 'a> Writer<'p, 'a> {
     pub fn new(p: &'p Printer<'a>, addr: u64) -> Writer<'p, 'a> {
-        Writer { p, addr }
+        Writer { p, addr, cases: Vec::new() }
     }
 
     /// A number, or the place of a text.
@@ -1079,7 +1082,11 @@ impl<'p, 'a> Writer<'p, 'a> {
             Stmt::Local(l) => self.local(l, out),
             Stmt::Break => out.line("break;"),
             Stmt::Continue => out.line("continue;"),
-            Stmt::Goto(t) => out.line(&format!("goto {};", label(*t))),
+            Stmt::Goto(t) => match self.cases.last().and_then(|c| c.get(t)) {
+                Some(case) => out.line(&format!("goto {case};")),
+                None => out.line(&format!("goto {};", label(*t))),
+            },
+            Stmt::Label(t) if self.cases.last().is_some_and(|c| c.contains_key(t)) => {}
             Stmt::Label(t) => {
                 let indent = std::mem::replace(&mut out.indent, 0);
                 out.line(&format!("{}{}:", "    ".repeat(indent.saturating_sub(1)), label(*t)));
@@ -1144,13 +1151,17 @@ impl<'p, 'a> Writer<'p, 'a> {
         let text = format!("switch ({})", self.p.text(e));
         self.head(text, e, out);
         out.open();
-        for s in sections {
-            for v in &s.values {
-                let value = match texts.get(*v as usize) {
-                    Some(text) => text.clone(),
-                    None => self.p.typer().to(Expr::int(*v, 0), &e.ty),
-                };
-                out.line(&format!("case {}:", self.p.text(&value)));
+        let named = |v: i64| match texts.get(v as usize) {
+            Some(text) => self.p.text(text),
+            None => self.p.text(&self.p.typer().to(Expr::int(v, 0), &e.ty)),
+        };
+        let places = jumps::entries(sections).into_iter().map(|(to, i)| (to, sections[i].values.first().map_or("default".to_string(), |v| format!("case {}", named(*v)))));
+        let places = places.collect();
+        let values: Vec<Vec<String>> = sections.iter().map(|s| s.values.iter().map(|v| named(*v)).collect()).collect();
+        self.cases.push(places);
+        for (s, values) in sections.iter().zip(values) {
+            for v in values {
+                out.line(&format!("case {v}:"));
             }
             if s.default {
                 out.line("default:");
@@ -1165,6 +1176,7 @@ impl<'p, 'a> Writer<'p, 'a> {
                 out.indent -= 1;
             }
         }
+        self.cases.pop();
         out.close("");
     }
 

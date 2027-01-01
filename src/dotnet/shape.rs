@@ -11,6 +11,8 @@ pub fn shape(code: &mut Vec<Stmt>) {
     code.iter_mut().for_each(inner_labels);
     drop_labels(code);
     list(code);
+    super::jumps::remove(code);
+    list(code);
     last_return(code);
     drop_labels(code);
 }
@@ -116,7 +118,7 @@ fn joined(mut body: Vec<Stmt>, mut catches: Vec<Catch>, finally: Option<Vec<Stmt
 }
 
 /// Whether a `continue` starts this loop again.
-fn continues(body: &[Stmt]) -> bool {
+pub(super) fn continues(body: &[Stmt]) -> bool {
     body.iter().any(|s| match s {
         Stmt::Continue => true,
         Stmt::If(..) | Stmt::Try { .. } | Stmt::Switch(..) | Stmt::Fixed(..) => s.blocks().into_iter().any(|b| continues(b)),

@@ -22,8 +22,9 @@ fn build(test: &str, name: &str) -> Option<PathBuf> {
 
 /// The programs of the tests, and whether the compiler of Mono knows enough of
 /// the language for them.
-const PROGRAMS: [(&str, bool); 15] = [
+const PROGRAMS: [(&str, bool); 16] = [
     ("Flow", true),
+    ("Jumps", true),
     ("Values", true),
     ("Objects", true),
     ("Unsafe", true),
@@ -61,8 +62,11 @@ fn round_trip(dir: &Path, compiler: &DotNet, last: &DotNet, name: &str, how: How
     let (ok, _, error) = bgh(&["decompile", first.to_str().unwrap(), "--out", dir.to_str().unwrap()]);
     let source = dir.join("program.cs");
     let text = std::fs::read_to_string(&source).map_err(|_| error.clone())?;
-    if !ok || text.contains("goto ") {
-        return Err(format!("{error}{} jumps", text.matches("goto ").count()));
+    // `goto case` is how C# goes from one section of a `switch` to another.
+    // C# has no other way to start an outer loop again, as `Jumps` does.
+    let allowed = if name == "Jumps" { 2 } else { 0 };
+    if !ok || text.matches("goto label").count() > allowed {
+        return Err(format!("{error}{} jumps", text.matches("goto label").count()));
     }
     last.compile(&source, &second, release)?;
     let found = DotNet::run(&second);
@@ -177,6 +181,7 @@ fn sources_read_as_they_were_written() {
             ".Where(x => x.Odd)",
         ]),
         ("Local", &["foreach (int ", ".Where("]),
+        ("Jumps", &["case 1200:", "goto case 2;", "catch (InvalidOperationException "]),
         ("Long", &["switch (", "case \"red\":", "await foreach (int ", "is Circle "]),
         ("Waits", &["throw;", "yield break;", "await using (", " when (", "finally\n"]),
         ("Tuples", &[

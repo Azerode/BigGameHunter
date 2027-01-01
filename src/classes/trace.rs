@@ -587,7 +587,10 @@ impl Tracer<'_> {
         if m.segment.is_some() || m.index.is_some() {
             return None;
         }
-        let base = m.base?;
+        let Some(base) = m.base else {
+            let address = if self.word == 4 { m.disp as u64 & 0xffff_ffff } else { m.disp as u64 };
+            return self.program.image.section_at(address).map(|_| Value::Address(address));
+        };
         match (state.general[usize::from(base & 31)], self.program.image.got) {
             (Some(v), _) => Some(shifted(v, m.disp)),
             // x86 code keeps there the address that others are counted from.

@@ -281,16 +281,18 @@ fn name_listed(program: &Program, classes: &Classes, behaviours: &HashMap<u64, B
         let Some(class) = owner(classes, list) else { continue };
         // Linkers keep only one of the functions that do the same.
         let full = program.raw_name(*a).and_then(|n| program.pack.readable(n));
-        if full.is_some_and(|f| !f.1.contains(&format!("{}::", classes.list[class].name))) {
+        let own = |o: crate::packs::Owner| o.name == classes.list[class].name;
+        if full.is_some_and(|f| !f.1.contains(&format!("{}::", classes.list[class].name))) && !program.raw_name(*a).and_then(|n| program.pack.owner(n)).is_some_and(own) {
             continue;
         }
         // A place in the table of a base says more than one of its own.
         let at_start = |f: &Family| classes.origin(class, 0, f.2) == (f.0, f.1);
         let family = list.iter().map(|p| p.1).min_by_key(|f| (f.0 == class, !at_start(f), f.1, f.2)).expect("a function of a table has a place");
         let kind = list.iter().find_map(|p| kinds.get(&(*a, p.1))).copied().unwrap_or(Kind::Method);
-        let label = match (kind, labels.get(&family)) {
+        let common = classes.common_name(family.2).map(str::to_string);
+        let label = match (kind, common.as_ref().or(labels.get(&family))) {
             (Kind::Method, Some(known)) => known.clone(),
-            (Kind::Method, None) => format!("method_{}", family.2),
+            (Kind::Method, None) => format!("method_{}", family.2.saturating_sub(classes.words.len())),
             _ => label(kind).to_string(),
         };
         // Positions start again in the table of another base.

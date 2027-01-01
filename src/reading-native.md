@@ -35,7 +35,8 @@
 | `rust_main` | The `main` of the author in a Rust program without names. The `main` of C only starts the library |
 | `*(int *)a1 == 0x6b6f6f62 /* "book" */` | A text compared as a number, 2, 4 or 8 letters at once. The comment has the letters |
 | `bgh_signs(low, high)` | One bit for each of 16 bytes, set when the byte is negative. Tables such as `HashMap` look at 16 places at once this way |
-| `shop_tcounter_next(ptr1, 2)`, `// shop.tcounter.next(longint): longint` | A Pascal function: the program or the unit, the class and the method. The program only has capitals, so names are in small letters |
+| `shop_TCounter_next(ptr1, 2)`, `// shop.TCounter.next(longint): longint` | A Pascal function: the program or the unit, the class and the method. The program only has capitals, so names are in small letters, except those of classes |
+| `zoo_TDog_create((struct zoo_TDog *)zoo_TDog_class, 1, "Rex", 3)` | A new object in Pascal, `TDog.create('Rex', 3)`: the constructor receives the class in place of the object, and 1 to ask for its memory |
 | `fpc_write_text_shortstr(0, v1, "total ")` | A part of `write('total ', …)` in Pascal. `fpc_` starts the functions of its runtime |
 | `goto` | A jump that no loop or test expresses. It may be a `break` out of several loops, or shared cleaning at the end |
 
