@@ -138,6 +138,38 @@ fn a_library_of_the_user_is_recognised() {
     assert!(text.contains("\"library\": \"Checksums\""), "{text}");
 }
 
+/// Only some functions are the same in another build of a library. Those between
+/// them belong to it too, but the program does not.
+#[test]
+fn another_build_of_a_library_is_hidden_too() {
+    let Some(cc) = common::compiler() else { return };
+    let dir = common::scratch("other-build");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let part = |i: usize| {
+        let sum: String = (1..8).map(|k| format!("    v[{}] = v[{k}] * {} + n;\n", (i + k) % 9, i * 10 + k)).collect();
+        format!("int part{i}(int *v, int n) {{\n{sum}    return v[n & 7] ^ {i};\n}}\n")
+    };
+    let own = "#include <stdio.h>
+        __attribute__((noinline)) int first(int *v) { return v[0] * 77 + printf(\"%d\", v[1]); }
+        __attribute__((noinline)) int second(int *v) { return v[2] * 55 - printf(\"%d!\", v[3]); }
+        int main(int argc, char **argv) { int v[9] = {argc}; return first(v) + second(v); }";
+    std::fs::write(dir.join("whole.c"), (0..300).map(part).collect::<String>()).unwrap();
+    std::fs::write(dir.join("some.c"), (0..300).step_by(5).map(part).collect::<String>()).unwrap();
+    std::fs::write(dir.join("own.c"), own).unwrap();
+    for name in ["whole", "some"] {
+        common::compile(cc, &["-O1", "-c"], &dir.join(format!("{name}.c")), &dir.join(format!("{name}.o"))).unwrap();
+    }
+    let (whole, learnt, program) = (path("whole.o"), path("some.sig"), path("program.exe"));
+    common::compile(cc, &["-O1", "-s", &whole], &dir.join("own.c"), Path::new(&program)).unwrap();
+    assert!(bgh(&["signatures", &path("some.o"), "--name", "Parts", "--out", &learnt]).0);
+    let (_, text, _) = bgh(&["functions", &program, "--signatures", &learnt]);
+    assert!(text.lines().count() < 110, "{text}");
+    let out = path("out");
+    assert!(bgh(&["decompile", &program, "--signatures", &learnt, "--out", &out]).0);
+    let code = std::fs::read_to_string(dir.join("out/program.c")).unwrap();
+    assert!(code.contains("* 77") && code.contains("* 55"), "{code}");
+}
+
 #[test]
 fn wrong_libraries_give_a_clear_error() {
     let dir = common::scratch("wrong-libraries");

@@ -19,14 +19,23 @@ import sys
 import urllib.request
 import zlib
 
-RELEASES = ["bionic", "focal", "jammy", "noble"]
+# Every release since 2014, with the compiler that builds its programs. Each one
+# has another version of the GNU C library, from 2.19 to 2.43.
+RELEASES = {
+    "trusty": "4.8", "xenial": "5", "zesty": "6", "artful": "7", "bionic": "7", "cosmic": "8", "disco": "8",
+    "eoan": "9", "focal": "9", "groovy": "10", "hirsute": "10", "impish": "11", "jammy": "11", "kinetic": "12",
+    "lunar": "12", "mantic": "13", "noble": "13", "oracular": "14", "plucky": "14", "questing": "15", "resolute": "15",
+}
 MAIN = "http://archive.ubuntu.com/ubuntu"
 PORTS = "http://ports.ubuntu.com/ubuntu-ports"
+# Releases that the servers above no longer have.
+OLD = "http://old-releases.ubuntu.com/ubuntu"
+OVER = ["zesty", "artful", "cosmic", "disco", "eoan", "groovy", "hirsute", "impish", "kinetic", "lunar", "mantic", "oracular"]
 C = ["libc.a", "libm.a", "libm-*.a", "libpthread.a", "crt1.o", "crti.o"]
 GCC = ["libgcc.a", "libgcc_eh.a", "crtbeginT.o", "crtbegin.o"]
 WINDOWS = ["libmingw32.a", "libmingwex.a", "libmsvcrt.a", "libucrt.a", "crt2.o"]
 
-GLIBC = [r"libc6-dev", r"libgcc-\d+-dev"]
+GLIBC = [r"libc6-dev", r"libgcc-[\d.]+-dev"]
 
 # File, name shown to users, places to look at (server, processor, packages),
 # libraries in these packages, and directories for other processors.
@@ -35,11 +44,11 @@ SETS = [
     # Programs for x86 are often built on x64, with other packages.
     ("glibc-x86", "GNU C library", [
         (MAIN, "i386", GLIBC),
-        (MAIN, "amd64", [r"libc6-dev-i386", r"lib32gcc-\d+-dev"]),
+        (MAIN, "amd64", [r"libc6-dev-i386", r"lib32gcc-[\d.]+-dev"]),
     ], C + GCC, "/64/|x32/"),
     ("glibc-arm64", "GNU C library", [
         (PORTS, "arm64", GLIBC),
-        (MAIN, "amd64", [r"libc6-dev-arm64-cross", r"libgcc-\d+-dev-arm64-cross"]),
+        (MAIN, "amd64", [r"libc6-dev-arm64-cross", r"libgcc-[\d.]+-dev-arm64-cross"]),
     ], C + GCC, "^$"),
     ("musl-x64", "musl", [(MAIN, "amd64", [r"musl-dev"])], C, "^$"),
     ("musl-x86", "musl", [(MAIN, "i386", [r"musl-dev"])], C, "^$"),
@@ -65,6 +74,8 @@ def fetch(url, path, sha=None):
 def packages(work, server, release, processor):
     """Name, address and hash of the packages of a release."""
     out = {}
+    if release.split("-")[0] in OVER:
+        server = OLD
     for part in ["main", "universe"]:
         url = f"{server}/dists/{release}/{part}/binary-{processor}/Packages.gz"
         path = fetch(url, os.path.join(work, f"{release}-{part}-{processor}.gz"))
@@ -95,7 +106,13 @@ def main():
                 package = fetch(url, os.path.join(work, os.path.basename(url)), sha)
                 where = package[:-4]
                 if not os.path.isdir(where):
-                    subprocess.run(["dpkg-deb", "-x", package, where], check=True)
+                    os.makedirs(where)
+                    files = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", package], stdout=subprocess.PIPE)
+                    # The rest of the compilers is large, and useless here.
+                    subprocess.run(["tar", "-x", "-C", where, "--wildcards", "*.a", "*.o"], stdin=files.stdout, stderr=subprocess.DEVNULL)
+                    # Some packages only name others: tar finds nothing to extract.
+                    if files.wait() != 0:
+                        sys.exit(f"{package} is damaged")
                 for library in libraries:
                     found += [f for f in glob.glob(f"{where}/**/{library}", recursive=True)
                               if os.path.isfile(f) and not re.search(skipped, f)]
@@ -117,7 +134,7 @@ def is_library(path):
 
 
 def release_compiler(release):
-    return {"bionic": "-7-", "focal": "-9-", "jammy": "-11-", "noble": "-13-"}[release.split("-")[0]]
+    return f"-{RELEASES[release.split('-')[0]]}-"
 
 
 if __name__ == "__main__":
