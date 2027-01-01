@@ -117,6 +117,41 @@ WINDOWS = {
 
 # For each list, the functions that receive it, `=` for what they give back. A
 # name that ends with `*` stands for the two forms of the function, A and W.
+# Lists for the fields of structures.
+WINDOWS.update({
+    "startup|": "STARTF_USESHOWWINDOW STARTF_USESIZE STARTF_USEPOSITION STARTF_USECOUNTCHARS STARTF_USEFILLATTRIBUTE STARTF_RUNFULLSCREEN STARTF_FORCEONFEEDBACK STARTF_FORCEOFFFEEDBACK STARTF_USESTDHANDLES STARTF_USEHOTKEY",
+    "class|": "CS_VREDRAW CS_HREDRAW CS_DBLCLKS CS_OWNDC CS_CLASSDC CS_PARENTDC CS_NOCLOSE CS_SAVEBITS CS_BYTEALIGNCLIENT CS_BYTEALIGNWINDOW CS_GLOBALCLASS CS_DROPSHADOW",
+    "scroll|": "SIF_ALL SIF_RANGE SIF_PAGE SIF_POS SIF_DISABLENOSCROLL SIF_TRACKPOS",
+    "files|": "OFN_READONLY OFN_OVERWRITEPROMPT OFN_HIDEREADONLY OFN_NOCHANGEDIR OFN_SHOWHELP OFN_ENABLEHOOK OFN_ENABLETEMPLATE OFN_NOVALIDATE OFN_ALLOWMULTISELECT OFN_EXTENSIONDIFFERENT OFN_PATHMUSTEXIST OFN_FILEMUSTEXIST OFN_CREATEPROMPT OFN_SHAREAWARE OFN_NOREADONLYRETURN OFN_NOTESTFILECREATE OFN_NONETWORKBUTTON OFN_EXPLORER OFN_NODEREFERENCELINKS OFN_LONGNAMES OFN_ENABLESIZING OFN_DONTADDTORECENT OFN_FORCESHOWHIDDEN",
+    "launch|": "SEE_MASK_CLASSNAME SEE_MASK_CLASSKEY SEE_MASK_HOTKEY SEE_MASK_NOCLOSEPROCESS SEE_MASK_CONNECTNETDRV SEE_MASK_NOASYNC SEE_MASK_DOENVSUBST SEE_MASK_FLAG_NO_UI SEE_MASK_UNICODE SEE_MASK_NO_CONSOLE SEE_MASK_ASYNCOK SEE_MASK_NOZONECHECKS",
+    "item|": "MIIM_STATE MIIM_ID MIIM_SUBMENU MIIM_CHECKMARKS MIIM_TYPE MIIM_DATA MIIM_STRING MIIM_BITMAP MIIM_FTYPE",
+    "running": "SERVICE_STOPPED SERVICE_START_PENDING SERVICE_STOP_PENDING SERVICE_RUNNING SERVICE_CONTINUE_PENDING SERVICE_PAUSE_PENDING SERVICE_PAUSED",
+    "accepted|": "SERVICE_ACCEPT_STOP SERVICE_ACCEPT_PAUSE_CONTINUE SERVICE_ACCEPT_SHUTDOWN SERVICE_ACCEPT_PARAMCHANGE SERVICE_ACCEPT_POWEREVENT SERVICE_ACCEPT_SESSIONCHANGE",
+    "compression": "BI_RGB BI_RLE8 BI_RLE4 BI_BITFIELDS",
+})
+
+# Structures whose fields have these values. A `*` stands for `A` and `W`.
+FIELDS = {
+    "attributes": "WIN32_FIND_DATA*.dwFileAttributes WIN32_FILE_ATTRIBUTE_DATA.dwFileAttributes BY_HANDLE_FILE_INFORMATION.dwFileAttributes",
+    "startup": "STARTUPINFO*.dwFlags",
+    "show": "STARTUPINFO*.wShowWindow WINDOWPLACEMENT.showCmd SHELLEXECUTEINFO*.nShow",
+    "class": "WNDCLASS*.style WNDCLASSEX*.style",
+    "message": "MSG.message",
+    "style": "CREATESTRUCT*.style",
+    "position": "WINDOWPOS.flags",
+    "scroll": "SCROLLINFO.fMask",
+    "files": "OPENFILENAME*.Flags",
+    "launch": "SHELLEXECUTEINFO*.fMask",
+    "item": "MENUITEMINFO*.fMask",
+    "memory": "MEMORY_BASIC_INFORMATION.State",
+    "protection": "MEMORY_BASIC_INFORMATION.Protect MEMORY_BASIC_INFORMATION.AllocationProtect",
+    "kind": "SERVICE_STATUS.dwServiceType",
+    "running": "SERVICE_STATUS.dwCurrentState",
+    "accepted": "SERVICE_STATUS.dwControlsAccepted",
+    "compression": "BITMAPINFOHEADER.biCompression",
+    "family": "struct~sockaddr.sa_family struct~sockaddr_in.sin_family",
+}
+
 WINDOWS_USES = {
     "access": "CreateFile*:2 CreateNamedPipe*:0",
     "share": "CreateFile*:3",
@@ -289,6 +324,10 @@ HEADERS = {
 }
 
 
+for name, fields in FIELDS.items():
+    WINDOWS_USES[name] = " ".join([WINDOWS_USES.get(name, ""), *(f"{f}:=" for f in fields.split())])
+
+
 def values(system, names):
     """The value of each name, from an assembly file of the compiler."""
     compiler, headers = HEADERS[system]
@@ -312,7 +351,7 @@ def write(system, lists, uses):
     for name, where in uses.items():
         for use in where.split():
             function, place = use.split(":")
-            for f in [function[:-1] + c for c in "AW"] if function.endswith("*") else [function]:
+            for f in [function.replace("*", c) for c in "AW"] if "*" in function else [function]:
                 if place != "0":
                     functions.setdefault(f, {})[place] = name
     print(f"# {system}")

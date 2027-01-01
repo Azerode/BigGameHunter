@@ -181,6 +181,11 @@ pub trait LanguagePack: Sync {
         c::constants::address(function, parameter, value, image)
     }
 
+    /// The name of a handle that the system has for every program.
+    fn named_handle(&self, value: u64, image: &Image) -> Option<&'static str> {
+        c::constants::handle(value, image)
+    }
+
     /// Fixed declaration of a function the program itself must define, such as
     /// the one that starts it.
     fn role(&self, name: &str, image: &Image) -> Option<Prototype> {

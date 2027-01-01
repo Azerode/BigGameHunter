@@ -527,6 +527,18 @@ impl Finder<'_> {
         changed
     }
 
+    fn of_library(&self, t: &CType) -> bool {
+        let program = self.program;
+        matches!(t, CType::Pointer(t) if matches!(&**t, CType::Record(n) if program.pack.library_type(n, &program.image).is_some()))
+    }
+
+    /// Whether the fields that a function uses can all be in what a library wants:
+    /// its structure can be the start of a larger one.
+    fn fits(&self, node: usize, t: &CType) -> bool {
+        let size = if let CType::Pointer(t) = t { self.program.symbols.size(t) as i64 } else { 0 };
+        !matches!(t, CType::Pointer(t) if matches!(**t, CType::Record(_))) || size == 0 || self.nodes[node].fields.range(size..).next().is_none()
+    }
+
     /// Notes what other parts of the application know.
     fn told(&mut self, traces: &[(u64, Trace)]) {
         let program = self.program;
@@ -567,11 +579,11 @@ impl Finder<'_> {
                     Event::Call { at, target, .. } => {
                         name = if let Target::Import(n) = target { Some(n.as_str()) } else { None };
                         let result = name.and_then(|n| program.pack.prototype(n, &program.image)).map(|p| p.result);
-                        if let Some(CType::Pointer(to)) = result {
+                        if let Some(to) = result.filter(|t| matches!(t, CType::Pointer(_)) || t.is_handle()) {
                             let node = self.at(Place::Result(*at));
                             self.nodes[node].address = true;
-                            if *to != CType::Void {
-                                self.nodes[node].known = Some(to.pointer());
+                            if to != CType::Void.pointer() && !to.is_handle() {
+                                self.nodes[node].known = Some(to);
                             }
                         }
                     }
@@ -580,9 +592,12 @@ impl Finder<'_> {
                         let list = wanted.entry(name).or_insert_with(|| crate::decompile::positions(program, name));
                         for (n, kind) in list.clone().into_iter().filter(|w| w.1.is_pointer()) {
                             let Some(v) = args.get(usize::from(n)).copied().flatten() else { continue };
-                            if let Some((node, 0)) = self.node(*addr, t, v) {
+                            // A variable of the program can be a whole structure. Text has no known end.
+                            let whole = matches!((v, &kind), (Value::Address(_), CType::Pointer(t)) if matches!(**t, CType::Record(_)));
+                            let found = if whole { self.argument(*addr, t, v) } else { self.node(*addr, t, v) };
+                            if let Some((node, 0)) = found {
                                 self.nodes[node].address = true;
-                                if kind != CType::Void.pointer() {
+                                if kind != CType::Void.pointer() && !kind.is_handle() && self.fits(node, &kind) {
                                     self.nodes[node].known.get_or_insert(kind);
                                 }
                             }
@@ -683,6 +698,15 @@ impl Finder<'_> {
             let own = self.at(*place);
             if let Some(t) = self.nodes[own].known.clone() {
                 changed |= self.describe(from, &t);
+            }
+            // The structure of a library, from everywhere.
+            let mut types = from.iter().map(|n| self.nodes[self.root(*n)].known.clone());
+            if let (None, Some(Some(t))) = (&self.nodes[own].known, types.next()) {
+                if self.of_library(&t) && types.all(|o| o.as_ref() == Some(&t)) && self.fits(own, &t) {
+                    self.nodes[own].known = Some(t);
+                    changed = true;
+                    continue;
+                }
             }
             if !self.is_struct(own) {
                 continue;

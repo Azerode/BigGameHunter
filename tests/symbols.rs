@@ -56,7 +56,7 @@ fn check(header: &str, code: &str) {
         "->at[1].y",
         "local.at[1].x = argc;",
         "local.flag = 1;",
-        "local.kind = KIND_A;",
+        "memset(&local, 0, ",
         "Item table[3] = {{\"one\", 1.5, {{1, 2}, {3, 4}}, {7}, {9}, 1, 5, KIND_B, 1}};",
     ];
     for text in expected {

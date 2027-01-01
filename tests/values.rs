@@ -113,6 +113,36 @@ fn functions_of_windows_receive_names() {
 }
 
 #[test]
+fn structures_of_windows_have_their_fields() {
+    for (cc, size) in [("x86_64-w64-mingw32-gcc", 104), ("i686-w64-mingw32-gcc", 68)].into_iter().filter(|c| common::installed(c.0)) {
+        for level in ["-O0", "-O1"] {
+            let program = common::scratch(&format!("values-structures-{cc}{level}")).join("structures.exe");
+            common::compile(cc, &[level, "-s"], &source("structures.c"), &program).unwrap();
+            let (_, code) = decompile(&program);
+            let zeros = format!("memset(&startupinfo, 0, {size});");
+            let expected = [
+                "(RECT *a1)",
+                "a1->right++;",
+                "a1->bottom += 2;",
+                "STARTUPINFOA startupinfo;",
+                &zeros,
+                "startupinfo.dwFlags = STARTF_USESHOWWINDOW;",
+                "CloseHandle(process_information.hThread);",
+                "HANDLE v1;",
+                "v1 == INVALID_HANDLE_VALUE",
+                "(find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)",
+                "puts(find_data.cFileName);",
+                "GetMessageA(&msg, NULL, 0, 0)",
+                "RECT g_",
+                ".right - g_",
+                "HKEY_CURRENT_USER",
+            ];
+            contains(&code, &expected);
+        }
+    }
+}
+
+#[test]
 fn projects_use_the_lists_of_the_symbols() {
     let Some(cc) = common::compiler() else { return };
     let program = common::scratch("values-project").join("doors.exe");

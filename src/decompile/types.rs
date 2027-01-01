@@ -3,7 +3,7 @@
 use super::ir::*;
 use super::signature::{Place, Returns};
 use super::{Body, Context};
-use crate::ctype::CType;
+use crate::ctype::{CType, HANDLE};
 use crate::objects::{is_variant, variant};
 use crate::progress;
 use crate::symbols::Part;
@@ -182,7 +182,14 @@ struct Evidence {
     mixed: bool,
     /// Type from a declared function, which wins over guesses.
     declared: Option<CType>,
+    /// A function of the system wants it or gives it, without a word on what
+    /// it leads to.
+    handle: bool,
     signed: i32,
+}
+
+fn handle() -> CType {
+    CType::Value(HANDLE.to_string())
 }
 
 struct Inference<'a> {
@@ -199,6 +206,36 @@ struct Inference<'a> {
     object_sizes: Vec<Vec<(u8, bool)>>,
     /// Variables that cannot lead to a table of methods.
     not_tables: BTreeSet<VarId>,
+    /// The furthest place that the code computes from each variable.
+    furthest: Vec<u64>,
+    /// Variables that the code computes with.
+    numbers: Vec<bool>,
+}
+
+/// The largest distance that is added to each variable, and whether the code
+/// computes with it, as nobody does with what only the system follows.
+fn computed(func: &Func) -> (Vec<u64>, Vec<bool>) {
+    let mut furthest = vec![0; func.vars.len()];
+    let mut number = vec![false; func.vars.len()];
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| {
+            let Expr::Bin(op, size, a, b) = e else { return };
+            for side in [a, b].into_iter().filter(|_| !matches!(op, Bin::Eq | Bin::Ne)) {
+                if let Expr::Var(v) = **side {
+                    number[v] = true;
+                }
+            }
+            if let (Bin::Add, Expr::Var(v), Some(by)) = (op, &**a, b.as_const().filter(|by| sign_extend(*by, *size) > 0)) {
+                furthest[*v] = by.max(furthest[*v]);
+            }
+        });
+    });
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        if let Stmt::Assign(v, Expr::Bin(..), _) = s {
+            number[*v] = true;
+        }
+    }
+    (furthest, number)
 }
 
 /// Whether a type leads to a table of methods, in programs where a table is
@@ -333,7 +370,7 @@ impl Inference<'_> {
         match e {
             Expr::Var(v) => {
                 let var = &self.vars[*v];
-                var.declared.clone().or_else(|| var.pointer.clone().map(CType::pointer))
+                var.declared.clone().or_else(|| var.pointer.clone().map(CType::pointer)).or_else(|| var.handle.then(handle))
             }
             Expr::Addr(a) => {
                 let program = self.cx.program;
@@ -446,6 +483,14 @@ impl Inference<'_> {
         if matches!(e, Expr::Var(v) if self.not_tables.contains(v)) && is_table(self.cx, t) {
             return;
         }
+        // A structure of a library can be the start of a larger one.
+        if let (Expr::Var(v), CType::Pointer(inner)) = (e, t) {
+            let program = self.cx.program;
+            let library = matches!(&**inner, CType::Record(n) if program.pack.library_type(n, &program.image).is_some());
+            if library && self.furthest[*v] >= program.symbols.size(inner).max(1) {
+                return;
+            }
+        }
         // What a function receives was followed too.
         if matches!(e, Expr::Var(v) if self.body.param_vars.contains(&Some(*v)) && self.vars[*v].declared.as_ref() != Some(t)) && is_followed(self.cx, t) {
             return;
@@ -465,6 +510,7 @@ impl Inference<'_> {
                         }
                     }
                     CType::Pointer(_) => {}
+                    t if t.is_handle() => var.handle = !self.numbers[*v],
                     CType::Function | CType::Value(_) | CType::Truth(_) | CType::Listed(..) => var.declared = var.declared.take().or_else(|| Some(t.clone())),
                     CType::Int(_, signed) => var.signed += if *signed { 1 } else { -1 },
                     CType::Char => var.signed += 1,
@@ -689,6 +735,7 @@ impl Body {
 
 pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
     let count = body.func.vars.len();
+    let (furthest, numbers) = computed(&body.func);
     let mut state = Inference {
         body,
         cx,
@@ -699,6 +746,8 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         certain: cx.symbols(),
         structures: !cx.program.has_symbols,
         not_tables: if cx.program.image.told.types.table.is_some() { super::tables::others(&body.func, cx) } else { BTreeSet::new() },
+        furthest,
+        numbers,
     };
     let role = cx.declaration(body.addr);
     let described = cx.program.described(body.addr).is_some();
@@ -745,7 +794,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
     for _ in 0..4 {
         let before = state.vars.clone();
         state.round();
-        let same = |(a, b): (&Evidence, &Evidence)| a.pointer == b.pointer && a.declared == b.declared;
+        let same = |(a, b): (&Evidence, &Evidence)| a.pointer == b.pointer && a.declared == b.declared && a.handle == b.handle;
         if before.iter().zip(&state.vars).all(same) {
             break;
         }
@@ -762,7 +811,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
     }
     for (i, v) in body.param_vars.iter().enumerate() {
         let Some(v) = *v else { continue };
-        if state.vars[v].pointer.is_none() && state.vars[v].declared.is_none() {
+        if state.vars[v].pointer.is_none() && state.vars[v].declared.is_none() && !state.vars[v].handle {
             if let Some(t) = shared.hints.get(&(body.addr, i)) {
                 state.set_declared(&Expr::Var(v), &t.clone());
             }
@@ -784,6 +833,7 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
                 return if e.mixed { CType::Int(1, false) } else { t.clone() }.pointer();
             }
             match var.size {
+                s if e.handle && s == word => handle(),
                 1 if e.signed > 0 => CType::Char,
                 1 => CType::Int(1, false),
                 s => CType::Int(s, e.signed >= 0),

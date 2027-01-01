@@ -54,6 +54,7 @@ mod unread;
 mod vector;
 mod whole;
 mod x87;
+mod zeroed;
 
 pub(crate) use caught::follow;
 pub(crate) use emit::string_at;
@@ -656,6 +657,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     }
     copied::find(cx, &mut body.objects, &mut body.func);
     shared::find(cx, &mut body.objects, &mut body.locals, &mut body.func);
+    zeroed::find(cx, &body.locals, &mut body.func);
     lists::find(cx, &body.locals, &body.params, &body.param_vars, &mut body.func);
     ssa::split_critical_edges(&mut body.func);
     if program.image.abi == Abi::X86 {

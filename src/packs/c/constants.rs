@@ -79,13 +79,26 @@ pub fn apply(p: &mut Prototype, image: &Image) {
 /// The name of a value that a function receives as an address, such as
 /// `HKEY_LOCAL_MACHINE`. `parameter` counts from 0.
 pub fn address(function: &str, parameter: usize, value: u64, image: &Image) -> Option<&'static str> {
-    // The same number on every system: 64-bit programs repeat its sign.
-    let short = value as u32;
-    if value != u64::from(short) && value != short as i32 as u64 {
-        return None;
-    }
     let (_, list) = uses(function, image).iter().find(|u| u.0 == parameter + 1)?;
-    table().lists[list].name(short.into())
+    table().lists[list].name(short(value)?)
+}
+
+/// A field of a structure, whose values have names.
+pub fn field(structure: &str, field: &str, size: u8, signed: bool) -> Option<CType> {
+    let place = format!("{}.{field}", structure.replace(' ', "~"));
+    let (_, list) = table().uses["windows"].get(place.as_str())?.first()?;
+    Some(CType::Listed(format!("{}:{list}", CType::Int(size, signed).name()), size, signed))
+}
+
+/// The same number on every system: 64-bit programs repeat its sign.
+fn short(value: u64) -> Option<u64> {
+    let short = value as u32;
+    (value == u64::from(short) || value == short as i32 as u64).then_some(short.into())
+}
+
+/// The roots of the registry, wherever they are.
+pub fn handle(value: u64, image: &Image) -> Option<&'static str> {
+    table().lists["windows.roots"].name(short(value).filter(|_| image.format == Format::Pe)?)
 }
 
 #[cfg(test)]
