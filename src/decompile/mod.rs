@@ -53,6 +53,7 @@ mod twins;
 mod types;
 mod unread;
 mod vector;
+mod waiting;
 mod whole;
 mod x87;
 mod zeroed;
@@ -1572,6 +1573,7 @@ fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>], exact: b
                     !leftover && !a.any(&mut |a| matches!(a, Expr::Unknown(..)))
                 };
                 let stays = |i: usize, a: &Expr| matches!(a, Expr::Var(v) if passed_on.iter().skip(i).take(near).any(|p| *p == Some(*v)));
+                let pointer = matches!(c.callee, Callee::Pointer(_));
                 let first = if in_place {
                     // Those that did not move come first, or the call takes one
                     // after the others, and probably no more.
@@ -1582,7 +1584,7 @@ fn drop_guessed_arguments(func: &mut Func, passed_on: &[Option<VarId>], exact: b
                 } else {
                     // Hardened functions lost up to three arguments, so positions may differ.
                     // Exact conventions only count what the code just put there.
-                    c.args.iter().enumerate().skip(c.guessed_from).position(|(i, a)| !exact && stays(i, a) || !known(a))
+                    c.args.iter().enumerate().skip(c.guessed_from).position(|(i, a)| !exact && !pointer && stays(i, a) || !known(a))
                 };
                 if let Some(n) = first {
                     c.args.truncate(c.guessed_from + n);
