@@ -274,6 +274,10 @@ struct Global {
 }
 
 /// Helper functions that the output may need.
+/// Lets a compiler accept pointers to functions that are not declared as the
+/// functions themselves.
+const POINTERS: &str = "pointers";
+
 const HELPERS: &[(&str, &str)] = &[
     ("text", "// A text: its address and its length.\n#define text(p, n) (struct string){p, n}"),
     ("list", "// A list that is full: its address, and how many values it has.\n#define list(p, n) (struct slice){p, n, n}"),
@@ -529,6 +533,8 @@ struct Printer<'a> {
     wanted: BTreeMap<(u64, usize), VarId>,
     unknown: RefCell<bool>,
     asm: RefCell<bool>,
+    /// What the functions receive whose address is in a variable.
+    received: BTreeMap<VarId, Vec<CType>>,
 }
 
 impl Printer<'_> {
@@ -1826,6 +1832,62 @@ impl Printer<'_> {
         text
     }
 
+    /// The parameters of the functions that the variables of this one point to,
+    /// where all the calls through a variable agree.
+    fn received_through_pointers(&self) -> BTreeMap<VarId, Vec<CType>> {
+        let mut out: BTreeMap<VarId, Option<Vec<Option<CType>>>> = BTreeMap::new();
+        self.body.func.for_each_expr(&mut |e| {
+            e.visit(&mut |e| {
+                let Expr::Call(c) = e else { return };
+                let Callee::Pointer(p) = &c.callee else { return };
+                let Expr::Var(v) = **p else { return };
+                let given = self.given_through(c);
+                let known = match out.remove(&v) {
+                    None => given,
+                    Some(before) => before.zip(given).filter(|(a, b)| a.len() == b.len()).and_then(|(a, b)| a.into_iter().zip(b).map(|(a, b)| self.both(a, b)).collect()),
+                };
+                out.insert(v, known);
+            })
+        });
+        let word = self.address_int();
+        out.into_iter().filter_map(|(v, types)| Some((v, types?.into_iter().map(|t| t.unwrap_or_else(|| word.clone())).collect()))).collect()
+    }
+
+    /// The types of what a call through a pointer gives, and nothing for a
+    /// constant, which can be of any type.
+    fn given_through(&self, c: &Call) -> Option<Vec<Option<CType>>> {
+        let plain = c.types.is_empty() && !c.args.is_empty() && self.files.cx.family(c.site).is_none() && self.other_results(c).is_empty();
+        let known = |a: &Expr| match a {
+            a if a.is_unset() => None,
+            Expr::Const(..) => Some(None),
+            a => Some(self.exact(a).t).filter(|t| matches!(t, CType::Int(..) | CType::Char | CType::Pointer(_) | CType::Value(_) | CType::Listed(..))).map(Some),
+        };
+        if plain { c.args.iter().map(known).collect() } else { None }
+    }
+
+    /// One type for what two calls give.
+    fn both(&self, a: Option<CType>, b: Option<CType>) -> Option<Option<CType>> {
+        Some(match (a, b) {
+            (None, t) | (t, None) => t,
+            (Some(a), Some(b)) if a == b => Some(a),
+            (Some(a), Some(b)) if a.is_pointer() && b.is_pointer() => Some(CType::Void.pointer()),
+            (Some(a), Some(b)) if a.is_pointer() == b.is_pointer() => Some(int(a.size(self.word()).max(b.size(self.word())), true)),
+            _ => return None,
+        })
+    }
+
+    /// The declaration of a variable, with what its function receives.
+    fn declare(&self, v: Option<VarId>, t: &CType, name: &str) -> String {
+        let text = t.declare(name);
+        match (v.and_then(|v| self.received.get(&v)), text.strip_suffix("()")) {
+            (Some(types), Some(start)) if matches!(t, CType::Function | CType::Method(_)) => {
+                self.files.helper(POINTERS);
+                format!("{start}({})", types.iter().map(CType::name).collect::<Vec<_>>().join(", "))
+            }
+            _ => text,
+        }
+    }
+
     /// What a call gives to its function. The first `fixed` have a declaration.
     fn arguments(&self, c: &Call, fixed: usize) -> Vec<String> {
         let mut args: Vec<String> = c
@@ -1844,7 +1906,10 @@ impl Printer<'_> {
                         let object = matches!(self.expr(a).t, CType::Pointer(t) if matches!(&*t, CType::Record(n) if self.files.cx.is_object(n)));
                         (!object).then(|| CType::Void.pointer())
                     }
-                    (Callee::Pointer(_), _) => self.files.cx.virtual_parameter(c.site, i, &self.files.shared),
+                    (Callee::Pointer(p), _) => match &**p {
+                        Expr::Var(v) if self.received.contains_key(v) => return self.assigned(a, &self.received[v][i]).at(TERNARY),
+                        _ => self.files.cx.virtual_parameter(c.site, i, &self.files.shared),
+                    },
                     _ => None,
                 };
                 if let (Some(v), Callee::Import(name), true) = (a.as_const(), &c.callee, known.as_ref().is_some_and(CType::is_pointer)) {
@@ -2846,7 +2911,10 @@ pub fn write_with(cx: &Context, bodies: &[Body], prepared: &Prepared, failed: &B
         let _ = writeln!(header, "#include <{h}>");
     }
     drop(headers);
-    let helpers = files.helpers.borrow();
+    let mut helpers = files.helpers.borrow().clone();
+    if helpers.remove(POINTERS) {
+        let _ = write!(header, "\n// The pointers only say what their functions seem to receive.\n#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types\"\n");
+    }
     if !helpers.is_empty() {
         if helpers.iter().any(|h| h.contains("fill")) && !files.headers.borrow().contains("stddef.h") {
             header.push_str("#include <stddef.h>\n");
@@ -3006,7 +3074,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         wanted: super::several::wanted(&body.func),
         unknown: RefCell::new(false),
         asm: RefCell::new(false),
+        received: BTreeMap::new(),
     };
+    let printer = Printer { received: printer.received_through_pointers(), ..printer };
     let params: Vec<String> = body
         .params
         .iter()
@@ -3027,7 +3097,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
             }
             let t = files.shared.params.get(&(body.addr, i)).cloned().unwrap_or(int(body.func.word, true));
             let name = body.param_vars[i].map_or_else(|| unused[i].clone(), |v| printer.names[v].clone());
-            Some(t.declare(&name))
+            Some(printer.declare(body.param_vars[i], &t, &name))
         })
         .collect();
     let list = if params.is_empty() { "void".to_string() } else { params.join(", ") };
@@ -3090,7 +3160,7 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         let t = &typed.vars[v];
         let name = printer.names[v].clone();
         if t.is_pointer() {
-            by_type.push((t.declare(&name), Vec::new()));
+            by_type.push((printer.declare(Some(v), t, &name), Vec::new()));
             continue;
         }
         match by_type.iter_mut().find(|x| x.0 == t.name() && !x.1.is_empty()) {

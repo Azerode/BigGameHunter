@@ -220,6 +220,24 @@ fn registers_that_are_only_passed_on_are_no_parameters() {
 }
 
 #[test]
+fn calls_through_pointers_keep_their_arguments() {
+    for cc in ["gcc", "clang", "aarch64-linux-gnu-gcc"] {
+        for level in ["-O1", "-O2"] {
+            if cfg!(windows) || !common::installed(cc) {
+                eprintln!("skipped: no {cc} here");
+                continue;
+            }
+            let program = common::scratch(&format!("values-hooks-{cc}{level}")).join("hooks");
+            common::compile(cc, &[level], &source("hooks.c"), &program).unwrap();
+            let (_, code) = decompile(&program);
+            contains(&code, &["void (*func1)(int *);", "func1(a1);", "(a2, 7, (unsigned int)(a3 + 1));", "(a2, 9, 3);", "int find(int64_t (*a1)(int64_t, char *), ", "a1(v1, a3)"]);
+            let header = std::fs::read_to_string(program.with_extension("out").join("program.h")).unwrap();
+            contains(&header, &["#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types\"", "int find(int64_t (*a1)(int64_t, char *), "]);
+        }
+    }
+}
+
+#[test]
 fn projects_use_the_lists_of_the_symbols() {
     let Some(cc) = common::compiler() else { return };
     let program = common::scratch("values-project").join("doors.exe");

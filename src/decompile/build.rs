@@ -5,6 +5,7 @@ use super::lift::{Flow, Lifter};
 use super::signature::*;
 use super::simplify::simplify;
 use super::stackargs::{self, Outgoing};
+use super::waiting::{self, Event, Holds};
 use super::{lifetimes, objects, pairs, Context, x87};
 use crate::arm64::{self, Addresses, Op};
 use crate::ctype::CType;
@@ -602,12 +603,25 @@ struct PendingCall {
     name: Option<String>,
     /// For calls through a pointer: registers prepared for the call.
     prepared: usize,
+    /// Registers before the one that has the pointer.
+    free: usize,
     /// Reached by a jump: the return address is still on the stack.
     tail: bool,
     /// Most argument slots, when something tells it.
     limit: Option<usize>,
     /// The function removes exactly that many.
     exact: bool,
+}
+
+impl PendingCall {
+    /// Counts the registers of arguments, with what they hold. What only
+    /// passes through says nothing, but few pointers lead to functions without
+    /// any parameter.
+    fn wait_for(&mut self, holds: &[Holds]) {
+        let set = &holds[..holds.iter().position(|h| *h == Holds::Lost).unwrap_or(holds.len()).min(self.free)];
+        let waiting = set.iter().rposition(|h| *h == Holds::Waiting).map_or(0, |i| i + 1);
+        self.prepared = self.prepared.max(waiting).max(set.len().min(1));
+    }
 }
 
 /// Whether execution continues after a call.
@@ -677,6 +691,8 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let apart = source.ways.values().flatten().any(|w| matches!(w.catch.place, Start::Apart { .. }));
     let kept = apart.then(|| Kept::new(func, cx, source));
     let listed = listed(cx, source);
+    let registers = if abi == Abi::X86 || abi.own().is_some() || on_stack { &[][..] } else { int_registers(abi) };
+    let mut events: Vec<Vec<Event>> = Vec::new();
     let room = if abi == Abi::X86 { makes_room(source) } else { pushes_rax(source) };
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
@@ -690,6 +706,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
         lifter.depth = depths.before.get(&start).copied().unwrap_or(0);
         let mut term = Term::Stop;
         let mut written: BTreeSet<usize> = BTreeSet::new();
+        let mut done: Vec<Event> = Vec::new();
         let mut at = start;
         loop {
             let Some(insn) = source.code.get(&at) else {
@@ -726,21 +743,32 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     }
                 }
             }
+            waiting::events(&lifter.stmts[first..], registers, &mut done);
             let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
                 let (callee, mut signature, name) = resolve_callee(cx, insn, target, pointer);
                 let cleanup = stackargs::cleanup(cx, source, insn, target.or_else(|| cx.shown_by(cx.family(insn.addr)?)), name.as_deref());
                 let on_x87 = depths.results.contains(&insn.addr);
-                let prepared = if signature.is_none() && abi != Abi::X86 && !on_stack {
-                    // The register that has the address of a check does not count either.
-                    let check = source.guarded.get(&insn.addr).map_or(&[][..], |g| &g.written.operands);
-                    let used = |r: usize| insn.operands.iter().chain(check).any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
+                // The register that has the address of a check does not count either.
+                let check = source.guarded.get(&insn.addr).map_or(&[][..], |g| &g.written.operands);
+                let used = |r: usize| insn.operands.iter().chain(check).any(|o| matches!(o, Operand::Reg(x) if x.num as usize == r));
+                let free = registers.iter().take_while(|r| !used(**r)).count();
+                let object = usize::from(cx.program.classes.flow.objects.contains(&insn.addr));
+                let prepared = if signature.is_none() && abi.own().is_some() && !on_stack {
                     // Some can still be there since the start.
                     let stays = |r: usize| told.pairs && cx.receives(source.addr, r);
-                    int_registers(abi).iter().take_while(|r| (written.contains(r) || stays(**r)) && !used(**r)).count().max(cx.program.classes.flow.objects.contains(&insn.addr).into())
+                    int_registers(abi).iter().take_while(|r| (written.contains(r) || stays(**r)) && !used(**r)).count().max(object)
+                } else if abi != Abi::X86 && !on_stack {
+                    object
                 } else {
                     0
                 };
                 let changes = target.and_then(|t| cx.changes.get(&t)).copied().unwrap_or(u128::MAX);
+                if signature.is_none() {
+                    done.push(Event::Call(pending.len()));
+                }
+                // What a function takes is not for the next one.
+                let takes = |r: usize| signature.iter().flat_map(|s| &s.params).any(|p| p.place == Place::Register(r));
+                done.extend(registers.iter().filter(|r| changes & 1 << **r != 0 || takes(**r)).map(|r| Event::Lose(*r)));
                 // The compiler can prepare arguments early, when it knows that
                 // the calls before leave them alone.
                 let passed = signature.as_ref().map_or(&[][..], |s| &s.params);
@@ -781,7 +809,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 lifter.func.vars[result].float = float;
                 // Results come after the parameters.
                 let limit = cleanup.limit.or_else(|| stacked.and_then(|s| s.first()).map(|r| usize::from(r.at) / usize::from(abi.word())));
-                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, tail, limit, exact: cleanup.removed > 0 });
+                pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, free, tail, limit, exact: cleanup.removed > 0 });
                 lifter.stmts.push(if returns == Returns::Nothing {
                     Stmt::Eval(call, Origins::default())
                 } else {
@@ -974,6 +1002,10 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
         let last = origins.last().map(|o| o.1).filter(|a| tail.is_some() || source.code[a].stops() || source.code[a].name == "j");
         let from = last.map(Origins::at).unwrap_or_default();
         func.blocks.push(Block { addr: start, phis: Vec::new(), stmts, term, from });
+        events.push(done);
+    }
+    for (n, holds) in waiting::at_calls(&func.blocks, &events, registers) {
+        pending[n].wait_for(&holds);
     }
     exits.write(source, kept.as_ref(), cx, func, &index);
     pending
