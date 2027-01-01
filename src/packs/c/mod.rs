@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 pub mod constants;
+mod structures;
 
 pub struct CPack;
 
@@ -405,7 +406,12 @@ impl LanguagePack for CPack {
         let mut p = parse_prototype(&text, image.abi)?;
         p.name = plain.to_string();
         constants::apply(&mut p, image);
+        structures::apply(&mut p, image);
         Some(p)
+    }
+
+    fn structures(&self, symbol: &str, image: &Image) -> Vec<Structure> {
+        structures::of(symbol, image)
     }
 
     fn role(&self, name: &str, image: &Image) -> Option<Prototype> {
@@ -493,11 +499,15 @@ impl LanguagePack for CPack {
     }
 
     fn library_type(&self, name: &str, image: &Image) -> Option<LibraryType> {
-        let hidden = |header, name| Some(LibraryType { header, hidden: Some(name) });
+        let hidden = |header, name| Some(LibraryType { header, hidden: Some(name), usual: None });
         let header = match name {
             "struct _IO_FILE" | "struct _iobuf" | "FILE" => return hidden("stdio.h", "FILE"),
             "struct __dirstream" | "DIR" => return hidden("dirent.h", "DIR"),
             "struct tm" => "time.h",
+            _ if image.format == Format::Pe && structures::header(name).is_some() => {
+                let (header, usual) = structures::header(name)?;
+                return Some(LibraryType { header, hidden: None, usual: Some(usual).filter(|u| *u != name) });
+            }
             _ if image.format == Format::Pe && is_windows_type(name) => "windows.h",
             // Windows headers declare the others in their own way.
             _ if image.format == Format::Pe => return None,
@@ -522,7 +532,7 @@ impl LanguagePack for CPack {
             "struct sigaction" | "__sigset_t" => "signal.h",
             _ => return None,
         };
-        Some(LibraryType { header, hidden: None })
+        Some(LibraryType { header, hidden: None, usual: None })
     }
 
     fn is_runtime(&self, name: &str) -> bool {

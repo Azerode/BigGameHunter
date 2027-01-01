@@ -84,6 +84,7 @@ The other methods answer questions while the program is read:
 | `introduction` | What should the reader know first? | Two lines at the top of `program.c` |
 | `prototype`, `header` | How is this library function declared? | As in C |
 | `named_values`, `named_address` | Which values of these parameters and results have a name, and which addresses are in fact one, such as `HKEY_LOCAL_MACHINE`? | As in C |
+| `named_handle` | Which values of a handle have a name, such as `INVALID_HANDLE_VALUE`? | As in C |
 | `list_calls` | How to call the work on the lists of the library, which compilers copy into programs: make, add, extend and free | As in C, no name |
 | `classes` | What does the program say about its classes: their names, what each one is based on, their virtual methods? | Reads the tables that objects start with, in `tables.rs` |
 | `table_words`, `first_methods` | What comes before the methods in these tables, and which methods do all the classes have? | Twelve words, then `destroy` and twelve others |

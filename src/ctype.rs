@@ -30,6 +30,12 @@ pub enum CType {
     Array(Box<CType>, u64),
 }
 
+/// An address that only the system follows.
+pub const HANDLE: &str = "HANDLE";
+
+/// The one that functions give back when they fail.
+pub const INVALID_HANDLE: &str = "INVALID_HANDLE_VALUE";
+
 impl CType {
     pub fn pointer(self) -> CType {
         CType::Pointer(Box::new(self))
@@ -48,7 +54,11 @@ impl CType {
     }
 
     pub fn is_pointer(&self) -> bool {
-        matches!(self, CType::Pointer(_) | CType::Function | CType::Method(_))
+        matches!(self, CType::Pointer(_) | CType::Function | CType::Method(_)) || self.is_handle()
+    }
+
+    pub fn is_handle(&self) -> bool {
+        matches!(self, CType::Value(n) if n == HANDLE)
     }
 
     pub fn is_float(&self) -> bool {
@@ -186,7 +196,7 @@ pub(crate) fn parse_type(text: &str, abi: Abi) -> Option<CType> {
         "mode_t" | "uid_t" | "gid_t" | "socklen_t" | "DWORD" => CType::Int(4, false),
         "wchar_t" if abi.is_win64() => CType::Int(2, false),
         "wchar_t" => CType::Int(4, true),
-        "HANDLE" => CType::Void.pointer(),
+        HANDLE => CType::Value(HANDLE.to_string()),
         "callback" => CType::Function,
         other => CType::Named(other.to_string()),
     };

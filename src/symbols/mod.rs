@@ -159,6 +159,8 @@ pub struct LibraryType {
     pub header: &'static str,
     /// Name to use instead, when programs never look inside it.
     pub hidden: Option<&'static str>,
+    /// The name that everybody uses for it, such as `RECT` for `struct tagRECT`.
+    pub usual: Option<&'static str>,
 }
 
 /// What the position of a local variable is counted from.
@@ -309,12 +311,21 @@ impl Symbols {
         fn walk(t: &mut CType, library: &dyn Fn(&str) -> Option<LibraryType>) {
             match t {
                 CType::Record(n) | CType::Named(n) => {
-                    if let Some(LibraryType { hidden: Some(name), .. }) = library(n) {
-                        *t = CType::Named(name.to_string());
+                    match library(n) {
+                        Some(LibraryType { hidden: Some(name), .. }) => *t = CType::Named(name.to_string()),
+                        Some(LibraryType { usual: Some(name), .. }) => *t = CType::Record(name.to_string()),
+                        _ => {}
                     }
                 }
                 CType::Pointer(t) | CType::Array(t, _) => walk(t, library),
                 _ => {}
+            }
+        }
+        let usual = |n: &String| library(n).and_then(|l| l.usual).map(|u| (n.clone(), u.to_string()));
+        let known: Vec<(String, String)> = self.records.keys().filter_map(usual).collect();
+        for (name, usual) in known {
+            if let Some(record) = self.records.remove(&name) {
+                self.records.insert(usual, record);
             }
         }
         let mut each = |t: &mut CType| walk(t, library);

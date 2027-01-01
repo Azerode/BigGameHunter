@@ -54,6 +54,7 @@ mod unread;
 mod vector;
 mod whole;
 mod x87;
+mod zeroed;
 
 pub(crate) use caught::follow;
 pub(crate) use emit::string_at;
@@ -121,6 +122,7 @@ pub fn declared_positions(program: &Program, f: &crate::symbols::FunctionSymbols
 fn position(abi: Abi, place: Place) -> Option<u8> {
     let n = match place {
         Place::Stack(n) if abi == Abi::X86 => n + 1,
+        Place::Stack(n) if abi == Abi::Win64 => n,
         Place::Register(1) if abi == Abi::X86 => 0,
         Place::Register(r) if abi != Abi::X86 => {
             let registers = int_registers(abi);
@@ -656,6 +658,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     }
     copied::find(cx, &mut body.objects, &mut body.func);
     shared::find(cx, &mut body.objects, &mut body.locals, &mut body.func);
+    zeroed::find(cx, &body.locals, &mut body.func);
     lists::find(cx, &body.locals, &body.params, &body.param_vars, &mut body.func);
     ssa::split_critical_edges(&mut body.func);
     if program.image.abi == Abi::X86 {

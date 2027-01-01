@@ -135,7 +135,7 @@ pub struct Trace {
 const APART: i64 = 0x10_0000;
 
 /// Parameters on the stack to look at, on x86.
-const MOST_PARAMS: u8 = 8;
+const MOST_PARAMS: u8 = 12;
 
 /// Elements of an array on the stack to look at.
 const MOST_LENT: i64 = 16;
@@ -525,7 +525,14 @@ impl Tracer<'_> {
         if abi != Abi::X86 {
             // Linux keeps a register apart for the address of a large result.
             let result = (abi == Abi::Arm64).then_some(8);
-            return registers(abi).iter().copied().chain(result).map(|r| state.general[usize::from(r)]).collect();
+            let mut args: Vec<Option<Value>> = registers(abi).iter().copied().chain(result).map(|r| state.general[usize::from(r)]).collect();
+            if abi == Abi::Win64 {
+                // The others come after the place kept for the registers.
+                let over = if insn.name == "jmp" { 8 } else { 0 };
+                let top = state.general[usize::from(RSP)].map(|v| shifted(v, over));
+                args.extend((args.len() as i64..i64::from(MOST_PARAMS)).map(|n| top.and_then(|t| self.known(state, shifted(t, 8 * n)))));
+            }
+            return args;
         }
         let over = if insn.name == "jmp" { 4 } else { 0 };
         let top = state.general[usize::from(RSP)].map(|v| shifted(v, over));

@@ -11,7 +11,7 @@ use super::structure::{structure, Catch, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Alone, Body, Context, Hidden};
 use crate::classes::Slot;
-use crate::ctype::CType;
+use crate::ctype::{CType, INVALID_HANDLE};
 use crate::image::{Format, Image};
 use crate::objects::{is_variant, variant, Action};
 use crate::symbols::{whole, Group, NamedValues, Part, Step};
@@ -784,6 +784,37 @@ impl Printer<'_> {
     }
 
     /// Text for the memory at an address.
+    /// The number that has these bytes of a structure, and the first bit that the
+    /// code reads there.
+    fn around(&self, addr: &Expr, size: u8) -> Option<(Text, u32)> {
+        let parts = split(addr, &|e| self.is_pointer(e));
+        let base = self.base(parts.base?)?;
+        let offset = parts.offset.wrapping_add(base.delta);
+        let part = |offset, size| self.part(&base, &parts.terms, offset, Part::Value(size, false));
+        if !matches!(base.element, CType::Record(_)) || offset < 0 || part(offset, size).is_some() {
+            return None;
+        }
+        let sizes = [2u8, 4, 8].into_iter().filter(|s| *s > size);
+        sizes.flat_map(|s| (0..s / size).map(move |n| (s, n * size))).find_map(|(wide, by)| {
+            let whole = part(offset.checked_sub(by.into()).filter(|o| *o >= 0)?, wide)?;
+            let number = matches!(whole.t, CType::Int(s, _) if s == wide);
+            (number && whole.precedence == POSTFIX).then_some((whole, u32::from(by) * 8))
+        })
+    }
+
+    /// The same for the test of some of its bits, which then have their place in
+    /// the whole number.
+    fn tested_bits(&self, e: &Expr, bits: u64) -> Option<Text> {
+        let Expr::Load { addr, size, float: false } = without_casts(e).0 else { return None };
+        let (whole, first) = self.around(addr, *size).filter(|_| bits <= mask(*size))?;
+        let size = whole.t.size(self.word());
+        let value = bits << first;
+        let named = whole.list.as_deref().and_then(|list| self.named_bits(value, list, size));
+        let number = || Text::new(if value > 9 { format!("0x{value:x}") } else { value.to_string() }, ATOM, int(size, false));
+        let t = whole.t.clone();
+        Some(self.binary("&", 7, whole, named.unwrap_or_else(number), t))
+    }
+
     fn place(&self, addr: &Expr, size: u8, float: bool) -> Text {
         let wanted = if float { CType::Float(size) } else { int(size, true) };
         let parts = split(addr, &|e| self.is_pointer(e));
@@ -998,7 +1029,7 @@ impl Printer<'_> {
         if let (CType::Truth(_), Some((value, _))) = (target, super::simplify::truth(e)) {
             return Text { t: target.clone(), ..self.condition(&value) };
         }
-        if let (CType::Listed(..), Expr::Select(c, a, b, _)) = (target, e) {
+        if let (true, Expr::Select(c, a, b, _)) = (matches!(target, CType::Listed(..)) || target.is_handle(), e) {
             let (c, a, b) = (self.condition(c), self.assigned(a, target), self.assigned(b, target));
             return Text::new(format!("{} ? {} : {}", c.at(TERNARY + 1), a.at(TERNARY + 1), b.at(TERNARY)), TERNARY, target.clone());
         }
@@ -1058,9 +1089,16 @@ impl Printer<'_> {
                 CType::Char => {
                     return character(v).map_or_else(|| literal(v, 1, true), |c| Text::new(c, ATOM, CType::Char));
                 }
-                CType::Pointer(_) | CType::Function | CType::Method(_) if v == 0 => {
+                t if t.is_pointer() && v == 0 => {
                     self.files.header("stddef.h");
                     return Text::new("NULL", ATOM, target.clone());
+                }
+                t if t.is_handle() && v == mask(self.word()) => return Text::new(INVALID_HANDLE, ATOM, target.clone()),
+                t if t.is_handle() => {
+                    let program = self.files.cx.program;
+                    if let Some(name) = program.pack.named_handle(v, &program.image) {
+                        return Text::new(name, ATOM, target.clone());
+                    }
                 }
                 _ => {}
             }
@@ -1077,6 +1115,8 @@ impl Printer<'_> {
             (CType::Int(..) | CType::Char, CType::Int(..) | CType::Char) => t,
             (CType::Float(_), CType::Float(_)) => t,
             (CType::Pointer(_), CType::Pointer(_)) if t.t == void || *target == void => t,
+            (CType::Pointer(_), to) if to.is_handle() => t,
+            (from, CType::Pointer(_)) if from.is_handle() => t,
             (_, CType::Void) => t,
             // C has no conversion between them: the bits are the same.
             (CType::Float(size), CType::Pointer(_)) => {
@@ -1150,7 +1190,11 @@ impl Printer<'_> {
             Expr::Addr(a) => self.program_address(*a),
             Expr::Stack(_) => self.address(e).unwrap_or_else(|| self.doubt(self.word())),
             Expr::Load { addr, size, float: false } if *size > LARGEST_NUMBER => self.object(addr, *size).unwrap_or_else(|| self.place(addr, self.word(), false)),
-            Expr::Load { addr, size, float } => self.place(addr, *size, *float),
+            Expr::Load { addr, size, float } => match self.around(addr, *size).filter(|_| !float) {
+                Some((whole, 0)) => whole.cast(int(*size, true)),
+                Some((whole, first)) => Text::new(format!("{} >> {first}", whole.at(9)), 9, whole.t).cast(int(*size, true)),
+                None => self.place(addr, *size, *float),
+            },
             Expr::Un(op, size, a) => self.unary(*op, *size, a),
             Expr::Bin(op, size, a, b) => self.operation(e, *op, *size, a, b),
             Expr::Cast(kind, from, to, x) => self.conversion(*kind, *from, *to, x),
@@ -1354,6 +1398,12 @@ impl Printer<'_> {
                 return self.binary(s, 7, t, named.unwrap_or_else(|| literal(c >> low, 4, true)), truth);
             }
         }
+        if let (Bin::Eq | Bin::Ne, Expr::Bin(Bin::And, _, x, bits), Some(0)) = (op, a, b.as_const()) {
+            if let Some(x) = bits.as_const().and_then(|bits| self.tested_bits(x, bits)) {
+                let s = if op == Bin::Eq { "==" } else { "!=" };
+                return self.binary(s, 8, x, literal(0, 4, true), truth).with_precedence(7);
+            }
+        }
         match op {
             Bin::Add => arithmetic("+", 10, self.sized_int(a, size), self.sized_int(b, size)),
             Bin::Sub => arithmetic("-", 10, self.sized_int(a, size), self.sized_int(b, size)),
@@ -1437,8 +1487,9 @@ impl Printer<'_> {
                 let (mut x, mut y) = (self.exact(a), self.exact(b));
                 x = self.first_field(&x, &y.t).unwrap_or(x);
                 y = self.first_field(&y, &x.t).unwrap_or(y);
-                if x.t.is_pointer() && (b.is_const(0) || y.t == x.t) {
-                    if b.is_const(0) {
+                let none = b.is_const(0) || x.t.is_handle() && b.is_const(mask(size));
+                if x.t.is_pointer() && (none || y.t == x.t) {
+                    if none {
                         y = self.convert(y, &x.t);
                     }
                 } else if let (CType::Char, Some(c)) = (&x.t, y.constant) {
@@ -1796,7 +1847,7 @@ impl Printer<'_> {
                     (Callee::Pointer(_), _) => self.files.cx.virtual_parameter(c.site, i, &self.files.shared),
                     _ => None,
                 };
-                if let (Some(v), Callee::Import(name), Some(CType::Pointer(_) | CType::Function)) = (a.as_const(), &c.callee, &known) {
+                if let (Some(v), Callee::Import(name), true) = (a.as_const(), &c.callee, known.as_ref().is_some_and(CType::is_pointer)) {
                     let program = self.files.cx.program;
                     if let Some(name) = program.pack.named_address(name, i, v, &program.image) {
                         return name.to_string();

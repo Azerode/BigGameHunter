@@ -658,9 +658,31 @@ impl Program {
         }
     }
 
+    /// Makes one variable of those that are the fields of a structure of a
+    /// library: its size is sure.
+    fn join_objects(&mut self, addr: u64, t: &CType) {
+        let Some(end) = addr.checked_add(self.symbols.size(t)).filter(|end| *end > addr + 1) else { return };
+        let mut inside = self.objects.range(addr + 1..end).map(|o| *o.0).peekable();
+        let named = |a: u64| self.symbol_names.contains_key(&a) || self.symbols.variables.contains_key(&a);
+        let apart = self.objects.range(..addr).next_back().is_none_or(|(a, o)| a.saturating_add(o.1) <= addr);
+        let fits = self.image.section_at(addr).is_some_and(|s| end <= s.addr.saturating_add(s.size));
+        if inside.peek().is_none() || !apart || !fits || self.symbols.variables.contains_key(&addr) || self.objects.range(addr + 1..end).any(|(a, o)| named(*a) || a.saturating_add(o.1) > end) {
+            return;
+        }
+        let inside: Vec<u64> = inside.collect();
+        inside.iter().for_each(|a| drop(self.objects.remove(a)));
+        if let Some(o) = self.objects.get_mut(&addr) {
+            o.1 = end - addr;
+        }
+    }
+
     /// Gives a type to a variable that has none.
     fn describe_variable(&mut self, addr: u64, t: CType) {
         let own = self.image.section_at(addr).is_some_and(|s| !s.exec) && !self.image.imports.contains_key(&addr);
+        let sure = own && matches!(&t, CType::Record(n) if self.pack.library_type(n, &self.image).is_some());
+        if sure {
+            self.join_objects(addr, &t);
+        }
         let start = self.object_containing(addr).unwrap_or(addr);
         let size = self.symbols.size(&t);
         // Another variable can have a part of what looks like a structure.
@@ -669,7 +691,7 @@ impl Program {
         if !own || start != addr || self.symbols.variables.contains_key(&addr) || !t.is_pointer() && (known > 0 && known < size || next.is_some_and(|n| n - addr < size)) {
             return;
         }
-        if !t.is_pointer() && known == 0 && next.is_none_or(|n| n - addr > 2 * size) {
+        if !sure && !t.is_pointer() && known == 0 && next.is_none_or(|n| n - addr > 2 * size) {
             // It can be longer, or an array.
             return;
         }
