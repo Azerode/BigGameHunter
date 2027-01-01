@@ -120,4 +120,5 @@ def release_compiler(release):
     return {"bionic": "-7-", "focal": "-9-", "jammy": "-11-", "noble": "-13-"}[release.split("-")[0]]
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -114,3 +114,61 @@ fn known_features_are_found() {
         }
     }
 }
+
+/// Functions with texts of zlib, one that they use, and one that nothing calls.
+const INSIDE: &str = r#"
+#define KEEP __attribute__((noinline))
+struct stream { const char *message; int state, left; };
+KEEP int fail(struct stream *s, const char *why) { s->message = why; s->state = 29; return -3; }
+KEEP int head(struct stream *s, int v) { if (v % 31) return fail(s, "incorrect header check"); if ((v & 15) != 8) return fail(s, "unknown compression method"); return v >> 8; }
+KEEP int room(struct stream *s, int v) { s->left = v * 7; return v > 15 ? fail(s, "invalid window size") : v; }
+KEEP int take(struct stream *s, int v) { s->left -= v; return s->left * v; }
+KEEP int block(struct stream *s, int v) { if (v == 3) return fail(s, "invalid block type"); return take(s, v) + 1; }
+KEEP int stored(struct stream *s, int v) { if (v != 9) return fail(s, "invalid stored block lengths"); return take(s, v) ^ 5; }
+KEEP int far_back(struct stream *s, int v) { if (v > s->left) return fail(s, "invalid distance too far back"); return take(s, v) | 2; }
+int unpack(struct stream *s, int v) { return head(s, v) + room(s, v) + block(s, v) + stored(s, v) + far_back(s, v); }
+"#;
+
+const AROUND: &str = r#"
+#include <stdio.h>
+#define KEEP __attribute__((noinline))
+struct stream { const char *message; int state, left; };
+int unpack(struct stream *s, int v);
+KEEP int price(int v) { return v * 31 + 4; }
+KEEP int show(const char *text) { return puts(text); }
+KEEP int open_archive(int v) { struct stream s = { 0, 0, 0 }; int r = unpack(&s, v); if (s.message) show("The archive is damaged"); return r; }
+int main(int argc, char **argv) { return open_archive(argc) + price(argc); }
+"#;
+
+#[test]
+fn a_library_inside_is_apart() {
+    let others = ["x86_64-w64-mingw32-gcc", "i686-w64-mingw32-gcc", "aarch64-linux-gnu-gcc"];
+    for cc in common::compiler().into_iter().chain(others.into_iter().filter(|c| common::installed(c))) {
+        for level in ["-O0", "-O2"] {
+            let what = format!("{cc} {level}");
+            let folder = common::scratch("inside");
+            let (program, library, out) = (folder.join("a.c"), folder.join("b.c"), folder.join("a.exe"));
+            std::fs::write(&program, AROUND).unwrap();
+            std::fs::write(&library, INSIDE).unwrap();
+            let build = |more: &[&str]| {
+                let done = Command::new(cc).args(["-w", "-g0", level, "-o"]).arg(&out).args([&program, &library]).args(more).output().unwrap();
+                assert!(done.status.success(), "{what}: {}", String::from_utf8_lossy(&done.stderr));
+                Program::analyse(Image::load(&std::fs::read(&out).unwrap()).unwrap())
+            };
+            let named = build(&[]);
+            // The addresses do not change without the names.
+            for program in [build(&["-s"]), build(&[])] {
+                let all = found(&program);
+                let of = |id: &str| names(&named, &all, id);
+                let inside = of("inside-zlib");
+                for name in ["fail", "head", "room", "take", "block", "stored", "far_back"] {
+                    assert!(inside.contains(&name), "{what}: {name} in {all:?}");
+                }
+                assert!(["price", "show", "open_archive", "main"].iter().all(|n| !inside.contains(n)), "{what}: {inside:?}");
+                // At the edge, nothing tells to whom the first function belongs.
+                let using = of("compression");
+                assert!(!using.is_empty() && using.iter().all(|n| ["unpack", "open_archive"].contains(n)), "{what}: {all:?}");
+            }
+        }
+    }
+}

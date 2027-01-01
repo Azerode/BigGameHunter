@@ -1,0 +1,112 @@
+# Libraries that programs often contain. Each line has the short name of a
+# library, the feature that its use shows, or `-`, and its name. Then, after a
+# bar, the Ubuntu packages with its texts, as patterns, for `tools/texts.py`.
+# The texts themselves are in `libraries.bin`, in the same order, as hashes.
+
+zlib compression zlib | zlib1g-dev
+bzip2 compression bzip2 | libbz2-dev
+xz compression XZ Utils | liblzma-dev
+zstd compression Zstandard | libzstd1?-dev
+lz4 compression LZ4 | liblz4-dev
+brotli compression Brotli | libbrotli-dev
+libarchive compression libarchive | libarchive-dev
+libzip compression libzip | libzip\d(t64)?
+openssl cryptography OpenSSL | libssl-dev
+mbedtls cryptography Mbed TLS | libmbedtls-dev
+wolfssl cryptography wolfSSL | libwolfssl-dev
+gnutls cryptography GnuTLS | libgnutls30(t64)?
+gcrypt cryptography Libgcrypt | libgcrypt20-dev
+sodium cryptography libsodium | libsodium-dev
+nettle cryptography Nettle | nettle-dev
+cryptopp cryptography Crypto++ | libcrypto\+\+-dev
+botan cryptography Botan | libbotan-2-dev
+curl network curl | libcurl4-openssl-dev
+nghttp2 network nghttp2 | libnghttp2-dev
+c-ares network c-ares | libc-ares-dev
+libssh network libssh | libssh-dev
+libssh2 network libssh2 | libssh2-1-dev
+libevent network libevent | libevent-dev
+libuv network libuv | libuv1-dev
+libev network libev | libev4(t64)?
+microhttpd network GNU libmicrohttpd | libmicrohttpd-dev
+zeromq network ZeroMQ | libzmq3-dev
+rdkafka network librdkafka | librdkafka-dev
+mosquitto network Mosquitto | libmosquitto1
+grpc network gRPC | libgrpc-dev
+pcap network libpcap | libpcap0.8(t64)?-dev
+serf network Serf | libserf-1-1
+sqlite database SQLite | libsqlite3-dev
+postgresql database PostgreSQL client | libpq-dev
+mariadb database MariaDB client | libmariadb-dev
+hiredis database Hiredis | libhiredis(\d.*|-dev)
+leveldb database LevelDB | libleveldb-dev
+rocksdb database RocksDB | librocksdb-dev
+lmdb database LMDB | liblmdb-dev
+expat data Expat | libexpat1-dev
+libxml2 data libxml2 | libxml2-dev
+xerces data Xerces-C++ | libxerces-c-dev
+pugixml data pugixml | libpugixml1v5
+tinyxml2 data TinyXML-2 | libtinyxml2-\d.*
+jansson data Jansson | libjansson-dev
+jsoncpp data JsonCpp | libjsoncpp\d+
+libyaml data LibYAML | libyaml-dev
+yaml-cpp data yaml-cpp | libyaml-cpp-dev
+iniparser data iniParser | libiniparser1
+protobuf data Protocol Buffers | libprotobuf-dev
+lua - Lua | liblua5\.[1-4]-(0-)?dev
+luajit - LuaJIT | libluajit-5\.1-dev
+python - Python | libpython3\.\d+-dev
+tcl - Tcl | tcl8\.6-dev
+duktape - Duktape | libduktape\d+
+quickjs - QuickJS | libquickjs
+pcre regular PCRE | libpcre3-dev
+pcre2 regular PCRE2 | libpcre2-dev
+re2 regular RE2 | libre2-dev
+icu - ICU | libicu-dev
+glib - GLib | libglib2\.0-dev
+boost - Boost | libboost-(regex|filesystem|program-options|serialization|log|thread)1\.\d+-dev
+abseil - Abseil | libabsl-dev
+fmt - {fmt} | libfmt\d+
+gmp - GMP | libgmp-dev
+googletest - GoogleTest | libgtest-dev
+apr - Apache Portable Runtime | libapr1(t64)?
+ncurses terminal ncurses | libncurses5?-dev
+readline terminal GNU Readline | libreadline-dev
+libusb - libusb | libusb-1\.0-0-dev
+magic - libmagic | libmagic-dev
+libgit2 - libgit2 | libgit2-dev
+capstone - Capstone | libcapstone-dev
+yara - YARA | libyara-dev
+sdl2 windows SDL | libsdl2-dev
+glfw windows GLFW | libglfw3
+imgui windows Dear ImGui | libimgui-dev
+bullet - Bullet | libbullet\d.*
+assimp - Assimp | libassimp\d+
+libpng drawing libpng | libpng-dev
+libjpeg drawing libjpeg | libjpeg-turbo8-dev
+libtiff drawing LibTIFF | libtiff5?-dev
+libwebp drawing libwebp | libwebp-dev
+giflib drawing GIFLIB | libgif-dev
+openjpeg drawing OpenJPEG | libopenjp2-7-dev
+libraw drawing LibRaw | libraw\d+(t64)?
+lcms drawing Little CMS | liblcms2-2
+zbar drawing ZBar | libzbar0(t64)?
+freetype drawing FreeType | libfreetype6?-dev
+fontconfig drawing Fontconfig | libfontconfig1
+harfbuzz drawing HarfBuzz | libharfbuzz0b
+cairo drawing cairo | libcairo2
+mupdf drawing MuPDF | libmupdf-dev
+poppler drawing Poppler | libpoppler\d+(t64)?
+openal sound OpenAL Soft | libopenal1
+opus sound Opus | libopus-dev
+vorbis sound Vorbis | libvorbis-dev
+flac sound FLAC | libflac-dev
+mpg123 sound mpg123 | libmpg123-0(t64)?
+lame sound LAME | libmp3lame0
+faad sound FAAD2 | libfaad2
+sndfile sound libsndfile | libsndfile1
+ffmpeg sound FFmpeg | lib(avcodec|avformat|avutil|swscale|swresample|avfilter)-dev
+vpx drawing libvpx | libvpx-dev
+x264 drawing x264 | libx264-dev
+x265 drawing x265 | libx265-dev
+theora drawing Theora | libtheora0
