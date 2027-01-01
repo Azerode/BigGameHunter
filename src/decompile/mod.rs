@@ -122,6 +122,7 @@ pub fn declared_positions(program: &Program, f: &crate::symbols::FunctionSymbols
 fn position(abi: Abi, place: Place) -> Option<u8> {
     let n = match place {
         Place::Stack(n) if abi == Abi::X86 => n + 1,
+        Place::Stack(n) if abi == Abi::Win64 => n,
         Place::Register(1) if abi == Abi::X86 => 0,
         Place::Register(r) if abi != Abi::X86 => {
             let registers = int_registers(abi);

@@ -15,9 +15,10 @@ use bgh::outline;
 use bgh::project::Project;
 use bgh::signatures;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Small repeatable random numbers.
@@ -486,11 +487,35 @@ fn damaged_projects_never_crash() {
     });
 }
 
+/// Cases that run now, in all the tests of this file.
+static RUNNING: Mutex<usize> = Mutex::new(0);
+static ENDED: Condvar = Condvar::new();
+
+/// A processor for one case. The tests run side by side, and the time that a
+/// case spends waiting for the others tells nothing about the application.
+struct Turn;
+
+impl Turn {
+    fn wait() -> Turn {
+        let most = std::thread::available_parallelism().map_or(1, |n| n.get());
+        *ENDED.wait_while(RUNNING.lock().unwrap(), |n| *n >= most).unwrap() += 1;
+        Turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *RUNNING.lock().unwrap() -= 1;
+        ENDED.notify_one();
+    }
+}
+
 /// Analyses damaged programs, and reports those that crash or take too long.
 fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize, &mut Random) -> Option<(Image, Project)> + Sync)) {
     let number = |name: &str, default| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
     let (rounds, seed) = (number("BGH_FUZZ_ROUNDS", rounds), number("BGH_FUZZ_SEED", 1));
     let failures = Mutex::new(Vec::new());
+    let slowest = Mutex::new((Duration::ZERO, 0, 0));
     std::panic::set_hook(Box::new(|_| ()));
     let next = AtomicUsize::new(0);
     let worker = || loop {
@@ -498,6 +523,7 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         if i >= rounds {
             break;
         }
+        let turn = Turn::wait();
         let mut r = Random(((i + seed * 1_000_000) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         r.next(1);
         // This file exists while the case runs, so that one that never ends can be found.
@@ -543,10 +569,15 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
             functions.store(output.functions.len(), Ordering::Relaxed);
             output.functions.into_iter().filter(|f| f.level == "L0").map(|f| f.name).collect()
         }));
+        let (time, functions) = (start.elapsed(), functions.load(Ordering::Relaxed));
+        drop(turn);
+        let mut longest = slowest.lock().unwrap();
+        *longest = (*longest).max((time, i, functions));
+        drop(longest);
         let problem = match result {
             Err(_) => "crash".to_string(),
             Ok(lost) if !lost.is_empty() => format!("cannot decompile {lost:?}"),
-            Ok(_) if start.elapsed() > Duration::from_secs(20) + Duration::from_millis(20) * functions.load(Ordering::Relaxed) as u32 => "too slow".to_string(),
+            Ok(_) if time > Duration::from_secs(20) + Duration::from_millis(20) * functions as u32 => format!("too slow, {time:.1?} for {functions} functions"),
             Ok(_) => {
                 std::fs::remove_file(&file).unwrap();
                 continue;
@@ -560,6 +591,9 @@ fn try_damaged(dir: &Path, originals: usize, rounds: usize, make: &(dyn Fn(usize
         }
     });
     drop(std::panic::take_hook());
+    // Not through `eprintln`, which only shows in tests that fail.
+    let (time, case, functions) = slowest.into_inner().unwrap();
+    let _ = writeln!(std::io::stderr(), "{}: case {case} is the slowest, {time:.1?} for {functions} functions", dir.file_name().unwrap().display());
     let failures = failures.into_inner().unwrap();
     assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -16,7 +16,12 @@ __attribute__((noinline)) int run(char *command)
 {
     STARTUPINFOA start;
     PROCESS_INFORMATION made;
+#ifdef _WIN64
+    // As new compilers do: the first field is written on its own.
+    __stosq((unsigned long long *)((char *)&start + 8), 0, sizeof start / 8 - 1);
+#else
     ZeroMemory(&start, sizeof start);
+#endif
     start.cb = sizeof start;
     start.dwFlags = STARTF_USESHOWWINDOW;
     if (!CreateProcessA(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &start, &made))
