@@ -197,6 +197,29 @@ fn checked_functions_look_like_the_plain_ones() {
 }
 
 #[test]
+fn registers_that_are_only_passed_on_are_no_parameters() {
+    for cc in ["gcc", "clang", "aarch64-linux-gnu-gcc"] {
+        for level in ["-O1", "-O2"] {
+            // On GitHub the names of the functions of Windows are in another file.
+            if cfg!(windows) || !common::installed(cc) {
+                eprintln!("skipped: no {cc} here");
+                continue;
+            }
+            let program = common::scratch(&format!("values-passed-{cc}{level}")).join("passed");
+            common::compile(cc, &[level], &source("passed.c"), &program).unwrap();
+            let (_, code) = decompile(&program);
+            for name in ["refresh", "handle", "leave", "visit", "clear", "seven"] {
+                let start = format!("void {name}(");
+                let line = code.lines().find(|l| l.starts_with(&start)).unwrap_or_else(|| panic!("{cc} {level}: no `{start}` in:\n{code}"));
+                assert!(!line.contains("double"), "{cc} {level}: {line}");
+            }
+            contains(&code, &["double either(int a1, double a2, double a3)"]);
+            assert!(!code.contains("unknown value"), "{cc} {level}: {code}");
+        }
+    }
+}
+
+#[test]
 fn projects_use_the_lists_of_the_symbols() {
     let Some(cc) = common::compiler() else { return };
     let program = common::scratch("values-project").join("doors.exe");
