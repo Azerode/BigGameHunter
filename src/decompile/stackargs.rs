@@ -151,7 +151,9 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     if let Some(name) = import {
         let library = image.imports.values().find(|i| i.name == name).map(|i| i.library.to_lowercase());
         let runtime = ["msvc", "ucrt", "vcruntime", "api-ms-win-crt", "crtdll", "libgcc", "libstdc"];
-        if library.is_some_and(|l| runtime.iter().any(|r| l.starts_with(r))) {
+        // The code of a function of the C library can also be in the program.
+        let inside = library.is_none() && target.is_some() && windows_function(name).is_none();
+        if inside || library.is_some_and(|l| runtime.iter().any(|r| l.starts_with(r))) {
             return caller;
         }
         if let Some(removed) = windows_function(name) {
@@ -442,16 +444,16 @@ pub fn drop_unread_addresses(func: &mut Func, got: Option<u64>) {
         if !positions.contains(&k) && taken.iter().any(|&t| t <= k) {
             continue;
         }
-        let reads = |s: &[&Expr]| {
+        let reads = |mut s: Parts| {
             let near = |e: &Expr| matches!(e, Expr::Load { addr, size, .. }
                 if matches!(**addr, Expr::Stack(a) if a < k + 4 && a + i64::from(*size) > k));
-            s.iter().any(|e| e.any(&mut |e| near(e)))
+            s.any(|e| e.any(&mut |e| near(e)))
         };
         let writes = |s: &Stmt| matches!(s, Stmt::Store { addr: Expr::Stack(a), size, .. } if *a <= k && a + i64::from(*size) >= k + 4);
         // Whether the slot is read later, before it changes.
-        let step = |live: bool, s: &Stmt| reads(&s.exprs()) || live && !writes(s);
+        let step = |live: bool, s: &Stmt| reads(s.exprs()) || live && !writes(s);
         let mut live = vec![false; func.blocks.len()];
-        let after = |b: &Block, live: &[bool]| reads(&b.term.exprs()) || b.term.targets().iter().any(|&t| live[t]);
+        let after = |b: &Block, live: &[bool]| reads(b.term.exprs()) || b.term.targets().iter().any(|&t| live[t]);
         let mut changed = true;
         while changed {
             changed = false;

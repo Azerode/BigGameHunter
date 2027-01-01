@@ -64,7 +64,8 @@ pub struct Answer {
 impl Answer {
     /// A list of (kind, length, bytes). A file is its name, then its content.
     fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let texts = self.files.iter().map(|f| f.0.len() + f.1.len() + 32).sum::<usize>();
+        let mut out = Vec::with_capacity(self.data.len() + self.text.len() + texts + 1024);
         let mut put_bytes = |kind: u8, bytes: &[u8]| {
             out.push(kind);
             out.extend((bytes.len() as u64).to_le_bytes());
@@ -124,11 +125,16 @@ pub fn worker(args: impl Iterator<Item = String>) -> ExitCode {
     // Deeply nested code needs a large stack.
     let work = std::thread::Builder::new().stack_size(256 << 20).spawn(move || -> std::io::Result<()> {
         let Some(input) = sandbox::next()? else { return Ok(()) };
+        // When nobody reads this any more, the answer fails as well.
+        bgh::progress::listen(|percent| drop(sandbox::send_progress(&mut std::io::stdout().lock(), percent)));
         let (mut change, mut known) = (None, None);
         loop {
+            bgh::progress::restart();
             let answer = answer(&input, &request, change.as_deref(), &mut known).unwrap_or_else(|e| Answer { error: Some(e), ..Answer::default() });
-            sandbox::send(&mut std::io::stdout().lock(), &answer.encode())?;
+            let bytes = answer.encode();
             drop(answer);
+            sandbox::send(&mut std::io::stdout().lock(), &bytes)?;
+            drop(bytes);
             // Then the window only gives the project, after each change.
             change = sandbox::next()?;
             if change.is_none() {
@@ -751,15 +757,16 @@ fn source(program: &Program, output: Output, described: Vec<(String, String)>, o
             }),
         ),
     ];
-    let lines = Json::list(&output.files, |f| {
+    // Only made on request: it is larger than the code.
+    let lines = options.json.then(|| Json::list(&output.files, |f| {
         let lines = Json::list(&f.links, |l| {
             Json::Object(vec![("line", Json::Number(l.line as u64)), ("addresses", Json::list(&l.addresses, |a| Json::address(*a)))])
         });
         Json::Object(vec![("name", Json::text(&f.name)), ("lines", lines)])
-    });
+    }));
     let text_of = |f: bgh::decompile::SourceFile| if options.asm { crate::links::with_code(program, &f) } else { f.text };
     let mut files: Vec<(String, String)> = output.files.into_iter().map(|f| (f.name.clone(), text_of(f))).collect();
-    let text = if options.json {
+    let text = if let Some(lines) = lines {
         let mut all = report();
         all.push(("files", lines));
         format!("{}\n", Json::Object(all))

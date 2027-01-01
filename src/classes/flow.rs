@@ -114,7 +114,7 @@ pub fn traces(program: &Program) -> Vec<(u64, Trace)> {
         return Vec::new();
     }
     let order: Vec<u64> = program.own_functions().map(|f| f.addr).collect();
-    let traces = crate::decompile::in_parallel(&order, |a| follow(program, &program.functions[&a]));
+    let traces = crate::decompile::spread(program, &order, |a| follow(program, &program.functions[&a]));
     order.into_iter().zip(traces).filter_map(|(a, t)| Some((a, t?))).collect()
 }
 

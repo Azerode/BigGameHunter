@@ -102,6 +102,12 @@ pub fn variables(e: &Expr, f: &mut dyn FnMut(VarId)) {
     e.visit(&mut |e| if let Expr::Var(v) = e { f(*v) });
 }
 
+/// The same, without a copy.
+pub fn values_in(func: &Func) -> BTreeMap<VarId, &Expr> {
+    let all = func.blocks.iter().flat_map(|b| &b.stmts);
+    all.filter_map(|s| if let Stmt::Assign(v, e, _) = s { Some((*v, e)) } else { None }).collect()
+}
+
 /// Whether a block only computes values.
 pub(super) fn is_quiet(b: &Block) -> bool {
     b.phis.is_empty() && b.stmts.iter().all(|s| matches!(s, Stmt::Assign(_, e, _) if !e.has_call()))

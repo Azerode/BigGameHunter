@@ -611,7 +611,7 @@ struct PendingCall {
 }
 
 /// Whether execution continues after a call.
-fn returns(cx: &Context, insn: &Insn, target: Option<u64>) -> bool {
+pub(super) fn returns(cx: &Context, insn: &Insn, target: Option<u64>) -> bool {
     let function = target.and_then(|t| cx.program.functions.get(&t));
     let import = match function {
         Some(f) if f.forwards.is_none() => return f.returns && !cx.program.pack.never_returns(&f.name),
@@ -686,6 +686,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
         }
         // First statement of each instruction.
         let mut origins: Vec<(usize, u64)> = Vec::new();
+        lifter.rounding = depths.rounding.clone();
         lifter.depth = depths.before.get(&start).copied().unwrap_or(0);
         let mut term = Term::Stop;
         let mut written: BTreeSet<usize> = BTreeSet::new();
@@ -812,7 +813,10 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         Returns::Float(_) => r == VECTOR && !on_x87,
                         Returns::Int(_) => r == RAX as usize,
                         Returns::Nothing if certain => false,
-                        _ => r == RAX as usize || r == VECTOR,
+                        // GCC knows which registers its own functions leave alone, and
+                        // goes on using what they hold.
+                        _ if r == VECTOR || abi == Abi::X86 && r == RAX as usize => changes & 1 << r != 0,
+                        _ => r == RAX as usize,
                     };
                     // The call itself changes the register of the return address.
                     let link = abi.is_arm64() && r == usize::from(arm64::LINK);
@@ -963,7 +967,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
         for (i, &(first, addr)) in origins.iter().enumerate() {
             let end = origins.get(i + 1).map_or(stmts.len(), |o| o.0);
             // What follows a call only gives its result a name.
-            let call = stmts[first..end].iter().position(|s| s.exprs().iter().any(|e| e.has_call()));
+            let call = stmts[first..end].iter().position(|s| s.exprs().any(|e| e.has_call()));
             let end = call.map_or(end, |c| first + c + 1);
             stmts[first..end].iter_mut().for_each(|s| s.add_origins(&Origins::at(addr)));
         }
@@ -1177,7 +1181,8 @@ fn resolve_callee(
     if let Some(t) = target {
         let t = cx.program.behind(t).unwrap_or(t);
         if let Some(f) = cx.program.functions.get(&t) {
-            if let Some(import) = &f.forwards {
+            let support = cx.program.image.abi == Abi::X86 && pairs::support_function(f.forwards.as_ref().unwrap_or(&f.name)).is_some();
+            if let Some(import) = f.forwards.as_ref().filter(|_| !support) {
                 return (Callee::Import(import.clone()), cx.library(import), Some(import.clone()));
             }
             // A specialised copy of a library function with variable arguments
@@ -1187,7 +1192,7 @@ fn resolve_callee(
                     return (Callee::Import(name.to_string()), Some(s), Some(name.to_string()));
                 }
             }
-            if cx.program.image.abi == Abi::X86 && pairs::support_function(&f.name).is_some() {
+            if support {
                 let param = |n| Param { place: Place::Stack(n), size: 8, float: false, extent: None };
                 let signature = Signature { params: vec![param(0), param(2)], returns: Some(Returns::Int(8)), ..Signature::default() };
                 return (Callee::Address(t), Some(signature), None);
@@ -1541,7 +1546,8 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
 fn support_operation(cx: &Context, e: &Expr) -> Option<Expr> {
     let Expr::Call(call) = e else { return None };
     let Callee::Address(a) = call.callee else { return None };
-    let op = pairs::support_function(&cx.program.functions.get(&a)?.name)?;
+    let f = cx.program.functions.get(&a)?;
+    let op = pairs::support_function(f.forwards.as_ref().unwrap_or(&f.name))?;
     match &call.args[..] {
         [a, b] if cx.program.image.abi == Abi::X86 => Some(Expr::bin(op, 8, a.clone(), b.clone())),
         _ => None,

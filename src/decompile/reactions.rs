@@ -7,7 +7,7 @@
 
 use super::ir::*;
 use super::links::arguments;
-use super::{analyse, guarded, in_parallel, Body, Decompiler, Partial};
+use super::{analyse, guarded, in_parallel, spread, Body, Decompiler, Partial};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Message that menus, buttons and shortcuts send. Its number comes in the
@@ -58,7 +58,7 @@ impl Decompiler<'_> {
     /// Functions of the program that nothing seems to call and that answer
     /// commands.
     pub fn procedures(&self, candidates: &[u64]) -> BTreeSet<u64> {
-        let answers = in_parallel(candidates, |addr| {
+        let answers = spread(self.cx.program, candidates, |addr| {
             let body = self.bodies.iter().find(|b| b.addr == addr).filter(|b| (3..=4).contains(&b.params.len()))?;
             let doing = |message| Some(self.effects(&self.with(body.addr, &[(1, message)])?).places);
             (doing(COMMAND)? != doing(NO_MESSAGE)?).then_some(addr)

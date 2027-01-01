@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 31 December 2026, with the analysis process of Windows, cut off from files and the network. Before it, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 1 January 2027, with very large programs: faster, with less memory, and a percentage while they are read. Before it, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -37,7 +37,8 @@ Priorities:
 ### Known weaknesses
 
 - [ ] **P3** On Windows, the analysis process can still open files on a disk without permissions, such as a USB stick in FAT32 or exFAT. With Wine, it cannot be isolated, so `--no-isolation` is needed
-- [ ] **P1** About 3 to 4% of the functions of optimised programs have a value or an instruction that is not recovered (1% on ARM64 Linux). They say so
+- [ ] **P2** Up to 1% of the functions of optimised programs still have a value or an instruction that is not recovered: 0.7% in SQLite and Lua for 32 bits, 0 to 0.7% for 64 bits. They say so. What remains is mostly results that only some ways out of a function give, and small structures returned in two registers
+- [ ] **P3** `long double` is read as `double`, without its extra digits. On ARM64 Linux, its operations are calls to functions of the compiler such as `__multf3`, without their values
 - [ ] **P2** Assignments of whole structures appear as several moves, each of a few bytes
 - [ ] **P2** 9 to 17% of the functions of optimised programs still use `goto`
 - [ ] **P2** Functions that nothing refers to are not found when the program has no symbols and no table for exceptions
@@ -57,7 +58,7 @@ Priorities:
 ### Using the application
 
 - [ ] **P2** A change of type or of structure in the window, and the first name given to a global variable that had none, analyse all the functions again: about 7 seconds for a program like Bash. After other names and comments, only the text is written again, in 2 seconds, and new names appear at once. Programs with more than 2 million instructions, .NET programs, and exports are always read whole
-- [ ] **P1** Very large programs take minutes and gigabytes: this application itself, 27 MB with 40,000 functions, takes 3 to 5 minutes and 3 GB with four processors. The types and the functions that call each other are still read one after the other, and nothing is shown before the end
+- [ ] **P2** Very large programs take minutes and gigabytes: this application itself, 24 MB with 22,000 functions, takes 2 minutes and 2 GB with four processors. The functions that call each other are still read one after the other, and the percentage is all that is shown before the end
 - [ ] **P2** Classes in the list: namespaces are not a level of their own, and a method that the compiler copied into its callers has no function to show. A class cannot be exported alone
 - [ ] **P2** Graph of the calls: calls through a pointer or a virtual method are not in it, nor the functions that a new thread starts. It shows who a function calls, not who calls it, and cannot be saved as a picture or made smaller
 - [ ] **P2** Types of local variables. Those of parameters come from the declaration of their function
@@ -230,3 +231,11 @@ A small pack, made as an example for the guide. Names, constant texts and the st
 
 - [ ] **P2** Language packs added as files, without building the application again. The [guide](packs.md) explains how to add one to the source
 - [ ] **P3** Other languages, such as Delphi, Swift, Nim or D: their programs are shown as plain C
+
+## Ideas for afterwards
+
+New features, to start once all the points above are done.
+
+- [ ] Comparison of two versions of one program: which functions are new, gone or changed, with both sources side by side
+- [ ] Suggested names for functions and variables, without any AI in the application: from the texts that a function shows, the files that it opens and the functions of the system that it calls
+- [ ] Names from an AI outside the application: the parts made for an AI go out, but a list of names cannot come back to be checked and added to the project

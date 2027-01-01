@@ -5,7 +5,9 @@ use super::signature::{Place, Returns};
 use super::{Body, Context};
 use crate::ctype::CType;
 use crate::objects::{is_variant, variant};
+use crate::progress;
 use crate::symbols::Part;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Types that functions agree on.
@@ -22,6 +24,72 @@ pub struct Shared {
     pub globals: BTreeMap<u64, Usage>,
     /// Types of the values that objects of the program keep.
     pub fields: Fields,
+}
+
+/// Something in `Shared` that other functions can change.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Fact {
+    Param(u64, usize),
+    Result(u64),
+    Field((String, i64)),
+}
+
+thread_local! {
+    /// What the function at work on this thread asks, when that is of interest.
+    static ASKED: RefCell<Option<BTreeSet<Fact>>> = const { RefCell::new(None) };
+}
+
+fn note_asked(fact: impl FnOnce() -> Fact) {
+    ASKED.with_borrow_mut(|asked| {
+        if let Some(asked) = asked {
+            asked.insert(fact());
+        }
+    });
+}
+
+impl Shared {
+    pub fn param(&self, function: u64, i: usize) -> Option<&CType> {
+        note_asked(|| Fact::Param(function, i));
+        self.params.get(&(function, i))
+    }
+
+    pub fn result(&self, function: u64) -> Option<&CType> {
+        note_asked(|| Fact::Result(function));
+        self.results.get(&function)
+    }
+
+    fn field(&self, field: (String, i64)) -> Option<&CType> {
+        let found = self.fields.get(&field);
+        note_asked(|| Fact::Field(field));
+        found
+    }
+
+    /// Adds what one function shows, and notes what is new.
+    fn learn(&mut self, body: &Body, t: &Typed, cx: &Context, new: &mut BTreeSet<Fact>) {
+        for (i, p) in body.params.iter().enumerate() {
+            let role = cx.declaration(body.addr);
+            let role = role.and_then(|r| r.params.get(i).cloned());
+            let kind = match body.param_vars.get(i).copied().flatten() {
+                Some(v) => t.vars[v].clone(),
+                None if p.float => CType::Float(p.size),
+                None => role.filter(|r| r.size(body.func.word) == p.size).unwrap_or(CType::Int(p.size, true)),
+            };
+            if self.params.get(&(body.addr, i)) != Some(&kind) {
+                new.insert(Fact::Param(body.addr, i));
+                self.params.insert((body.addr, i), kind);
+            }
+        }
+        if self.results.get(&body.addr) != Some(&t.result) {
+            new.insert(Fact::Result(body.addr));
+            self.results.insert(body.addr, t.result.clone());
+        }
+        for (field, t) in &t.fields {
+            if !self.fields.contains_key(field) {
+                new.insert(Fact::Field(field.clone()));
+                self.fields.insert(field.clone(), t.clone());
+            }
+        }
+    }
 }
 
 /// By the name of the class and the distance from the start of the object.
@@ -284,7 +352,7 @@ impl Inference<'_> {
             Expr::Cast(Cast::Boxed, ..) => Some(variant()),
             Expr::Call(c) if c.result.is_some() => c.result.clone(),
             Expr::Call(c) => match &c.callee {
-                Callee::Address(a) => self.shared.results.get(a).cloned(),
+                Callee::Address(a) => self.shared.result(*a).cloned(),
                 Callee::Import(name) => self.cx.library(name)?.prototype.map(|p| p.result),
                 Callee::Pointer(p) => match self.type_of(p) {
                     Some(CType::Method(result)) => Some(*result).filter(|t| *t != CType::Void),
@@ -312,7 +380,7 @@ impl Inference<'_> {
         let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
         let parts = split(addr, &known);
         let base = parts.base?;
-        if let Some(t) = self.field(addr).and_then(|f| self.shared.fields.get(&f)) {
+        if let Some(t) = self.field(addr).and_then(|f| self.shared.field(f)) {
             return Some(t.clone());
         }
         if let Expr::Addr(a) = base {
@@ -519,7 +587,7 @@ impl Inference<'_> {
                 for (i, a) in c.args.iter().enumerate() {
                     let known = match (&c.callee, c.declared(i)) {
                         (_, Some(t)) => Some(t.clone()),
-                        (Callee::Address(f), _) => self.shared.params.get(&(*f, i)).cloned(),
+                        (Callee::Address(f), _) => self.shared.param(*f, i).cloned(),
                         (Callee::Pointer(_), _) => self.cx.virtual_parameter(c.site, i, self.shared),
                         _ => None,
                     };
@@ -786,29 +854,52 @@ fn result_type(state: &Inference, body: &Body, role: Option<CType>) -> CType {
     }
 }
 
+/// Functions whose types are found at the same time. It does not depend on the
+/// computer, although the result would be the same.
+const AT_ONCE: usize = 256;
+
+/// Infers the types of some functions, each with what those before it show. They
+/// are all read at once, then again when one of them changed what they asked.
+fn infer_group(group: &[Body], cx: &Context, shared: &mut Shared, typed: &mut Vec<Typed>) {
+    let size: usize = group.iter().map(|b| cx.program.functions[&b.addr].code.len()).sum();
+    if size < super::SMALL {
+        for body in group {
+            let t = infer(body, cx, shared);
+            shared.learn(body, &t, cx, &mut BTreeSet::new());
+            typed.push(t);
+        }
+        return;
+    }
+    let all: Vec<u64> = (0..group.len() as u64).collect();
+    let known = &*shared;
+    let found = super::in_parallel(&all, |i| {
+        ASKED.set(Some(BTreeSet::new()));
+        let t = infer(&group[i as usize], cx, known);
+        (t, ASKED.take().unwrap_or_default())
+    });
+    let mut new: BTreeSet<Fact> = BTreeSet::new();
+    for (body, found) in group.iter().zip(found) {
+        let t = match found {
+            Some((t, asked)) if asked.is_disjoint(&new) => t,
+            _ => {
+                ASKED.set(None);
+                infer(body, cx, shared)
+            }
+        };
+        shared.learn(body, &t, cx, &mut new);
+        typed.push(t);
+    }
+}
+
 /// Runs the inference over the whole program until callers and callees agree.
 pub fn infer_all(bodies: &[Body], cx: &Context) -> (Vec<Typed>, Shared) {
     let mut shared = Shared::default();
     let mut typed: Vec<Typed> = Vec::new();
-    for _ in 0..3 {
+    for round in 0..3 {
         typed.clear();
-        for body in bodies {
-            let t = infer(body, cx, &shared);
-            for (i, p) in body.params.iter().enumerate() {
-                let role = cx.declaration(body.addr);
-                let role = role.and_then(|r| r.params.get(i).cloned());
-                let kind = match body.param_vars.get(i).copied().flatten() {
-                    Some(v) => t.vars[v].clone(),
-                    None if p.float => CType::Float(p.size),
-                    None => role.filter(|r| r.size(body.func.word) == p.size).unwrap_or(CType::Int(p.size, true)),
-                };
-                shared.params.insert((body.addr, i), kind);
-            }
-            shared.results.insert(body.addr, t.result.clone());
-            for (field, t) in &t.fields {
-                shared.fields.entry(field.clone()).or_insert_with(|| t.clone());
-            }
-            typed.push(t);
+        for group in bodies.chunks(AT_ONCE) {
+            progress::TYPES.reached(round * bodies.len() + typed.len(), 3 * bodies.len());
+            infer_group(group, cx, &mut shared, &mut typed);
         }
         collect_hints(bodies, &typed, cx, &mut shared);
         if !cx.program.image.told.types.records.is_empty() {

@@ -1137,6 +1137,7 @@ fn condition(code: u8, flags: &Expr) -> Option<Expr> {
         FlagOp::Logic => match code {
             0 | 2 => Some(Expr::int(0, 1)),
             4 | 8 => on_result,
+            10 => r.as_const().map(|v| Expr::int(u64::from((v as u8).count_ones() % 2 == 0), 1)),
             6 => compare(Bin::Eq, r, &zero),
             12 => compare(Bin::SLt, r, &zero),
             14 => compare(Bin::SLe, r, &zero),

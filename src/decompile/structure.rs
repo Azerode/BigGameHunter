@@ -77,15 +77,39 @@ pub type Exits = BTreeMap<u64, u64>;
 
 /// Structures the function with the loop ends that need the fewest `goto`.
 pub fn structure(func: &Func) -> Vec<Node> {
-    structure_with(func, &choose_exits(func))
+    let nodes = structure_with(func, &Exits::new());
+    if count_gotos(&nodes) == 0 {
+        return nodes;
+    }
+    structure_with(func, &choose_exits(&outline(func)).0)
 }
 
-/// Tries the other ends of each loop that has several.
-pub fn choose_exits(func: &Func) -> Exits {
+/// A function with the same jumps, where the content of most statements is
+/// gone: it needs as many `goto`, and is faster to copy and to structure.
+pub fn outline(func: &Func) -> Func {
+    let mut out = Func::new(func.addr, func.word);
+    let copy = |b: &Block| {
+        // The only statement of a block can move a loop forward.
+        let matters = |s: &Stmt| b.stmts.len() == 1 || matches!(s, Stmt::Asm(..)) || super::tries::received(s).is_some();
+        let stmt = |s: &Stmt| if matters(s) { s.clone() } else { Stmt::Eval(Expr::Const(0, 1), Origins::default()) };
+        Block { addr: b.addr, phis: Vec::new(), stmts: b.stmts.iter().map(stmt).collect(), term: b.term.clone(), from: Origins::default() }
+    };
+    out.blocks = func.blocks.iter().map(copy).collect();
+    out
+}
+
+/// The `goto` that a function needs with these loop ends.
+pub fn gotos_with(func: &Func, exits: &Exits) -> usize {
+    count_gotos(&all_nodes(&mut Builder::new(func, exits)))
+}
+
+/// Tries the other ends of each loop that has several. Also returns the number of
+/// `goto` that are left.
+pub fn choose_exits(func: &Func) -> (Exits, usize) {
     let mut exits = Exits::new();
-    let mut best = count_gotos(&structure_with(func, &exits));
+    let mut best = gotos_with(func, &exits);
     if best == 0 {
-        return exits;
+        return (exits, best);
     }
     let mut attempts = 40_000 / (func.blocks.len() + 20);
     let loops = Builder::new(func, &exits).loops;
@@ -100,12 +124,12 @@ pub fn choose_exits(func: &Func) -> Exits {
         }
         for t in ends {
             if attempts == 0 || best == 0 {
-                return exits;
+                return (exits, best);
             }
             attempts -= 1;
             let head = func.blocks[h].addr;
             let old = exits.insert(head, func.blocks[t].addr);
-            let gotos = count_gotos(&structure_with(func, &exits));
+            let gotos = gotos_with(func, &exits);
             if gotos < best {
                 best = gotos;
             } else if let Some(old) = old {
@@ -115,7 +139,7 @@ pub fn choose_exits(func: &Func) -> Exits {
             }
         }
     }
-    exits
+    (exits, best)
 }
 
 impl<'a> Builder<'a> {
@@ -164,8 +188,16 @@ impl<'a> Builder<'a> {
 }
 
 pub fn structure_with(func: &Func, exits: &Exits) -> Vec<Node> {
-    let count = func.blocks.len();
     let mut builder = Builder::new(func, exits);
+    let mut nodes = all_nodes(&mut builder);
+    tidy(&mut nodes, &builder.labels);
+    without_stops(&mut nodes);
+    nodes
+}
+
+/// The statements of a whole function, before they are tidied up.
+fn all_nodes(builder: &mut Builder) -> Vec<Node> {
+    let count = builder.func.blocks.len();
     let place = Place { on_break: None, on_continue: None };
     let mut nodes = builder.tree(0, None, place);
     // Every block has a place, but a jump target must never be lost.
@@ -173,9 +205,6 @@ pub fn structure_with(func: &Func, exits: &Exits) -> Vec<Node> {
         nodes.push(Node::Label(b));
         nodes.extend(builder.tree(b, None, place));
     }
-    let labels = builder.labels;
-    tidy(&mut nodes, &labels);
-    without_stops(&mut nodes);
     nodes
 }
 

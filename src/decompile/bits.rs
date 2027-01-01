@@ -15,7 +15,7 @@ fn below(bits: u64) -> u64 {
 
 /// Bits of each operand that decide the wanted bits of `e`.
 fn operands(e: &Expr, wanted: u64) -> Vec<u64> {
-    let count = e.children().len();
+    let count = e.children().count();
     let every = |bits: u64| vec![bits; count];
     match e {
         Expr::Cast(Cast::Trunc, _, to, _) => every(wanted & mask(*to)),

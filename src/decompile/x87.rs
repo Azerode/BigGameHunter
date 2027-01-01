@@ -1,4 +1,5 @@
-//! The x87 floating-point unit of x86 programs.
+//! The x87 floating-point unit of x86 programs. On x64, compilers only use it for
+//! `long double`.
 //!
 //! Its eight registers form a stack. Each instruction names them from the top,
 //! so the same value changes its name when another one is pushed. Compilers
@@ -8,7 +9,6 @@
 use super::Context;
 use super::ir::*;
 use super::lift::Lifter;
-use crate::image::Abi;
 use crate::model::Function;
 use crate::x64::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +22,39 @@ pub struct Depths {
     pub results: BTreeSet<u64>,
     /// The function itself leaves a result.
     pub returns: bool,
+    /// How the instructions that change the rounding set it.
+    pub rounding: BTreeMap<u64, Un>,
+}
+
+/// Compilers put the control word in memory, change a copy of it, and load the
+/// copy, then the first one again. The bits that they add say how it rounds.
+fn rounding(source: &Function) -> BTreeMap<u64, Un> {
+    let mut last = None;
+    let mut copies: BTreeMap<(Option<u8>, i64), Un> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for i in source.instructions() {
+        match (i.name, &i.operands[..]) {
+            ("or" | "mov", [Operand::Reg(to), Operand::Imm(bits)]) => {
+                let bits = if to.class == RegClass::GpHigh { bits & 0xff } else { bits >> 8 & 0xff };
+                last = match bits {
+                    4 => Some(Un::FFloor),
+                    8 => Some(Un::FCeil),
+                    0xc => Some(Un::FTrunc),
+                    _ => last,
+                };
+            }
+            ("mov", [Operand::Mem(m), Operand::Reg(_)]) if m.size == 2 => {
+                last.take().and_then(|l| copies.insert((m.base, m.disp), l));
+            }
+            _ => {}
+        }
+    }
+    for i in source.instructions().filter(|i| i.name == "fldcw") {
+        if let Some(Operand::Mem(m)) = i.operands.first() {
+            out.extend(copies.get(&(m.base, m.disp)).map(|u| (i.addr, *u)));
+        }
+    }
+    out
 }
 
 /// Register position named by an operand.
@@ -71,9 +104,10 @@ fn takes_result(source: &Function, call: &Insn, depth: u8) -> bool {
 
 pub fn depths(source: &Function, cx: &Context) -> Depths {
     let mut out = Depths::default();
-    if cx.program.image.abi != Abi::X86 {
+    if cx.program.image.abi.is_arm64() {
         return out;
     }
+    out.rounding = rounding(source);
     let mut queue = vec![(source.addr, 0u8)];
     while let Some((mut at, mut depth)) = queue.pop() {
         while let Some(i) = source.code.get(&at) {
@@ -108,7 +142,7 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
             if matches!(i.name, "j" | "jmp") {
                 queue.extend(target.map(|t| (t, depth)));
             }
-            if i.stops() {
+            if i.stops() || i.name == "call" && !super::build::returns(cx, i, target) {
                 break;
             }
             at = i.end();
@@ -154,9 +188,8 @@ impl Lifter<'_> {
     fn memory_float(&mut self, m: &Mem) -> Expr {
         if m.size == 10 {
             // Extended values keep their place, with the precision of a `double`.
-            let constant = self.program.filter(|_| m.rip).and_then(|i| i.bytes_at(m.disp as u64).get(..10));
-            if let Some(bytes) = constant {
-                return Expr::Float(extended(bytes), 8);
+            if let Some(value) = self.extended_constant(m) {
+                return Expr::Float(value, 8);
             }
             let bits = self.read(&Operand::Mem(Mem { size: 8, ..*m }), 8);
             return Expr::cast(Cast::BitsToFloat, 8, 8, bits);
@@ -164,6 +197,21 @@ impl Lifter<'_> {
         let bits = self.read(&Operand::Mem(*m), m.size);
         let value = Expr::cast(Cast::BitsToFloat, m.size, m.size, bits);
         Expr::cast(Cast::FloatToFloat, m.size, 8, value)
+    }
+
+    /// The constant that an 80-bit operand names. Position independent x86 code
+    /// reaches it from the register that holds the address of its tables.
+    fn extended_constant(&self, m: &Mem) -> Option<f64> {
+        let image = self.program?;
+        let address = match image.got {
+            _ if m.index.is_some() => return None,
+            _ if m.rip || m.base.is_none() => m.disp as u64,
+            // Places near `ebp` are those of the function's own variables.
+            Some(got) if m.disp < if m.base == Some(5) { -0x1000 } else { 0 } => got.wrapping_add(m.disp as u64) & 0xffff_ffff,
+            _ => return None,
+        };
+        image.section_at(address).filter(|s| m.rip || !s.write && !s.exec)?;
+        image.bytes_at(address).get(..10).map(extended)
     }
 
     fn memory_int(&mut self, m: &Mem) -> Expr {
@@ -238,8 +286,13 @@ impl Lifter<'_> {
             }
             "fist" | "fistp" | "fisttp" => {
                 let Some(m) = memory else { return false };
-                let kind = if i.name == "fisttp" || self.truncates { Cast::FloatToInt } else { Cast::FloatRound };
-                let v = Expr::cast(kind, 8, m.size.max(4), self.st(0));
+                let (kind, value) = match self.rounds {
+                    _ if i.name == "fisttp" => (Cast::FloatToInt, self.st(0)),
+                    None => (Cast::FloatRound, self.st(0)),
+                    Some(Un::FTrunc) => (Cast::FloatToInt, self.st(0)),
+                    Some(op) => (Cast::FloatToInt, Expr::un(op, 8, self.st(0))),
+                };
+                let v = Expr::cast(kind, 8, m.size.max(4), value);
                 self.write(&Operand::Mem(m), Expr::cast(Cast::Trunc, m.size.max(4), m.size, v));
                 if i.name != "fist" {
                     self.pop_st();
@@ -260,9 +313,9 @@ impl Lifter<'_> {
                 };
                 self.set_st(0, Expr::un(op, 8, self.st(0)));
             }
-            "fsin" | "fcos" | "frndint" => {
-                let name = if i.name == "frndint" { "rint" } else { &i.name[1..] };
-                self.set_st(0, self.math(name, vec![self.st(0)]));
+            "frndint" => self.set_st(0, Expr::un(self.rounds.unwrap_or(Un::FNearest), 8, self.st(0))),
+            "fsin" | "fcos" => {
+                self.set_st(0, self.math(&i.name[1..], vec![self.st(0)]));
                 self.set_status(Expr::int(0, 2));
             }
             "fptan" | "fsincos" => {
@@ -303,6 +356,7 @@ impl Lifter<'_> {
                 let name = if i.name == "fprem" { "fmod" } else { "remainder" };
                 self.set_st(0, self.math(name, vec![self.st(0), self.st(1)]));
                 // The instruction is repeated until a flag says it is done.
+                self.compared = None;
                 self.set_status(Expr::int(0, 2));
             }
             "fcom" | "fcomp" | "fcompp" | "fucom" | "fucomp" | "fucompp" | "ficom" | "ficomp" | "ftst" | "fcomi"
@@ -337,9 +391,11 @@ impl Lifter<'_> {
                 let v = Expr::Select(Box::new(c), Box::new(yes), Box::new(no), 8);
                 self.set_st(0, Expr::cast(Cast::BitsToFloat, 8, 8, v));
             }
-            // Compilers only change the rounding to convert to an integer, and
-            // then put it back.
-            "fldcw" => self.truncates = !self.truncates,
+            // Compilers change the rounding for one operation, and put it back.
+            "fldcw" => {
+                let changed = self.rounding.get(&i.addr).copied();
+                self.rounds = changed.or(if self.rounds.is_none() && self.rounding.is_empty() { Some(Un::FTrunc) } else { None });
+            }
             "fnstcw" => {
                 if let Some(m) = memory {
                     self.write(&Operand::Mem(m), Expr::Unknown(2, 0));

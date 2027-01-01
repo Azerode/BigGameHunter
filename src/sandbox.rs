@@ -5,7 +5,7 @@
 //! cannot open files, use the network or start programs.
 
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,13 +17,21 @@ mod system;
 #[path = "sandbox/windows.rs"]
 mod system;
 
+/// Shared with the thread that waits for the analysis.
+#[derive(Default)]
+pub struct Watch {
+    /// Set to give up before the end.
+    pub stop: AtomicBool,
+    /// What is done, out of 100.
+    pub percent: AtomicU8,
+}
+
 #[derive(Clone)]
 pub struct Limits {
     pub seconds: u64,
     pub megabytes: u64,
     pub isolated: bool,
-    /// Set to give up before the end.
-    pub stop: Arc<AtomicBool>,
+    pub watch: Arc<Watch>,
 }
 
 /// A process that waits for what to do.
@@ -35,6 +43,9 @@ struct Started<P> {
 
 /// First argument of a worker process.
 pub const WORKER: &str = "--worker";
+
+/// Takes the place of the size of an answer, before one byte: how much is done.
+const PROGRESS: u64 = u64::MAX;
 
 /// Most data a worker may answer with.
 const MAX_ANSWER: u64 = 4 << 30;
@@ -49,6 +60,7 @@ pub struct Worker {
     process: system::Process,
     questions: Sender<Vec<u8>>,
     answers: Receiver<io::Result<Vec<u8>>>,
+    percent: Arc<AtomicU8>,
     /// Whether an answer has still to come.
     late: bool,
 }
@@ -70,15 +82,17 @@ impl Worker {
         // A worker that stops early closes the pipe; its exit status tells why.
         std::thread::spawn(move || asked.into_iter().try_for_each(|input| send(&mut stdin, &input)));
         let (sender, answers) = mpsc::channel();
+        let percent = Arc::new(AtomicU8::new(0));
+        let done = percent.clone();
         std::thread::spawn(move || {
-            while let Some(answer) = receive(&mut stdout, MAX_ANSWER).transpose() {
+            while let Some(answer) = receive(&mut stdout, MAX_ANSWER, Some(&done)).transpose() {
                 let last = answer.is_err();
                 if sender.send(answer).is_err() || last {
                     break;
                 }
             }
         });
-        Ok(Worker { process, questions, answers, late: false })
+        Ok(Worker { process, questions, answers, percent, late: false })
     }
 
     /// Gives something to the worker, and waits for what it answers. After an
@@ -90,6 +104,7 @@ impl Worker {
         // Without a worker, there is no answer either: `wait` tells why.
         drop(self.questions.send(input));
         self.late = true;
+        self.percent.store(0, Ordering::Relaxed);
         self.wait(limits)
     }
 
@@ -97,7 +112,8 @@ impl Worker {
         let start = Instant::now();
         let answer = loop {
             let answer = self.answers.recv_timeout(Duration::from_millis(50));
-            let late = start.elapsed() >= Duration::from_secs(limits.seconds) || limits.stop.load(Ordering::Relaxed);
+            limits.watch.percent.store(self.percent.load(Ordering::Relaxed), Ordering::Relaxed);
+            let late = start.elapsed() >= Duration::from_secs(limits.seconds) || limits.watch.stop.load(Ordering::Relaxed);
             if !matches!(answer, Err(RecvTimeoutError::Timeout)) || late {
                 break answer;
             }
@@ -107,7 +123,7 @@ impl Worker {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(e)) => Err(format!("cannot read the analysis result: {e}")),
             Err(RecvTimeoutError::Disconnected) => Err(self.reason(limits)),
-            Err(_) if limits.stop.load(Ordering::Relaxed) => Err("stopped".to_string()),
+            Err(_) if limits.watch.stop.load(Ordering::Relaxed) => Err("stopped".to_string()),
             Err(_) => Err(format!("the analysis took more than {} seconds. Use --time-limit to allow more", limits.seconds)),
         }
     }
@@ -140,14 +156,32 @@ pub fn send(to: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     to.flush()
 }
 
-/// Reads what `send` wrote, or nothing at the end.
-pub fn receive(from: &mut impl Read, most: u64) -> io::Result<Option<Vec<u8>>> {
-    let mut size = [0; 8];
-    match from.read_exact(&mut size) {
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        read => read?,
-    }
-    let size = u64::from_le_bytes(size);
+/// Tells how much is done before the answer, out of 100.
+pub fn send_progress(to: &mut impl Write, percent: u8) -> io::Result<()> {
+    let mut all = PROGRESS.to_le_bytes().to_vec();
+    all.push(percent);
+    to.write_all(&all)?;
+    to.flush()
+}
+
+/// Reads what `send` wrote, or nothing at the end. `percent` receives what comes
+/// before from `send_progress`.
+pub fn receive(from: &mut impl Read, most: u64, percent: Option<&AtomicU8>) -> io::Result<Option<Vec<u8>>> {
+    let size = loop {
+        let mut size = [0; 8];
+        match from.read_exact(&mut size) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+            read => read?,
+        }
+        match (u64::from_le_bytes(size), percent) {
+            (PROGRESS, Some(percent)) => {
+                let mut now = [0];
+                from.read_exact(&mut now)?;
+                percent.store(now[0].min(100), Ordering::Relaxed);
+            }
+            (size, _) => break size,
+        }
+    };
     if size > most {
         return Err(io::Error::other("it is too large"));
     }
@@ -165,7 +199,7 @@ pub fn enter(mut args: impl Iterator<Item = String>) -> Vec<String> {
     let (seconds, megabytes) = (number(), number());
     let isolated = args.next().as_deref() != Some("false");
     if isolated {
-        if let Err(e) = system::confine_self(&Limits { seconds, megabytes, isolated, stop: Arc::default() }) {
+        if let Err(e) = system::confine_self(&Limits { seconds, megabytes, isolated, watch: Arc::default() }) {
             eprintln!("{e}");
             std::process::exit(ISOLATION_FAILED);
         }
@@ -175,6 +209,27 @@ pub fn enter(mut args: impl Iterator<Item = String>) -> Vec<String> {
 
 /// What the main process gives next, if it still wants something.
 pub fn next() -> io::Result<Option<Vec<u8>>> {
-    receive(&mut io::stdin().lock(), u64::MAX)
+    receive(&mut io::stdin().lock(), u64::MAX, None)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_comes_before_the_answer() {
+        let mut pipe = Vec::new();
+        send_progress(&mut pipe, 12).unwrap();
+        send_progress(&mut pipe, 255).unwrap();
+        send(&mut pipe, b"answer").unwrap();
+        let percent = AtomicU8::new(0);
+        let mut from = &pipe[..];
+        assert_eq!(receive(&mut from, 100, Some(&percent)).unwrap().unwrap(), b"answer");
+        assert_eq!(percent.load(Ordering::Relaxed), 100);
+        assert!(receive(&mut from, 100, Some(&percent)).unwrap().is_none());
+        // Cut in the middle, or where nobody expects it.
+        assert!(receive(&mut &pipe[..8], 100, Some(&percent)).is_err());
+        assert!(receive(&mut &pipe[..], 100, None).is_err());
+    }
+}

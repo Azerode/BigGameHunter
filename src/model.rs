@@ -13,6 +13,7 @@ use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
 use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
+use crate::progress;
 use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols, Variable};
 use crate::x64::{Insn, Operand, RAX, RBP, RBX, RSP};
@@ -576,6 +577,7 @@ impl Program {
                 starts.entry(addr).or_insert(Found::Called);
             }
             self.explore_all(&mut starts, &no_return);
+            progress::READ.reached(round + 1, 8);
             if round == 0 {
                 self.recognise(signatures, &mut names);
                 for (addr, name) in self.pack.find_functions(self) {
@@ -902,6 +904,11 @@ impl Program {
                 // A step that jumps to a function of the symbols.
                 let step = bytes.first() == Some(&0xe9)
                     && self.decode(address).and_then(|i| i.target()).is_some_and(|t| self.symbols.functions.contains_key(&t));
+                // The tables for exceptions say where the functions they know end.
+                let inside = self.unwind_ends.range(..address).next_back().is_some_and(|(_, end)| address < *end);
+                if inside {
+                    continue;
+                }
                 if step || prologue.iter().any(|p| bytes.starts_with(p)) || self.may_start(address) {
                     references.push((address, Found::Referenced));
                 }
@@ -978,6 +985,11 @@ impl Program {
             // ret, b, br, nop, nothing, and bl to a function that never returns
             let ends = |w: u32| matches!(w, 0xd65f_03c0 | 0xd503_201f | 0) || w >> 26 & 0x1f == 5 || w & 0xffff_fc1f == 0xd61f_0000;
             return addr % 4 == 0 && word(code).is_some_and(|w| w != 0) && before.last_chunk::<4>().is_none_or(|b| word(b).is_some_and(ends));
+        }
+        // Filling between two functions, which only leads to the next one.
+        const FILLING: &[&[u8]] = &[&[0xcc], &[0x66, 0x90], &[0x0f, 0x1f], &[0x66, 0x0f, 0x1f], &[0x2e, 0x8d], &[0x66, 0x66], &[0x66, 0x2e], &[0x2e, 0x0f, 0x1f]];
+        if addr % 16 != 0 && FILLING.iter().any(|p| code.starts_with(p)) {
+            return false;
         }
         const PADDING: &[&[u8]] = &[
             &[0xc3],
@@ -1181,6 +1193,8 @@ impl Program {
                 at = next;
             }
         }
+        // A map made at once from what is sorted takes half the memory.
+        f.code = std::mem::take(&mut f.code).into_iter().collect();
         f
     }
 

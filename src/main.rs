@@ -15,11 +15,13 @@ mod view;
 mod window;
 
 use sandbox::Limits;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 BigGameHunter turns compiled programs into C that people can read, and
@@ -109,8 +111,7 @@ struct Options {
     seconds: Option<u64>,
     megabytes: Option<u64>,
     isolated: bool,
-    /// Set to give up before the end.
-    stop: Arc<AtomicBool>,
+    watch: Arc<sandbox::Watch>,
 }
 
 impl Options {
@@ -122,7 +123,7 @@ impl Options {
             seconds: self.seconds.unwrap_or((size * 30).clamp(300, 3600)),
             megabytes: self.megabytes.unwrap_or((size * 160).clamp(4096, 12288)),
             isolated: self.isolated,
-            stop: self.stop.clone(),
+            watch: self.watch.clone(),
         }
     }
 }
@@ -183,7 +184,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         seconds: None,
         megabytes: None,
         isolated: true,
-        stop: Default::default(),
+        watch: Default::default(),
     };
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -387,7 +388,7 @@ impl Kept {
         let files = Kept::files(options);
         if let (Some(mut k), Some(text)) = (kept.take().filter(|k| k.files == files), &options.project_text) {
             let answer = k.worker.ask(text.clone().into_bytes(), &options.limits(k.size));
-            if options.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            if options.watch.stop.load(Ordering::Relaxed) {
                 // The next change can still use it.
                 *kept = Some(k).filter(|k| k.worker.is_late());
                 return Err("stopped".into());
@@ -414,7 +415,7 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
     let shown = options.and_then(|options| {
         let first = options.file.clone();
         let start = first.clone().map(|program| (program, options.project.clone()));
-        let with = move |asked: &window::Asked, request: Vec<String>, stop| {
+        let with = move |asked: &window::Asked, request: Vec<String>, watch| {
             let mut options = options.clone();
             // These only belong to the first program.
             options.symbols = asked.symbols.clone().or(options.symbols.filter(|_| first.as_ref() == Some(&asked.program)));
@@ -424,23 +425,23 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
             options.project_text = asked.project.as_ref().map(|p| p.write());
             options.request = request;
             options.file = Some(asked.program.clone());
-            options.stop = stop;
+            options.watch = watch;
             options
         };
         let kept = std::sync::Mutex::new(None);
         let asker = window::Asker {
             open: Box::new({
                 let with = with.clone();
-                move |asked, stop| {
+                move |asked, watch| {
                     let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
-                    let answer = Kept::ask(&mut kept, &mut with(asked, vec!["view".to_string()], stop))?;
+                    let answer = Kept::ask(&mut kept, &mut with(asked, vec!["view".to_string()], watch))?;
                     drop(kept);
                     let warnings = answer.warning.unwrap_or_default().lines().map(printable).collect();
                     Ok((view::View::decode(&answer.data)?, warnings))
                 }
             }),
-            export: Box::new(move |asked, command, folder, stop| {
-                let answer = ask(&mut with(asked, command, stop))?;
+            export: Box::new(move |asked, command, folder, watch| {
+                let answer = ask(&mut with(asked, command, watch))?;
                 save(folder, &answer.files, true)?;
                 Ok(printable(answer.text.trim()))
             }),
@@ -456,8 +457,32 @@ fn open_window(options: Result<Options, String>) -> ExitCode {
     }
 }
 
+/// Shows in the console how far the analysis is, when it takes long.
+fn show_progress(watch: &sandbox::Watch, end: std::sync::mpsc::Receiver<()>) {
+    /// Shorter ones need nothing.
+    const PATIENCE: Duration = Duration::from_secs(3);
+    let start = Instant::now();
+    let mut shown = false;
+    while end.recv_timeout(Duration::from_millis(500)) == Err(RecvTimeoutError::Timeout) {
+        if start.elapsed() >= PATIENCE {
+            shown = true;
+            eprint!("\rReading, {} %, {} s ", watch.percent.load(Ordering::Relaxed), start.elapsed().as_secs());
+        }
+    }
+    if shown {
+        // Old consoles of Windows do not know how to clear a line.
+        eprint!("\r{:40}\r", "");
+    }
+}
+
 fn run(mut options: Options) -> Result<(), String> {
-    let answer = ask(&mut options)?;
+    let (over, end) = std::sync::mpsc::channel();
+    let watch = options.watch.clone();
+    let shows = std::io::stderr().is_terminal().then(|| std::thread::spawn(move || show_progress(&watch, end)));
+    let answer = ask(&mut options);
+    drop(over);
+    drop(shows.map(|s| s.join()));
+    let answer = answer?;
     if let Some(w) = answer.warning {
         for line in w.lines() {
             eprintln!("bgh: {}", printable(line));

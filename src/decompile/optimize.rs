@@ -19,25 +19,34 @@ pub fn optimize(func: &mut Func, image: &Image) {
         split_lanes(func);
         clean(func, image);
     }
-    drop_leftovers(func);
-    super::bits::forget_unread(func);
-    clean(func, image);
-    narrow(func);
-    clean(func, image);
-    retype_floats(func);
-    clean(func, image);
+    // What is clean stays so until something changes it.
+    let mut settled = false;
+    let mut again = |func: &mut Func, changed: bool| {
+        if changed || !settled {
+            settled = clean(func, image);
+        }
+    };
+    let dropped = drop_leftovers(func);
+    let forgotten = super::bits::forget_unread(func);
+    again(func, dropped || forgotten);
+    let changed = narrow(func);
+    again(func, changed);
+    let changed = retype_floats(func);
+    again(func, changed);
     if func.loose {
         join_straight(func);
-        clean(func, image);
+        again(func, true);
     }
     if func.word == 4 {
-        join_stores(func);
-        clean(func, image);
+        let changed = join_stores(func);
+        again(func, changed);
     }
+    let count = func.blocks.len();
     recover_switches(func);
-    clean(func, image);
+    let changed = func.blocks.len() != count || func.blocks.iter().any(|b| matches!(b.term, Term::Switch(..)));
+    again(func, changed);
     if super::whole::compare(func) {
-        clean(func, image);
+        again(func, true);
     }
 }
 
@@ -75,7 +84,8 @@ fn join_straight(func: &mut Func) {
 }
 
 /// Joins the stores of the two halves of one value, in 32-bit programs.
-fn join_stores(func: &mut Func) {
+fn join_stores(func: &mut Func) -> bool {
+    let mut changed = false;
     let mut known: BTreeMap<VarId, Expr> = BTreeMap::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
         if let Stmt::Assign(v, e, _) = s {
@@ -120,24 +130,34 @@ fn join_stores(func: &mut Func) {
             if let Some((j, s)) = joined {
                 b.stmts[j] = s;
                 b.stmts.remove(i);
+                changed = true;
             } else {
                 i += 1;
             }
         }
     }
+    changed
 }
 
-fn clean(func: &mut Func, image: &Image) {
-    for _ in 0..24 {
-        let mut changed = read_constants(func, image);
-        changed |= simplify_all(func);
-        changed |= propagate(func);
-        changed |= remove_dead(func);
-        changed |= inline_single_uses(func, image);
-        if !changed {
-            break;
+/// Returns true when nothing is left to clean.
+fn clean(func: &mut Func, image: &Image) -> bool {
+    const STEPS: usize = 5;
+    // Steps without any effect since the last change.
+    let mut quiet = 0;
+    for step in 0..24 * STEPS {
+        let changed = match step % STEPS {
+            0 => read_constants(func, image),
+            1 => simplify_all(func),
+            2 => propagate(func),
+            3 => remove_dead(func),
+            _ => inline_single_uses(func, image),
+        };
+        quiet = if changed { 0 } else { quiet + 1 };
+        if quiet == STEPS {
+            return true;
         }
     }
+    false
 }
 
 /// Replaces reads of constant memory by their value.
@@ -864,9 +884,9 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
             let mut target = None;
             for j in i + 1..=b.stmts.len() {
                 let (found, exprs, is_return) = match b.stmts.get(j) {
-                    Some(s) => (s.exprs().into_iter().any(uses), s.exprs(), false),
+                    Some(s) => (s.exprs().into_iter().any(uses), s.exprs().collect::<Vec<_>>(), false),
                     None => {
-                        (b.term.exprs().into_iter().any(uses), b.term.exprs(), matches!(b.term, Term::Return(_)))
+                        (b.term.exprs().into_iter().any(uses), b.term.exprs().collect(), matches!(b.term, Term::Return(_)))
                     }
                 };
                 let other_call = exprs.iter().any(|e| e.has_call());
@@ -931,7 +951,7 @@ fn inline_single_uses(func: &mut Func, image: &Image) -> bool {
 fn comes_first(exprs: &[&Expr], v: VarId, image: &Image) -> bool {
     exprs.iter().all(|e| {
         let used = e.any(&mut |e| *e == Expr::Var(v));
-        **e == Expr::Var(v) || if used { comes_first(&e.children(), v, image) } else { !e.has_call() && !reads_changing(e, image) }
+        **e == Expr::Var(v) || if used { comes_first(&e.children().collect::<Vec<_>>(), v, image) } else { !e.has_call() && !reads_changing(e, image) }
     })
 }
 
@@ -940,7 +960,7 @@ fn uses_only_in_arguments(e: &Expr, v: VarId, methods: &BTreeSet<u64>) -> bool {
     match e {
         Expr::Call(c) => {
             let method = matches!(c.callee, Callee::Pointer(_)) && methods.contains(&c.site);
-            let first = if method { e.children() } else { c.args.iter().collect() };
+            let first = if method { e.children().collect::<Vec<_>>() } else { c.args.iter().collect() };
             !first.iter().any(|a| a.has_call()) && first.iter().any(|a| a.any(&mut |e| *e == Expr::Var(v)))
         }
         _ => e.children().into_iter().all(|c| {
@@ -951,7 +971,7 @@ fn uses_only_in_arguments(e: &Expr, v: VarId, methods: &BTreeSet<u64>) -> bool {
 }
 
 /// Variables that only carry the bits of a float become float variables.
-fn retype_floats(func: &mut Func) {
+fn retype_floats(func: &mut Func) -> bool {
     #[derive(Clone, Copy, Default)]
     struct Votes {
         float: usize,
@@ -1046,6 +1066,9 @@ fn retype_floats(func: &mut Func) {
             (received && !func.vars[v].float && func.vars[v].size >= 4).then_some(func.vars[v].size)
         });
     }
+    if size_of.iter().all(Option::is_none) {
+        return false;
+    }
     let bits = |v: VarId, size: u8, old: u8| {
         let b = Expr::cast(Cast::FloatToBits, size, size, Expr::Var(v));
         Expr::cast(Cast::Zext, size, old, b)
@@ -1090,11 +1113,12 @@ fn retype_floats(func: &mut Func) {
             func.vars[v].float = true;
         }
     }
+    true
 }
 
 /// Instructions that set one byte of a register keep the rest of its old value.
 /// When that old value has no other use, the compiler did not mean to keep it.
-fn drop_leftovers(func: &mut Func) {
+fn drop_leftovers(func: &mut Func) -> bool {
     /// The old value in `(old & upper bits) | new low bits`.
     fn old_value(e: &mut Expr) -> Option<&mut Expr> {
         let Expr::Bin(Bin::Or, size, kept, low) = e else { return None };
@@ -1127,6 +1151,7 @@ fn drop_leftovers(func: &mut Func) {
     let mut merged = vec![0; func.vars.len()];
     let uses = func.use_counts();
     let word = func.word;
+    let mut changed = false;
     let mut visit = |replace: bool, merged: &mut Vec<usize>| {
         func.for_each_expr_mut(&mut |e| {
             e.visit_mut(&mut |e| {
@@ -1141,17 +1166,21 @@ fn drop_leftovers(func: &mut Func) {
                     Some(v) if !replace => merged[v] += 1,
                     Some(v) if meant[v] || merged[v] < uses[v] => {}
                     None if !replace => {}
-                    _ => *old = Expr::int(0, word),
+                    _ => {
+                        *old = Expr::int(0, word);
+                        changed = true;
+                    }
                 }
             })
         });
     };
     visit(false, &mut merged);
     visit(true, &mut merged);
+    changed
 }
 
 /// Replaces variables whose upper bits are never used by smaller ones.
-fn narrow(func: &mut Func) {
+fn narrow(func: &mut Func) -> bool {
     let count = func.vars.len();
     let mut needed: Vec<u8> = vec![0; count];
     for (&v, &width) in &func.widths {
@@ -1195,7 +1224,7 @@ fn narrow(func: &mut Func) {
         .map(|v| if func.vars[v].float || needed[v] == 0 { old[v] } else { needed[v].min(old[v]) })
         .collect();
     if new == old {
-        return;
+        return false;
     }
     for b in &mut func.blocks {
         for p in &mut b.phis {
@@ -1238,6 +1267,7 @@ fn narrow(func: &mut Func) {
         var.size = new[v];
     }
     simplify_all(func);
+    true
 }
 
 /// `switch (x - 5)` with cases 0, 1 is `switch (x)` with 5, 6.

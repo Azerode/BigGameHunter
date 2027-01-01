@@ -75,7 +75,7 @@ impl Finder<'_, '_> {
         let (small, text) = (self.part(object, self.text.small), self.part(object, self.text.text));
         let set = |s: &Stmt| matches!(s, Stmt::Store { addr, value, .. } if self.place(addr) == self.place(&text) && self.place(value) == self.place(&small));
         let Some(i) = stmts[..before].iter().rposition(set) else { return };
-        let calls = |s: &Stmt| s.exprs().iter().any(|e| e.has_call()) || matches!(s, Stmt::Asm(..));
+        let calls = |s: &Stmt| s.exprs().any(|e| e.has_call()) || matches!(s, Stmt::Asm(..));
         if !stmts[i..before].iter().any(calls) {
             stmts.remove(i);
         }

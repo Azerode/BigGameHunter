@@ -8,6 +8,7 @@ use super::ir::*;
 use super::pairs::{high_half, Half};
 use crate::image::{Arch, Format, Image};
 use crate::x64::*;
+use std::collections::BTreeMap;
 
 pub struct Lifter<'a> {
     pub func: &'a mut Func,
@@ -24,8 +25,10 @@ pub struct Lifter<'a> {
     pub(super) program: Option<&'a Image>,
     /// Number of values on the x87 stack.
     pub depth: u8,
-    /// Conversions to integers round towards zero.
-    pub(super) truncates: bool,
+    /// How the x87 unit rounds, when it is not to the nearest.
+    pub(super) rounds: Option<Un>,
+    /// What each instruction that changes the rounding sets.
+    pub rounding: BTreeMap<u64, Un>,
     /// Values whose comparison is in the x87 status word.
     pub(super) compared: Option<(Expr, Expr)>,
     /// First half of a 64-bit operation in 32-bit code.
@@ -71,7 +74,8 @@ impl<'a> Lifter<'a> {
             sets_register: false,
             program: None,
             depth: 0,
-            truncates: false,
+            rounds: None,
+            rounding: BTreeMap::new(),
             compared: None,
             half: None,
             negated: None,
@@ -608,12 +612,12 @@ impl<'a> Lifter<'a> {
                 self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
                 return Flow::Stop;
             }
-            "sahf" if self.compared.is_some() => {
-                if let Some((a, b)) = self.compared.clone() {
-                    self.flags(FlagOp::Float, 8, a, b, Expr::int(0, 1));
-                }
-            }
-            name if name.starts_with('f') && self.func.word == 4 && self.x87(i) => {}
+            "sahf" => match self.compared.clone() {
+                Some((a, b)) => self.flags(FlagOp::Float, 8, a, b, Expr::int(0, 1)),
+                // After a remainder, the flags say whether it is complete: it always is.
+                None => self.flags(FlagOp::Logic, 1, Expr::int(1, 1), Expr::int(1, 1), Expr::int(1, 1)),
+            },
+            name if name.starts_with('f') && self.x87(i) => {}
             _ => {
                 if !self.vector(i) && !self.packed(i) {
                     self.untranslated(i);

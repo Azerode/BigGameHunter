@@ -264,6 +264,15 @@ impl Worker {
         let stdout = self.child.stdout.as_mut().unwrap();
         let mut size = [0; 8];
         stdout.read_exact(&mut size).unwrap();
+        // How much is done comes before the answer.
+        let mut last = 0;
+        while size == [0xff; 8] {
+            let mut percent = [0];
+            stdout.read_exact(&mut percent).unwrap();
+            assert!(percent[0] > last && percent[0] <= 100, "{last} then {}", percent[0]);
+            last = percent[0];
+            stdout.read_exact(&mut size).unwrap();
+        }
         let mut answer = vec![0; u64::from_le_bytes(size) as usize];
         stdout.read_exact(&mut answer).unwrap();
         answer

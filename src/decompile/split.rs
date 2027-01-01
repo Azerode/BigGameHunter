@@ -3,7 +3,7 @@
 
 use super::graph::{remove_unreachable, Dominators};
 use super::ir::*;
-use super::structure::{choose_exits, count_gotos, structure_with};
+use super::structure::{choose_exits, gotos_with, outline};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest piece worth copying, in statements and branches.
@@ -62,8 +62,9 @@ pub fn avoid_gotos(func: &mut Func) {
     if func.blocks.len() > LARGEST_FUNCTION {
         return;
     }
-    let exits = choose_exits(func);
-    let mut best = count_gotos(&structure_with(func, &exits));
+    // Attempts are made without the content of the statements.
+    let mut plain = outline(func);
+    let (exits, mut best) = choose_exits(&plain);
     let length = |f: &Func| f.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>();
     let mut room = length(func) / 2 + 12;
     let mut attempts = 60_000 / (func.blocks.len() + 20);
@@ -91,14 +92,16 @@ pub fn avoid_gotos(func: &mut Func) {
                 return;
             }
             attempts -= 1;
-            let mut new = func.clone();
+            let mut new = plain.clone();
             copy_piece(&mut new, &blocks, &from);
             remove_unreachable(&mut new);
-            let gotos = count_gotos(&structure_with(&new, &exits));
+            let gotos = gotos_with(&new, &exits);
             if gotos < best {
                 best = gotos;
                 room -= cost;
-                *func = new;
+                plain = new;
+                copy_piece(func, &blocks, &from);
+                remove_unreachable(func);
                 continue 'again;
             }
             refused.insert((func.blocks[blocks[0]].addr, from.len()));
