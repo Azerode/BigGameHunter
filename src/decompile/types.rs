@@ -380,8 +380,12 @@ impl Inference<'_> {
         let known = |e: &Expr| self.type_of(e).is_some_and(|t| t.is_pointer());
         let parts = split(addr, &known);
         let base = parts.base?;
-        if let Some(t) = self.field(addr).and_then(|f| self.shared.field(f)) {
-            return Some(t.clone());
+        if let Some((class, offset)) = self.field(addr) {
+            let objects = self.cx.objects()?;
+            let named = objects.named(&class).and_then(|c| objects.classes[c].fields.get(&offset)).map(|f| &f.1);
+            if let Some(t) = named.or_else(|| self.shared.field((class, offset))) {
+                return Some(t.clone());
+            }
         }
         if let Expr::Addr(a) = base {
             let name = self.cx.program.objects.get(a).map(|o| o.0.as_str()).unwrap_or_default();

@@ -87,6 +87,7 @@ The other methods answer questions while the program is read:
 | `classes` | What does the program say about its classes: their names, what each one is based on, their virtual methods? | Reads the tables that objects start with, in `tables.rs` |
 | `table_words`, `first_methods` | What comes before the methods in these tables, and which methods do all the classes have? | Twelve words, then `destroy` and twelve others |
 | `declared_types` | Which class has this method, and what does it receive? | `void*` for the place of a text that is given back, then the parameters |
+| `uses_type_libraries` | Do programs of this language take names from the type libraries of other files, such as `.ocx`? Those next to the program are then read, and are in `types` of the image | Not used. Only VB6 does |
 | `exceptions`, `outline` | What does the program say about its errors, its windows? | Not used |
 
 A method that replaces the answer of C often needs it too: `RUNTIME.iter().any(…) || CPack.is_runtime(name)`.

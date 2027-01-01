@@ -123,6 +123,7 @@ pub fn load(bytes: &[u8]) -> Result<Image, LoadError> {
         dotnet: Some(directory(14).0).filter(|d| *d != 0).map(|d| base.wrapping_add(d)),
         resources: Default::default(),
         texts: BTreeMap::new(),
+        types: Vec::new(),
         told: Default::default(),
     };
 

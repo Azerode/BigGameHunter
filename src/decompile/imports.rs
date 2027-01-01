@@ -59,6 +59,9 @@ struct State<'a> {
     held: [Option<Held<'a>>; 32],
     stack: [Option<i64>; 32],
     slots: BTreeMap<i64, Held<'a>>,
+    /// Variables that always have an object of the same class: each use makes it
+    /// when it is not there.
+    created: BTreeMap<i64, usize>,
     /// Addresses in the registers of ARM64 code.
     addresses: Addresses,
     /// Size of an address.
@@ -88,7 +91,7 @@ impl<'a> State<'a> {
                 import.or_else(object).or_else(|| kept_function(cx, m.disp as u64).map(Held::Function))
             }
             Operand::Mem(m) => match self.position(m) {
-                Some(at) => self.slots.get(&at).copied(),
+                Some(at) => self.slots.get(&at).copied().or_else(|| self.created.get(&at).map(|class| Held::Object(*class))),
                 None => match self.held[usize::from(m.base.filter(|_| m.index.is_none())?) & 31]? {
                     Held::Object(class) if m.disp == 0 => Some(Held::Table(class)),
                     Held::Table(class) => Some(Held::Member(class, m.disp as u32)),
@@ -156,6 +159,7 @@ impl<'a> State<'a> {
             self.stack[r] = self.stack[r].filter(|_| self.stack[r] == other.stack[r]);
         }
         self.slots.retain(|k, v| other.slots.get(k) == Some(v));
+        self.created.extend(other.created.iter().filter(|c| !before.created.contains_key(c.0)));
         self.level = self.level.filter(|_| self.level == other.level);
         self.changed |= other.changed;
         for r in 0..arm64::LAST {
@@ -322,6 +326,10 @@ impl<'a> State<'a> {
                 }
                 // Instructions that write registers they do not name.
                 let implicit: &[u8] = match name {
+                    // Only a repetition counts.
+                    "movs" | "cmps" if i.repeat == Repeat::None => &[RSI, RDI],
+                    "stos" | "scas" | "ins" if i.repeat == Repeat::None => &[RDI],
+                    "lods" | "outs" if i.repeat == Repeat::None => &[RAX, RSI],
                     "mul" | "imul" | "div" | "idiv" | "cdq" | "cwd" | "cqo" | "cdqe" | "cwde" | "cbw" | "cmpxchg" => &[RAX, RDX],
                     "cpuid" | "rdtsc" | "rdtscp" | "xgetbv" | "cmpxchg8b" | "cmpxchg16b" => &[RAX, RCX, RDX, 3],
                     "stos" | "scas" | "ins" => &[RCX, RDI],
@@ -454,6 +462,9 @@ impl<'a> State<'a> {
                 let (object, place) = (created(self), argument(self, 1));
                 if let Some(Held::Place(at)) = place {
                     self.store(at, self.word as u8, object);
+                    if let Some(Held::Object(class)) = object {
+                        self.created.insert(at, class);
+                    }
                 }
                 None
             }
@@ -532,7 +543,7 @@ pub fn through_pointers(cx: &Context, source: &Function) -> Calls {
     if !source.instructions().any(indirect) || objects.is_none() && !source.instructions().any(|i| i.word != 0 || loads(i)) {
         return out;
     }
-    let mut entry = State { held: [None; 32], stack: [None; 32], slots: BTreeMap::new(), addresses: Addresses::default(), word: i64::from(word), objects: objects.is_some(), level: None, changed: 0 };
+    let mut entry = State { held: [None; 32], stack: [None; 32], slots: BTreeMap::new(), created: BTreeMap::new(), addresses: Addresses::default(), word: i64::from(word), objects: objects.is_some(), level: None, changed: 0 };
     entry.stack[usize::from(RSP)] = Some(0);
     if let Some((objects, f)) = objects.and_then(|o| Some((o, o.functions.get(&source.addr)?))) {
         let given = f.class.into_iter().chain(f.params.iter().map_while(|p| objects.of_type(&p.1)));

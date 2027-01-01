@@ -1,0 +1,2920 @@
+# The members of the most common controls and libraries that other makers than
+# the language wrote, as the type libraries in their files give them. The
+# example `type_library` writes this form.
+#
+# A title gives the identifier of a class and its name. Each line has the place
+# of a member in the table of the object, in base 16, or `-`; its number, for the
+# code that only knows the object when it runs; what it does, with `!` when it
+# cannot fail; its name, its parameters and its result.
+
+= stdole
+[00020404-0000-0000-c000-000000000046 IEnumVARIANT]
+c 1610678272 call Next(unsigned,variant*,unsigned*)
+10 1610678273 call Skip(unsigned)
+14 1610678274 call Reset()
+18 1610678275 call Clone(IEnumVARIANT**)
+[bef6e003-a874-101a-8bba-00aa00300cab Font]
+- 0 get Name() wchar_t*
+- 2 get Size() long
+- 3 get Bold() truth
+- 4 get Italic() truth
+- 5 get Underline() truth
+- 6 get Strikethrough() truth
+- 7 get Weight() short
+- 8 get Charset() short
+[7bf80981-bf32-101a-8bbb-00aa00300cab Picture]
+- 6 call Render(int,int,int,int,int,int,int,int,int,void*)
+- 0 get Handle() int
+- 2 get hPal() int
+- 3 get Type() short
+- 4 get Width() int
+- 5 get Height() int
+= MSComctlLib
+[2334d2b1-713e-11cf-8ae5-00aa00c00905 DataObject]
+1c 1 call Clear()
+20 2 call GetData(short) variant
+24 3 call GetFormat(short) truth
+28 4 call SetData(variant,variant)
+2c 5 get Files() DataObjectFiles*
+[2334d2b3-713e-11cf-8ae5-00aa00c00905 DataObjectFiles]
+1c 0 get Item(int) wchar_t*
+20 1 get Count() int
+24 2 call Add(wchar_t*,variant)
+28 3 call Clear()
+2c 4 call Remove(variant)
+30 -4 call _NewEnum() object*
+[1efb6594-857c-11d1-b16a-00c0f0283628 TabStrip]
+1c 4 get Tabs() Tabs*
+20 4 put Tabs(Tabs*)
+24 -514 get Enabled() truth
+28 -514 put Enabled(truth)
+2c -512 get Font() {bef6e003-a874-101a-8bba-00aa00300cab}*
+30 -512 put Font({bef6e003-a874-101a-8bba-00aa00300cab}*)
+34 -515 get hWnd() int
+38 -515 put hWnd(int)
+3c 5 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+40 5 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+44 5 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+48 1 get MultiRow() truth
+4c 1 put MultiRow(truth)
+50 6 get Style() int
+54 6 put Style(int)
+58 7 get TabFixedWidth() short
+5c 7 put TabFixedWidth(short)
+60 8 get TabWidthStyle() int
+64 8 put TabWidthStyle(int)
+68 9 get ClientTop() float
+6c 9 put ClientTop(float)
+70 10 get ClientLeft() float
+74 10 put ClientLeft(float)
+78 11 get ClientHeight() float
+7c 11 put ClientHeight(float)
+80 12 get ClientWidth() float
+84 12 put ClientWidth(float)
+88 2 get MousePointer() int
+8c 2 put MousePointer(int)
+90 13 get ImageList() object*
+94 13 put ImageList(object*)
+98 13 put ImageList(object*)
+9c 14 get TabFixedHeight() short
+a0 14 put TabFixedHeight(short)
+a4 3 get ShowTips() truth
+a8 3 put ShowTips(truth)
+ac 15 get SelectedItem() Tab*
+b0 15 put SelectedItem(Tab*)
+b4 15 put SelectedItem(variant*)
+b8 1551 get OLEDropMode() int
+bc 1551 put OLEDropMode(int)
+c0 -550 call Refresh()
+c4 1552 call OLEDrag()
+c8 -552 call AboutBox()
+cc 16 get HotTracking() truth
+d0 16 put HotTracking(truth)
+d4 17 get MultiSelect() truth
+d8 17 put MultiSelect(truth)
+dc 18 get Placement() int
+e0 18 put Placement(int)
+e4 19 get Separators() truth
+e8 19 put Separators(truth)
+ec 20 get TabMinWidth() float
+f0 20 put TabMinWidth(float)
+f4 21 get TabStyle() int
+f8 21 put TabStyle(int)
+fc 22 call DeselectAll()
+[1efb6597-857c-11d1-b16a-00c0f0283628 Tabs]
+1c 1 get Count() short
+20 1 put Count(short)
+24 0 get Item(variant*) Tab*
+28 0 put Item(variant*,Tab*)
+2c 2 get Item(variant*) Tab*
+30 2 put Item(variant*,Tab*)
+34 3 call Remove(variant*)
+38 4 call Clear()
+3c 5 call Add(variant*,variant*,variant*,variant*) Tab*
+40 -4 call _NewEnum() object*
+[1efb6599-857c-11d1-b16a-00c0f0283628 Tab]
+1c 0 get _ObjectDefault() wchar_t*
+20 0 put _ObjectDefault(wchar_t*)
+24 2 get Caption() wchar_t*
+28 2 put Caption(wchar_t*)
+2c 1 get Tag() variant
+30 1 put Tag(variant)
+34 3 get Index() short
+38 3 put Index(short)
+3c 4 get Key() wchar_t*
+40 4 put Key(wchar_t*)
+44 5 get ToolTipText() wchar_t*
+48 5 put ToolTipText(wchar_t*)
+4c 6 get Width() float
+50 6 put Width(float)
+54 7 get Height() float
+58 7 put Height(float)
+5c 8 get Top() float
+60 8 put Top(float)
+64 9 get Left() float
+68 9 put Left(float)
+6c 10 get Selected() truth
+70 10 put Selected(truth)
+74 11 get Image() variant
+78 11 put Image(variant)
+7c 12 get HighLighted() truth
+80 12 put HighLighted(truth)
+84 1 put Tag(variant)
+[66833fe4-8583-11d1-b16a-00c0f0283628 Toolbar]
+1c -520 get Appearance() int
+20 -520 put Appearance(int)
+24 2 get AllowCustomize() truth
+28 2 put AllowCustomize(truth)
+2c 3 get Buttons() Buttons*
+30 3 put Buttons(Buttons*)
+34 15 get Controls() Controls*
+38 -514 get Enabled() truth
+3c -514 put Enabled(truth)
+40 -515 get hWnd() int
+44 -515 put hWnd(int)
+48 4 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+4c 4 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+50 4 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+54 1 get MousePointer() int
+58 1 put MousePointer(int)
+5c 5 get ImageList() object*
+60 5 put ImageList(object*)
+64 5 put ImageList(object*)
+68 6 get ShowTips() truth
+6c 6 put ShowTips(truth)
+70 -504 get BorderStyle() int
+74 -504 put BorderStyle(int)
+78 7 get Wrappable() truth
+7c 7 put Wrappable(truth)
+80 8 get ButtonHeight() float
+84 8 put ButtonHeight(float)
+88 9 get ButtonWidth() float
+8c 9 put ButtonWidth(float)
+90 13 get HelpContextID() int
+94 13 put HelpContextID(int)
+98 14 get HelpFile() wchar_t*
+9c 14 put HelpFile(wchar_t*)
+a0 1551 get OLEDropMode() int
+a4 1551 put OLEDropMode(int)
+a8 -550 call Refresh()
+ac 10 call Customize()
+b0 11 call SaveToolbar(wchar_t*,wchar_t*,wchar_t*)
+b4 12 call RestoreToolbar(wchar_t*,wchar_t*,wchar_t*)
+b8 1552 call OLEDrag()
+bc -552 call AboutBox()
+c0 17 get DisabledImageList() object*
+c4 17 put DisabledImageList(object*)
+c8 17 put DisabledImageList(object*)
+cc 18 get HotImageList() object*
+d0 18 put HotImageList(object*)
+d4 18 put HotImageList(object*)
+d8 16 get Style() int
+dc 16 put Style(int)
+e0 19 get TextAlignment() int
+e4 19 put TextAlignment(int)
+[66833fe7-8583-11d1-b16a-00c0f0283628 Buttons]
+1c 1 get Count() short
+20 1 put Count(short)
+24 0 get Item(variant*) Button*
+28 0 put Item(variant*,Button*)
+2c 2 get Item(variant*) Button*
+30 2 put Item(variant*,Button*)
+34 3 call Remove(variant*)
+38 4 call Clear()
+3c 5 call Add(variant*,variant*,variant*,variant*,variant*) Button*
+40 -4 call _NewEnum() object*
+[66833fe9-8583-11d1-b16a-00c0f0283628 Button]
+1c 0 get _ObjectDefault() wchar_t*
+20 0 put _ObjectDefault(wchar_t*)
+24 2 get Caption() wchar_t*
+28 2 put Caption(wchar_t*)
+2c 1 get Tag() variant
+30 1 put Tag(variant)
+34 3 get Enabled() truth
+38 3 put Enabled(truth)
+3c 4 get Index() short
+40 4 put Index(short)
+44 5 get Key() wchar_t*
+48 5 put Key(wchar_t*)
+4c 6 get ToolTipText() wchar_t*
+50 6 put ToolTipText(wchar_t*)
+54 7 get Visible() truth
+58 7 put Visible(truth)
+5c 8 get Width() float
+60 8 put Width(float)
+64 9 get Height() float
+68 9 put Height(float)
+6c 10 get Top() float
+70 10 put Top(float)
+74 11 get Left() float
+78 11 put Left(float)
+7c 12 get Value() int
+80 12 put Value(int)
+84 13 get Style() int
+88 13 put Style(int)
+8c 14 get Description() wchar_t*
+90 14 put Description(wchar_t*)
+94 15 get Image() variant
+98 15 put Image(variant)
+9c 16 get MixedState() truth
+a0 16 put MixedState(truth)
+a4 17 get ButtonMenus() ButtonMenus*
+a8 17 put ButtonMenus(ButtonMenus*)
+ac 1 put Tag(variant)
+[66833feb-8583-11d1-b16a-00c0f0283628 ButtonMenus]
+1c 1 get Count() short
+20 1 put Count(short)
+24 0 get Item(variant*) ButtonMenu*
+28 0 put Item(variant*,ButtonMenu*)
+2c 2 get Item(variant*) ButtonMenu*
+30 2 put Item(variant*,ButtonMenu*)
+34 3 call Remove(variant*)
+38 4 call Clear()
+3c 5 call Add(variant*,variant*,variant*) ButtonMenu*
+40 -4 call _NewEnum() object*
+[66833fed-8583-11d1-b16a-00c0f0283628 ButtonMenu]
+1c 0 get _ObjectDefault() wchar_t*
+20 0 put _ObjectDefault(wchar_t*)
+24 1 get Enabled() truth
+28 1 put Enabled(truth)
+2c 2 get Index() short
+30 2 put Index(short)
+34 3 get Key() wchar_t*
+38 3 put Key(wchar_t*)
+3c 4 get Parent() Button*
+40 4 put Parent(Button*)
+44 5 get Tag() variant
+48 5 put Tag(variant)
+4c 6 get Text() wchar_t*
+50 6 put Text(wchar_t*)
+54 7 get Visible() truth
+58 7 put Visible(truth)
+[8e3867a1-8586-11d1-b16a-00c0f0283628 StatusBar]
+1c 1 get SimpleText() wchar_t*
+20 1 put SimpleText(wchar_t*)
+24 2 get Style() int
+28 2 put Style(int)
+2c 3 get Panels() Panels*
+30 3 put Panels(Panels*)
+34 4 get MousePointer() int
+38 4 put MousePointer(int)
+3c 5 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+40 5 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+44 5 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+48 7 get ShowTips() truth
+4c 7 put ShowTips(truth)
+50 6 get PanelProperties() wchar_t*
+54 6 put PanelProperties(wchar_t*)
+58 1551 get OLEDropMode() int
+5c 1551 put OLEDropMode(int)
+60 -514 get Enabled() truth
+64 -514 put Enabled(truth)
+68 -512 get Font() {bef6e003-a874-101a-8bba-00aa00300cab}*
+6c -512 put Font({bef6e003-a874-101a-8bba-00aa00300cab}*)
+70 -515 get hWnd() int
+74 -515 put hWnd(int)
+78 -550 call Refresh()
+7c 1552 call OLEDrag()
+80 -552 call AboutBox()
+[8e3867a4-8586-11d1-b16a-00c0f0283628 Panels]
+1c 1 get Count() short
+20 1 put Count(short)
+24 0 get Item(variant*) Panel*
+28 0 put Item(variant*,Panel*)
+2c 2 call Add(variant*,variant*,variant*,variant*,variant*) Panel*
+30 3 call Clear()
+34 4 get Item(variant*) Panel*
+38 4 put Item(variant*,Panel*)
+3c 5 call Remove(variant*)
+40 -4 call _NewEnum() object*
+[8e3867aa-8586-11d1-b16a-00c0f0283628 Panel]
+1c 0 get _ObjectDefault() wchar_t*
+20 0 put _ObjectDefault(wchar_t*)
+24 1 get Alignment() int
+28 1 put Alignment(int)
+2c 2 get AutoSize() int
+30 2 put AutoSize(int)
+34 3 get Bevel() int
+38 3 put Bevel(int)
+3c 4 get Enabled() truth
+40 4 put Enabled(truth)
+44 5 get Index() short
+48 5 put Index(short)
+4c 6 get Key() wchar_t*
+50 6 put Key(wchar_t*)
+54 7 get Left() float
+58 7 put Left(float)
+5c 8 get MinWidth() float
+60 8 put MinWidth(float)
+64 9 get Picture() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+68 9 put Picture({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+6c 10 get Style() int
+70 10 put Style(int)
+74 14 get Tag() variant
+78 14 put Tag(variant)
+7c 11 get Text() wchar_t*
+80 11 put Text(wchar_t*)
+84 15 get ToolTipText() wchar_t*
+88 15 put ToolTipText(wchar_t*)
+8c 12 get Visible() truth
+90 12 put Visible(truth)
+94 13 get Width() float
+98 13 put Width(float)
+9c 9 put Picture({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+a0 14 put Tag(variant)
+[35053a20-8589-11d1-b16a-00c0f0283628 ProgressBar]
+1c 0 get ControlDefault() float
+20 0 put Item(float)
+24 1 get Max() float
+28 1 put Max(float)
+2c 2 get Min() float
+30 2 put Min(float)
+34 3 get MousePointer() int
+38 3 put MousePointer(int)
+3c 4 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+40 4 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+44 4 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+48 5 get Value() float
+4c 5 put Value(float)
+50 1551 get OLEDropMode() int
+54 1551 put OLEDropMode(int)
+58 -520 get Appearance() int
+5c -520 put Appearance(int)
+60 -504 get BorderStyle() int
+64 -504 put BorderStyle(int)
+68 -514 get Enabled() truth
+6c -514 put Enabled(truth)
+70 -515 get hWnd() int
+74 1552 call OLEDrag()
+78 -552 call AboutBox()
+7c 6 get Orientation() int
+80 6 put Orientation(int)
+84 7 get Scrolling() int
+88 7 put Scrolling(int)
+8c -550 call Refresh()
+[c74190b4-8589-11d1-b16a-00c0f0283628 TreeView]
+1c 1 get DropHighlight() Node*
+20 1 put DropHighlight(Node*)
+24 1 put DropHighlight(variant*)
+28 2 get HideSelection() truth
+2c 2 put HideSelection(truth)
+30 3 get ImageList() object*
+34 3 put ImageList(object*)
+38 3 put ImageList(object*)
+3c 4 get Indentation() float
+40 4 put Indentation(float)
+44 5 get LabelEdit() int
+48 5 put LabelEdit(int)
+4c 6 get LineStyle() int
+50 6 put LineStyle(int)
+54 7 get MousePointer() int
+58 7 put MousePointer(int)
+5c 8 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+60 8 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+64 8 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+68 9 get Nodes() Nodes*
+6c 9 put Nodes(Nodes*)
+70 10 get PathSeparator() wchar_t*
+74 10 put PathSeparator(wchar_t*)
+78 11 get SelectedItem() Node*
+7c 11 put SelectedItem(Node*)
+80 11 put SelectedItem(variant*)
+84 12 get Sorted() truth
+88 12 put Sorted(truth)
+8c 13 get Style() int
+90 13 put Style(int)
+94 1550 get OLEDragMode() int
+98 1550 put OLEDragMode(int)
+9c 1551 get OLEDropMode() int
+a0 1551 put OLEDropMode(int)
+a4 -520 get Appearance() int
+a8 -520 put Appearance(int)
+ac -504 get BorderStyle() int
+b0 -504 put BorderStyle(int)
+b4 -514 get Enabled() truth
+b8 -514 put Enabled(truth)
+bc -512 get Font() {bef6e003-a874-101a-8bba-00aa00300cab}*
+c0 -512 put Font({bef6e003-a874-101a-8bba-00aa00300cab}*)
+c4 -512 put Font({bef6e003-a874-101a-8bba-00aa00300cab}*)
+c8 -515 get hWnd() int
+cc -515 put hWnd(int)
+d0 14 call HitTest(float,float) Node*
+d4 15 call GetVisibleCount() int
+d8 16 call StartLabelEdit()
+dc -550 call Refresh()
+e0 -552 call AboutBox()
+e4 1552 call OLEDrag()
+e8 17 get Checkboxes() truth
+ec 17 put Checkboxes(truth)
+f0 18 get FullRowSelect() truth
+f4 18 put FullRowSelect(truth)
+f8 19 get HotTracking() truth
+fc 19 put HotTracking(truth)
+100 20 get Scroll() truth
+104 20 put Scroll(truth)
+108 21 get SingleSel() truth
+10c 21 put SingleSel(truth)
+[c74190b7-8589-11d1-b16a-00c0f0283628 Nodes]
+1c 1 get Count() short
+20 1 put Count(short)
+24 0 get Item(variant*) Node*
+28 0 put Item(variant*,Node*)
+2c 2 call Add(variant*,variant*,variant*,variant*,variant*,variant*) Node*
+30 3 call Clear()
+34 4 get Item(variant*) Node*
+38 4 put Item(variant*,Node*)
+3c 5 call Remove(variant*)
+40 -4 call _NewEnum() object*
+[c74190b8-8589-11d1-b16a-00c0f0283628 Node]
+1c 0 get _ObjectDefault() wchar_t*
+20 0 put _ObjectDefault(wchar_t*)
+24 1 get Child() Node*
+28 1 put Child(Node*)
+2c 2 get Children() short
+30 2 put Children(short)
+34 3 get Expanded() truth
+38 3 put Expanded(truth)
+3c 4 get ExpandedImage() variant
+40 4 put ExpandedImage(variant)
+44 5 get FirstSibling() Node*
+48 5 put FirstSibling(Node*)
+4c 6 get FullPath() wchar_t*
+50 6 put FullPath(wchar_t*)
+54 7 get Image() variant
+58 7 put Image(variant)
+5c 8 get Index() short
+60 8 put Index(short)
+64 9 get Key() wchar_t*
+68 9 put Key(wchar_t*)
+6c 10 get LastSibling() Node*
+70 10 put LastSibling(Node*)
+74 11 get Next() Node*
+78 11 put Next(Node*)
+7c 12 get Parent() Node*
+80 12 put Parent(Node*)
+84 13 get Previous() Node*
+88 13 put Previous(Node*)
+8c 14 get Root() Node*
+90 14 put Root(Node*)
+94 15 get Selected() truth
+98 15 put Selected(truth)
+9c 16 get SelectedImage() variant
+a0 16 put SelectedImage(variant)
+a4 17 get Sorted() truth
+a8 17 put Sorted(truth)
+ac 18 get Tag() variant
+b0 18 put Tag(variant)
+b4 19 get Text() wchar_t*
+b8 19 put Text(wchar_t*)
+bc 20 get Visible() truth
+c0 20 put Visible(truth)
+c4 21 call CreateDragImage() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+c8 22 call EnsureVisible() truth
+cc 23 get BackColor() int
+d0 23 put BackColor(int)
+d4 24 get Bold() truth
+d8 24 put Bold(truth)
+dc 25 get Checked() truth
+e0 25 put Checked(truth)
+e4 26 get ForeColor() int
+e8 26 put ForeColor(int)
+ec 18 put Tag(variant)
+[bdd1f049-858b-11d1-b16a-00c0f0283628 ListView]
+1c 1 get Arrange() int
+20 1 put Arrange(int)
+24 2 get ColumnHeaders() ColumnHeaders*
+28 2 put ColumnHeaders(ColumnHeaders*)
+2c 3 get DropHighlight() ListItem*
+30 3 put DropHighlight(ListItem*)
+34 3 put DropHighlight(variant*)
+38 4 get HideColumnHeaders() truth
+3c 4 put HideColumnHeaders(truth)
+40 5 get HideSelection() truth
+44 5 put HideSelection(truth)
+48 6 get Icons() object*
+4c 6 put Icons(object*)
+50 6 put Icons(object*)
+54 7 get ListItems() ListItems*
+58 7 put ListItems(ListItems*)
+5c 8 get LabelEdit() int
+60 8 put LabelEdit(int)
+64 9 get LabelWrap() truth
+68 9 put LabelWrap(truth)
+6c 10 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+70 10 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+74 10 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+78 11 get MousePointer() int
+7c 11 put MousePointer(int)
+80 12 get MultiSelect() truth
+84 12 put MultiSelect(truth)
+88 13 get SelectedItem() ListItem*
+8c 13 put SelectedItem(ListItem*)
+90 13 put SelectedItem(variant*)
+94 14 get SmallIcons() object*
+98 14 put SmallIcons(object*)
+9c 14 put SmallIcons(object*)
+a0 15 get Sorted() truth
+a4 15 put Sorted(truth)
+a8 16 get SortKey() short
+ac 16 put SortKey(short)
+b0 17 get SortOrder() int
+b4 17 put SortOrder(int)
+b8 18 get View() int
+bc 18 put View(int)
+c0 1550 get OLEDragMode() int
+c4 1550 put OLEDragMode(int)
+c8 1551 get OLEDropMode() int
+cc 1551 put OLEDropMode(int)
+d0 -520 get Appearance() int
+d4 -520 put Appearance(int)
+d8 -501 get BackColor() int
+dc -501 put BackColor(int)
+e0 -504 get BorderStyle() int
+e4 -504 put BorderStyle(int)
+e8 -514 get Enabled() truth
+ec -514 put Enabled(truth)
+f0 -512 get Font() {bef6e003-a874-101a-8bba-00aa00300cab}*
+f4 -512 put Font({bef6e003-a874-101a-8bba-00aa00300cab}*)
+f8 -513 get ForeColor() int
+fc -513 put ForeColor(int)
+100 -515 get hWnd() int
+104 -515 put hWnd(int)
+108 19 call FindItem(wchar_t*,variant*,variant*,variant*) ListItem*
+10c 20 call GetFirstVisible() ListItem*
+110 21 call HitTest(float,float) ListItem*
+114 22 call StartLabelEdit()
+118 1552 call OLEDrag()
+11c -550 call! Refresh()
+120 -552 call! AboutBox()
+124 23 get AllowColumnReorder() truth
+128 23 put AllowColumnReorder(truth)
+12c 24 get Checkboxes() truth
+130 24 put Checkboxes(truth)
+134 25 get FlatScrollBar() truth
+138 25 put FlatScrollBar(truth)
+13c 26 get FullRowSelect() truth
+140 26 put FullRowSelect(truth)
+144 27 get GridLines() truth
+148 27 put GridLines(truth)
+14c 28 get HotTracking() truth
+150 28 put HotTracking(truth)
+154 29 get HoverSelection() truth
+158 29 put HoverSelection(truth)
+15c 31 get Picture() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+160 31 put Picture({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+164 31 put Picture({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+168 30 get PictureAlignment() int
+16c 30 put PictureAlignment(int)
+170 32 get ColumnHeaderIcons() object*
+174 32 put ColumnHeaderIcons(object*)
+178 32 put ColumnHeaderIcons(object*)
+17c 33 get TextBackground() int
+180 33 put TextBackground(int)
+[bdd1f04a-858b-11d1-b16a-00c0f0283628 ListViewEvents]
+- 1 call BeforeLabelEdit(short*)
+- 2 call AfterLabelEdit(short*,wchar_t**)
+- 3 call ColumnClick(ColumnHeader*)
+- 4 call ItemClick(ListItem*)
+- -602 call KeyDown(short*,short)
+- -604 call KeyUp(short*,short)
+- -603 call KeyPress(short*)
+- -605 call MouseDown(short,short,int,int)
+- -606 call MouseMove(short,short,int,int)
+- -607 call MouseUp(short,short,int,int)
+- -600 call Click()
+- -601 call DblClick()
+- 1550 call OLEStartDrag(DataObject**,int*)
+- 1551 call OLEGiveFeedback(int*,truth*)
+- 1552 call OLESetData(DataObject**,short*)
+- 1553 call OLECompleteDrag(int*)
+- 1554 call OLEDragOver(DataObject**,int*,short*,short*,float*,float*,short*)
+- 1555 call OLEDragDrop(DataObject**,int*,short*,short*,float*,float*)
+- 5 call ItemCheck(ListItem*)
+[bdd1f04c-858b-11d1-b16a-00c0f0283628 ListItems]
+1c 1 get Count() int
+20 1 put Count(int)
+24 0 get Item(variant*) ListItem*
+28 2 call Add(variant*,variant*,variant*,variant*,variant*) ListItem*
+2c 3 call Clear()
+30 4 get Item(variant*) ListItem*
+34 5 call Remove(variant*)
+38 -4 call _NewEnum() object*
+[bdd1f04e-858b-11d1-b16a-00c0f0283628 ListItem]
+1c 0 get Default() wchar_t*
+20 0 put Default(wchar_t*)
+24 10 get Text() wchar_t*
+28 10 put Text(wchar_t*)
+2c 1 get Ghosted() truth
+30 1 put Ghosted(truth)
+34 2 get Height() float
+38 2 put Height(float)
+3c 3 get Icon() variant
+40 3 put Icon(variant)
+44 4 get Index() int
+48 4 put Index(int)
+4c 5 get Key() wchar_t*
+50 5 put Key(wchar_t*)
+54 6 get Left() float
+58 6 put Left(float)
+5c 7 get Selected() truth
+60 7 put Selected(truth)
+64 8 get SmallIcon() variant
+68 8 put SmallIcon(variant)
+6c 9 get Tag() variant
+70 9 put Tag(variant)
+74 11 get Top() float
+78 11 put Top(float)
+7c 12 get Width() float
+80 12 put Width(float)
+84 13 get SubItems(short) wchar_t*
+88 13 put SubItems(short,wchar_t*)
+8c 14 call CreateDragImage() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+90 15 call EnsureVisible() truth
+94 9 put Tag(variant)
+98 16 get ListSubItems() ListSubItems*
+9c 16 put ListSubItems(ListSubItems*)
+a0 17 get Checked() truth
+a4 17 put Checked(truth)
+a8 -513 get ForeColor() int
+ac -513 put ForeColor(int)
+b0 18 get ToolTipText() wchar_t*
+b4 18 put ToolTipText(wchar_t*)
+b8 19 get Bold() truth
+bc 19 put Bold(truth)
+[bdd1f050-858b-11d1-b16a-00c0f0283628 ColumnHeaders]
+1c 1 get Count() int
+20 1 put Count(int)
+24 0 get Item(variant*) ColumnHeader*
+28 2 call Add_PreVB98(variant*,variant*,variant*,variant*,variant*) ColumnHeader*
+2c 3 call Clear()
+30 4 get Item(variant*) ColumnHeader*
+34 5 call Remove(variant*)
+38 -4 call _NewEnum() object*
+3c 6 call Add(variant*,variant*,variant*,variant*,variant*,variant*) ColumnHeader*
+[bdd1f051-858b-11d1-b16a-00c0f0283628 ColumnHeader]
+1c 0 get Default() wchar_t*
+20 0 put Default(wchar_t*)
+24 7 get Text() wchar_t*
+28 7 put Text(wchar_t*)
+2c 1 get Alignment() int
+30 1 put Alignment(int)
+34 2 get Index() int
+38 2 put Index(int)
+3c 3 get Key() wchar_t*
+40 3 put Key(wchar_t*)
+44 4 get Left() float
+48 4 put Left(float)
+4c 5 get SubItemIndex() short
+50 5 put SubItemIndex(short)
+54 6 get Tag() variant
+58 6 put Tag(variant)
+5c 8 get Width() float
+60 8 put Width(float)
+64 6 put Tag(variant)
+68 9 get Icon() variant
+6c 9 put Icon(variant)
+70 10 get Position() short
+74 10 put Position(short)
+[bdd1f053-858b-11d1-b16a-00c0f0283628 ListSubItems]
+1c 1 get Count() int
+20 1 put Count(int)
+24 0 get Item(variant*) ListSubItem*
+28 2 call Add(variant*,variant*,variant*,variant*,variant*) ListSubItem*
+2c 3 call Clear()
+30 4 get Item(variant*) ListSubItem*
+34 5 call Remove(variant*)
+38 -4 call _NewEnum() object*
+[bdd1f055-858b-11d1-b16a-00c0f0283628 ListSubItem]
+1c 0 get Default() wchar_t*
+20 0 put Default(wchar_t*)
+24 1 get Text() wchar_t*
+28 1 put Text(wchar_t*)
+2c -513 get ForeColor() int
+30 -513 put ForeColor(int)
+34 2 get Bold() truth
+38 2 put Bold(truth)
+3c 4 get ReportIcon() variant
+40 4 put ReportIcon(variant)
+44 5 get ToolTipText() wchar_t*
+48 5 put ToolTipText(wchar_t*)
+4c 6 get Index() int
+50 6 put Index(int)
+54 7 get Key() wchar_t*
+58 7 put Key(wchar_t*)
+5c 8 get Tag() variant
+60 8 put Tag(variant)
+64 8 put Tag(variant)
+[2c247f21-8591-11d1-b16a-00c0f0283628 ImageList]
+1c 1 get ImageHeight() short
+20 1 put ImageHeight(short)
+24 2 get ImageWidth() short
+28 2 put ImageWidth(short)
+2c 3 get MaskColor() int
+30 3 put MaskColor(int)
+34 7 get UseMaskColor() truth
+38 7 put UseMaskColor(truth)
+3c 4 get ListImages() ListImages*
+40 4 put ListImages(ListImages*)
+44 5 get hImageList() int
+48 5 put hImageList(int)
+4c -501 get BackColor() int
+50 -501 put BackColor(int)
+54 6 call Overlay(variant*,variant*) {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+58 -552 call AboutBox()
+[2c247f24-8591-11d1-b16a-00c0f0283628 ListImages]
+1c 1 get Count() short
+20 1 put Count(short)
+24 0 get Item(variant*) ListImage*
+28 0 put Item(variant*,ListImage*)
+2c 2 call Add(variant*,variant*,variant*) ListImage*
+30 3 call Clear()
+34 4 get Item(variant*) ListImage*
+38 4 put Item(variant*,ListImage*)
+3c 5 call Remove(variant*)
+40 -4 call _NewEnum() object*
+[2c247f26-8591-11d1-b16a-00c0f0283628 ListImage]
+1c 1 get Index() short
+20 1 put Index(short)
+24 2 get Key() wchar_t*
+28 2 put Key(wchar_t*)
+2c 6 get Tag() variant
+30 6 put Tag(variant)
+34 3 get Picture() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+38 3 put Picture({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+3c 4 call Draw(int,variant*,variant*,variant*)
+40 5 call ExtractIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+44 6 put Tag(variant)
+[f08df952-8592-11d1-b16a-00c0f0283628 Slider]
+1c 0 get _Value() int
+20 0 put _Value(int)
+24 1 get LargeChange() int
+28 1 put LargeChange(int)
+2c 2 get SmallChange() int
+30 2 put SmallChange(int)
+34 3 get Max() int
+38 3 put Max(int)
+3c 4 get Min() int
+40 4 put Min(int)
+44 5 get Orientation() int
+48 5 put Orientation(int)
+4c 6 get SelectRange() truth
+50 6 put SelectRange(truth)
+54 7 get SelStart() int
+58 7 put SelStart(int)
+5c 8 get SelLength() int
+60 8 put SelLength(int)
+64 9 get TickStyle() int
+68 9 put TickStyle(int)
+6c 10 get TickFrequency() int
+70 10 put TickFrequency(int)
+74 11 get Value() int
+78 11 put Value(int)
+7c 12 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+80 12 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+84 12 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+88 13 get MousePointer() int
+8c 13 put MousePointer(int)
+90 -514 get Enabled() truth
+94 -514 put Enabled(truth)
+98 -515 get hWnd() int
+9c -515 put hWnd(int)
+a0 -504 get BorderStyle() int
+a4 -504 put BorderStyle(int)
+a8 1551 get OLEDropMode() int
+ac 1551 put OLEDropMode(int)
+b0 -550 call! Refresh()
+b4 14 call! ClearSel()
+b8 -551 call! DoClick()
+bc 15 get GetNumTicks() int
+c0 1552 call OLEDrag()
+c4 -552 call! AboutBox()
+c8 16 get Text() wchar_t*
+cc 16 put Text(wchar_t*)
+d0 17 get TextPosition() int
+d4 17 put TextPosition(int)
+[c8a3dc00-8593-11d1-b16a-00c0f0283628 Controls]
+1c 1 get Count() int
+20 0 get Item(int) object*
+24 -4 call _NewEnum() object*
+[dd9da660-8594-11d1-b16a-00c0f0283628 ComboItem]
+1c 0 get _ObjectDefault() wchar_t*
+20 0 put _ObjectDefault(wchar_t*)
+24 2 get Image() variant
+28 2 put Image(variant)
+2c 5 get Indentation() short
+30 5 put Indentation(short)
+34 6 get Index() int
+38 6 put Index(int)
+3c 8 get Key() wchar_t*
+40 8 put Key(wchar_t*)
+44 13 get Selected() truth
+48 13 put Selected(truth)
+4c 15 get SelImage() variant
+50 15 put SelImage(variant)
+54 21 get Tag() variant
+58 21 put Tag(variant)
+5c 21 put Tag(variant)
+60 23 get Text() wchar_t*
+64 23 put Text(wchar_t*)
+[dd9da662-8594-11d1-b16a-00c0f0283628 ComboItems]
+1c 0 get _CollectionDefault(variant*) ComboItem*
+20 0 put _CollectionDefault(variant*,ComboItem*)
+24 27 get Count() int
+28 27 put Count(int)
+2c 28 get Item(variant*) ComboItem*
+30 28 put Item(variant*,ComboItem*)
+34 25 call Add(variant*,variant*,variant*,variant*,variant*,variant*) ComboItem*
+38 26 call Clear()
+3c 29 call Remove(variant*)
+40 -4 call _NewEnum() object*
+[dd9da664-8594-11d1-b16a-00c0f0283628 ImageCombo]
+1c -517 get Text() wchar_t*
+20 -517 put Text(wchar_t*)
+24 -501 get BackColor() int
+28 -501 put BackColor(int)
+2c -514 get Enabled() truth
+30 -514 put Enabled(truth)
+34 -512 get Font() {bef6e003-a874-101a-8bba-00aa00300cab}*
+38 -512 put Font({bef6e003-a874-101a-8bba-00aa00300cab}*)
+3c -512 put Font({bef6e003-a874-101a-8bba-00aa00300cab}*)
+40 -513 get ForeColor() int
+44 -513 put ForeColor(int)
+48 -515 get hWnd() int
+4c -515 put hWnd(int)
+50 3 get ImageList() object*
+54 3 put ImageList(object*)
+58 3 put ImageList(object*)
+5c 4 get Indentation() short
+60 4 put Indentation(short)
+64 7 get ComboItems() ComboItems*
+68 7 put ComboItems(ComboItems*)
+6c 9 get Locked() truth
+70 9 put Locked(truth)
+74 10 get MouseIcon() {7bf80981-bf32-101a-8bbb-00aa00300cab}*
+78 10 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+7c 10 put MouseIcon({7bf80981-bf32-101a-8bbb-00aa00300cab}*)
+80 11 get MousePointer() int
+84 11 put MousePointer(int)
+88 1550 get OLEDragMode() int
+8c 1550 put OLEDragMode(int)
+90 1551 get OLEDropMode() int
+94 1551 put OLEDropMode(int)
+98 14 get SelectedItem() ComboItem*
+9c 14 put SelectedItem(ComboItem*)
+a0 14 put SelectedItem(variant*)
+a4 16 get SelLength() int
+a8 16 put SelLength(int)
+ac 17 get SelStart() int
+b0 17 put SelStart(int)
+b4 18 get SelText() wchar_t*
+b8 18 put SelText(wchar_t*)
+bc 20 get Style() int
+c0 20 put Style(int)
+c4 24 get UsePathSep() truth
+c8 24 put UsePathSep(truth)
+cc -552 call AboutBox()
+d0 30 call GetFirstVisible() ComboItem*
+d4 -550 call Refresh()
+d8 1552 call OLEDrag()
+[dd9da665-8594-11d1-b16a-00c0f0283628 DImageComboEvents]
+- 1 call Change()
+- 2 call Dropdown()
+- -600 call Click()
+- -602 call KeyDown(short,short)
+- -604 call KeyUp(short,short)
+- -603 call KeyPress(short*)
+- 1550 call OLEStartDrag(DataObject**,int*)
+- 1551 call OLEGiveFeedback(int*,truth*)
+- 1552 call OLESetData(DataObject**,short*)
+- 1553 call OLECompleteDrag(int*)
+- 1554 call OLEDragOver(DataObject**,int*,short*,short*,float*,float*,short*)
+- 1555 call OLEDragDrop(DataObject**,int*,short*,short*,float*,float*)
+= MSComDlg
+[083039c2-13f4-11d1-8b7e-0000f8754da1 CommonDialog]
+1c 0 get _Action() short
+20 0 put _Action(short)
+24 1 get FileName() wchar_t*
+28 1 put FileName(wchar_t*)
+2c 2 get DialogTitle() wchar_t*
+30 2 put DialogTitle(wchar_t*)
+34 3 get Filter() wchar_t*
+38 3 put Filter(wchar_t*)
+3c 4 get DefaultExt() wchar_t*
+40 4 put DefaultExt(wchar_t*)
+44 5 get InitDir() wchar_t*
+48 5 put InitDir(wchar_t*)
+4c 6 get Color() int
+50 6 put Color(int)
+54 7 get Flags() int
+58 7 put Flags(int)
+5c 8 get FontName() wchar_t*
+60 8 put FontName(wchar_t*)
+64 9 get FontBold() truth
+68 9 put FontBold(truth)
+6c 10 get FontItalic() truth
+70 10 put FontItalic(truth)
+74 11 get FontStrikeThru() truth
+78 11 put FontStrikeThru(truth)
+7c 12 get FontUnderLine() truth
+80 12 put FontUnderLine(truth)
+84 13 get FromPage() short
+88 13 put FromPage(short)
+8c 14 get ToPage() short
+90 14 put ToPage(short)
+94 15 get Min() short
+98 15 put Min(short)
+9c 16 get Max() short
+a0 16 put Max(short)
+a4 17 get Copies() short
+a8 17 put Copies(short)
+ac 18 get CancelError() truth
+b0 18 put CancelError(truth)
+b4 19 get HelpFile() wchar_t*
+b8 19 put HelpFile(wchar_t*)
+bc 20 get HelpCommand() short
+c0 20 put HelpCommand(short)
+c4 21 get HelpKey() wchar_t*
+c8 21 put HelpKey(wchar_t*)
+cc 22 get PrinterDefault() truth
+d0 22 put PrinterDefault(truth)
+d4 23 get FilterIndex() short
+d8 23 put FilterIndex(short)
+dc 24 get HelpContext() int
+e0 24 put HelpContext(int)
+e4 25 get FontSize() float
+e8 25 put FontSize(float)
+ec 26 get Action() short
+f0 26 put Action(short)
+f4 27 get MaxFileSize() short
+f8 27 put MaxFileSize(short)
+fc 28 get hDC() int
+100 28 put hDC(int)
+104 29 get FileTitle() wchar_t*
+108 29 put FileTitle(wchar_t*)
+10c 30 call ShowOpen()
+110 31 call ShowSave()
+114 32 call ShowColor()
+118 33 call ShowFont()
+11c 34 call ShowPrinter()
+120 35 call ShowHelp()
+124 -552 call AboutBox()
+128 36 get Orientation() int
+12c 36 put Orientation(int)
+= Scripting
+[c7c3f5a2-88a3-11d0-abcb-00a0c90fffc0 Folder]
+1c 0 get Path() wchar_t*
+20 1000 get Name() wchar_t*
+24 1000 put Name(wchar_t*)
+28 1002 get ShortPath() wchar_t*
+2c 1001 get ShortName() wchar_t*
+30 1004 get Drive() Drive*
+34 1005 get ParentFolder() Folder*
+38 1003 get Attributes() int
+3c 1003 put Attributes(int)
+40 1006 get DateCreated() double
+44 1007 get DateLastModified() double
+48 1008 get DateLastAccessed() double
+4c 1010 get Type() wchar_t*
+50 1201 call Delete(truth)
+54 1203 call Copy(wchar_t*,truth)
+58 1205 call Move(wchar_t*)
+5c 10000 get IsRootFolder() truth
+60 1009 get Size() variant
+64 10001 get SubFolders() Folders*
+68 10002 get Files() Files*
+6c 1101 call CreateTextFile(wchar_t*,truth,truth) TextStream*
+[c7c3f5a0-88a3-11d0-abcb-00a0c90fffc0 Drive]
+1c 0 get Path() wchar_t*
+20 10000 get DriveLetter() wchar_t*
+24 10001 get ShareName() wchar_t*
+28 10002 get DriveType() int
+2c 10003 get RootFolder() Folder*
+30 10005 get AvailableSpace() variant
+34 10004 get FreeSpace() variant
+38 10006 get TotalSize() variant
+3c 10007 get VolumeName() wchar_t*
+40 10007 put VolumeName(wchar_t*)
+44 10008 get FileSystem() wchar_t*
+48 10009 get SerialNumber() int
+4c 10010 get IsReady() truth
+[c7c3f5a3-88a3-11d0-abcb-00a0c90fffc0 Folders]
+1c 2 call Add(wchar_t*) Folder*
+20 0 get Item(variant) Folder*
+24 -4 get _NewEnum() object*
+28 1 get Count() int
+[c7c3f5a5-88a3-11d0-abcb-00a0c90fffc0 Files]
+1c 0 get Item(variant) File*
+20 -4 get _NewEnum() object*
+24 1 get Count() int
+[c7c3f5a4-88a3-11d0-abcb-00a0c90fffc0 File]
+1c 0 get Path() wchar_t*
+20 1000 get Name() wchar_t*
+24 1000 put Name(wchar_t*)
+28 1002 get ShortPath() wchar_t*
+2c 1001 get ShortName() wchar_t*
+30 1004 get Drive() Drive*
+34 1005 get ParentFolder() Folder*
+38 1003 get Attributes() int
+3c 1003 put Attributes(int)
+40 1006 get DateCreated() double
+44 1007 get DateLastModified() double
+48 1008 get DateLastAccessed() double
+4c 1009 get Size() variant
+50 1010 get Type() wchar_t*
+54 1200 call Delete(truth)
+58 1202 call Copy(wchar_t*,truth)
+5c 1204 call Move(wchar_t*)
+60 1100 call OpenAsTextStream(int,int) TextStream*
+[53bad8c1-e718-11cf-893d-00a0c9054228 TextStream]
+1c 10000 get Line() int
+20 -529 get Column() int
+24 10002 get AtEndOfStream() truth
+28 10003 get AtEndOfLine() truth
+2c 10004 call Read(int) wchar_t*
+30 10005 call ReadLine() wchar_t*
+34 10006 call ReadAll() wchar_t*
+38 10007 call Write(wchar_t*)
+3c 10008 call WriteLine(wchar_t*)
+40 10009 call WriteBlankLines(int)
+44 10010 call Skip(int)
+48 10011 call SkipLine()
+4c 10012 call Close()
+[42c642c1-97e1-11cf-978f-00a02463e06f Dictionary]
+1c 0 put Item(variant*,variant*)
+20 0 put Item(variant*,variant*)
+24 0 get Item(variant*) variant
+28 1 call Add(variant*,variant*)
+2c 2 get Count() int
+30 3 call Exists(variant*) truth
+34 4 call Items() variant
+38 5 put Key(variant*,variant*)
+3c 6 call Keys() variant
+40 7 call Remove(variant*)
+44 8 call RemoveAll()
+48 9 put CompareMode(int)
+4c 9 get CompareMode() int
+50 -4 call _NewEnum() object*
+54 10 get HashVal(variant*) variant
+[c7c3f5a1-88a3-11d0-abcb-00a0c90fffc0 Drives]
+1c 0 get Item(variant) Drive*
+20 -4 get _NewEnum() object*
+24 1 get Count() int
+[0ab5a3d0-e5b6-11d0-abf5-00a0c90fffc0 IFileSystem]
+1c 10010 get Drives() Drives*
+20 10000 call BuildPath(wchar_t*,wchar_t*) wchar_t*
+24 10004 call GetDriveName(wchar_t*) wchar_t*
+28 10005 call GetParentFolderName(wchar_t*) wchar_t*
+2c 10006 call GetFileName(wchar_t*) wchar_t*
+30 10007 call GetBaseName(wchar_t*) wchar_t*
+34 10008 call GetExtensionName(wchar_t*) wchar_t*
+38 10002 call GetAbsolutePathName(wchar_t*) wchar_t*
+3c 10003 call GetTempName() wchar_t*
+40 10015 call DriveExists(wchar_t*) truth
+44 10016 call FileExists(wchar_t*) truth
+48 10017 call FolderExists(wchar_t*) truth
+4c 10011 call GetDrive(wchar_t*) Drive*
+50 10012 call GetFile(wchar_t*) File*
+54 10013 call GetFolder(wchar_t*) Folder*
+58 10014 call GetSpecialFolder(int) Folder*
+5c 1200 call DeleteFile(wchar_t*,truth)
+60 1201 call DeleteFolder(wchar_t*,truth)
+64 1204 call MoveFile(wchar_t*,wchar_t*)
+68 1205 call MoveFolder(wchar_t*,wchar_t*)
+6c 1202 call CopyFile(wchar_t*,wchar_t*,truth)
+70 1203 call CopyFolder(wchar_t*,wchar_t*,truth)
+74 1120 call CreateFolder(wchar_t*) Folder*
+78 1101 call CreateTextFile(wchar_t*,truth,truth) TextStream*
+7c 1100 call OpenTextFile(wchar_t*,int,truth,int) TextStream*
+[2a0b9d10-4b87-11d3-a97a-00104b365c9f FileSystemObject]
+1c 10010 get Drives() Drives*
+20 10000 call BuildPath(wchar_t*,wchar_t*) wchar_t*
+24 10004 call GetDriveName(wchar_t*) wchar_t*
+28 10005 call GetParentFolderName(wchar_t*) wchar_t*
+2c 10006 call GetFileName(wchar_t*) wchar_t*
+30 10007 call GetBaseName(wchar_t*) wchar_t*
+34 10008 call GetExtensionName(wchar_t*) wchar_t*
+38 10002 call GetAbsolutePathName(wchar_t*) wchar_t*
+3c 10003 call GetTempName() wchar_t*
+40 10015 call DriveExists(wchar_t*) truth
+44 10016 call FileExists(wchar_t*) truth
+48 10017 call FolderExists(wchar_t*) truth
+4c 10011 call GetDrive(wchar_t*) Drive*
+50 10012 call GetFile(wchar_t*) File*
+54 10013 call GetFolder(wchar_t*) Folder*
+58 10014 call GetSpecialFolder(int) Folder*
+5c 1200 call DeleteFile(wchar_t*,truth)
+60 1201 call DeleteFolder(wchar_t*,truth)
+64 1204 call MoveFile(wchar_t*,wchar_t*)
+68 1205 call MoveFolder(wchar_t*,wchar_t*)
+6c 1202 call CopyFile(wchar_t*,wchar_t*,truth)
+70 1203 call CopyFolder(wchar_t*,wchar_t*,truth)
+74 1120 call CreateFolder(wchar_t*) Folder*
+78 1101 call CreateTextFile(wchar_t*,truth,truth) TextStream*
+7c 1100 call OpenTextFile(wchar_t*,int,truth,int) TextStream*
+80 20000 call GetStandardStream(int,truth) TextStream*
+84 20010 call GetFileVersion(wchar_t*) wchar_t*
+= IWshRuntimeLibrary
+[c7c3f5a2-88a3-11d0-abcb-00a0c90fffc0 IFolder]
+1c 0 get Path() wchar_t*
+20 1000 get Name() wchar_t*
+24 1000 put Name(wchar_t*)
+28 1002 get ShortPath() wchar_t*
+2c 1001 get ShortName() wchar_t*
+30 1004 get Drive() IDrive*
+34 1005 get ParentFolder() IFolder*
+38 1003 get Attributes() int
+3c 1003 put Attributes(int)
+40 1006 get DateCreated() double
+44 1007 get DateLastModified() double
+48 1008 get DateLastAccessed() double
+4c 1010 get type() wchar_t*
+50 1201 call Delete(truth)
+54 1203 call Copy(wchar_t*,truth)
+58 1205 call Move(wchar_t*)
+5c 10000 get IsRootFolder() truth
+60 1009 get Size() variant
+64 10001 get SubFolders() IFolderCollection*
+68 10002 get Files() IFileCollection*
+6c 1101 call CreateTextFile(wchar_t*,truth,truth) ITextStream*
+[c7c3f5a0-88a3-11d0-abcb-00a0c90fffc0 IDrive]
+1c 0 get Path() wchar_t*
+20 10000 get DriveLetter() wchar_t*
+24 10001 get ShareName() wchar_t*
+28 10002 get DriveType() int
+2c 10003 get RootFolder() IFolder*
+30 10005 get AvailableSpace() variant
+34 10004 get FreeSpace() variant
+38 10006 get TotalSize() variant
+3c 10007 get VolumeName() wchar_t*
+40 10007 put VolumeName(wchar_t*)
+44 10008 get FileSystem() wchar_t*
+48 10009 get SerialNumber() int
+4c 10010 get IsReady() truth
+[c7c3f5a3-88a3-11d0-abcb-00a0c90fffc0 IFolderCollection]
+1c 2 call Add(wchar_t*) IFolder*
+20 0 get Item(variant) IFolder*
+24 -4 get _NewEnum() object*
+28 1 get Count() int
+[c7c3f5a5-88a3-11d0-abcb-00a0c90fffc0 IFileCollection]
+1c 0 get Item(variant) IFile*
+20 -4 get _NewEnum() object*
+24 1 get Count() int
+[c7c3f5a4-88a3-11d0-abcb-00a0c90fffc0 IFile]
+1c 0 get Path() wchar_t*
+20 1000 get Name() wchar_t*
+24 1000 put Name(wchar_t*)
+28 1002 get ShortPath() wchar_t*
+2c 1001 get ShortName() wchar_t*
+30 1004 get Drive() IDrive*
+34 1005 get ParentFolder() IFolder*
+38 1003 get Attributes() int
+3c 1003 put Attributes(int)
+40 1006 get DateCreated() double
+44 1007 get DateLastModified() double
+48 1008 get DateLastAccessed() double
+4c 1009 get Size() variant
+50 1010 get type() wchar_t*
+54 1200 call Delete(truth)
+58 1202 call Copy(wchar_t*,truth)
+5c 1204 call Move(wchar_t*)
+60 1100 call OpenAsTextStream(int,int) ITextStream*
+[53bad8c1-e718-11cf-893d-00a0c9054228 ITextStream]
+1c 10000 get Line() int
+20 -529 get Column() int
+24 10002 get AtEndOfStream() truth
+28 10003 get AtEndOfLine() truth
+2c 10004 call Read(int) wchar_t*
+30 10005 call ReadLine() wchar_t*
+34 10006 call ReadAll() wchar_t*
+38 10007 call Write(wchar_t*)
+3c 10008 call WriteLine(wchar_t*)
+40 10009 call WriteBlankLines(int)
+44 10010 call Skip(int)
+48 10011 call SkipLine()
+4c 10012 call Close()
+[f935dc27-1cf0-11d0-adb9-00c04fd58a0b IWshCollection]
+1c 0 call Item(variant*) variant
+20 1 call Count() int
+24 2 get length() int
+28 -4 call _NewEnum() object*
+[f935dc29-1cf0-11d0-adb9-00c04fd58a0b IWshEnvironment]
+1c 0 get Item(wchar_t*) wchar_t*
+20 0 put Item(wchar_t*,wchar_t*)
+24 1 call Count() int
+28 2 get length() int
+2c -4 call _NewEnum() object*
+30 1001 call Remove(wchar_t*)
+[08fed190-be19-11d3-a28b-00104bd35090 WshExec]
+1c 1 get Status() int
+20 3 get StdIn() ITextStream*
+24 4 get StdOut() ITextStream*
+28 5 get StdErr() ITextStream*
+2c 6 get ProcessID() int
+30 7 get ExitCode() int
+34 8 call Terminate()
+[f935dc23-1cf0-11d0-adb9-00c04fd58a0b IWshShortcut]
+1c 0 get FullName() wchar_t*
+20 1000 get Arguments() wchar_t*
+24 1000 put Arguments(wchar_t*)
+28 1001 get Description() wchar_t*
+2c 1001 put Description(wchar_t*)
+30 1002 get Hotkey() wchar_t*
+34 1002 put Hotkey(wchar_t*)
+38 1003 get IconLocation() wchar_t*
+3c 1003 put IconLocation(wchar_t*)
+40 1004 put RelativePath(wchar_t*)
+44 1005 get TargetPath() wchar_t*
+48 1005 put TargetPath(wchar_t*)
+4c 1006 get WindowStyle() int
+50 1006 put WindowStyle(int)
+54 1007 get WorkingDirectory() wchar_t*
+58 1007 put WorkingDirectory(wchar_t*)
+5c 2000 call Load(wchar_t*)
+60 2001 call Save()
+[f935dc21-1cf0-11d0-adb9-00c04fd58a0b IWshShell]
+1c 100 get SpecialFolders() IWshCollection*
+20 200 get Environment(variant*) IWshEnvironment*
+24 1000 call Run(wchar_t*,variant*,variant*) int
+28 1001 call Popup(wchar_t*,variant*,variant*,variant*) int
+2c 1002 call CreateShortcut(wchar_t*) object*
+30 1006 call ExpandEnvironmentStrings(wchar_t*) wchar_t*
+34 2000 call RegRead(wchar_t*) variant
+38 2001 call RegWrite(wchar_t*,variant*,variant*)
+3c 2002 call RegDelete(wchar_t*)
+[24be5a30-edfe-11d2-b933-00104b365c9f IWshShell2]
+1c 100 get SpecialFolders() IWshCollection*
+20 200 get Environment(variant*) IWshEnvironment*
+24 1000 call Run(wchar_t*,variant*,variant*) int
+28 1001 call Popup(wchar_t*,variant*,variant*,variant*) int
+2c 1002 call CreateShortcut(wchar_t*) object*
+30 1006 call ExpandEnvironmentStrings(wchar_t*) wchar_t*
+34 2000 call RegRead(wchar_t*) variant
+38 2001 call RegWrite(wchar_t*,variant*,variant*)
+3c 2002 call RegDelete(wchar_t*)
+40 3000 call LogEvent(variant*,wchar_t*,wchar_t*) truth
+44 3010 call AppActivate(variant*,variant*) truth
+48 3011 call SendKeys(wchar_t*,variant*)
+[41904400-be18-11d3-a28b-00104bd35090 WshShell]
+1c 100 get SpecialFolders() IWshCollection*
+20 200 get Environment(variant*) IWshEnvironment*
+24 1000 call Run(wchar_t*,variant*,variant*) int
+28 1001 call Popup(wchar_t*,variant*,variant*,variant*) int
+2c 1002 call CreateShortcut(wchar_t*) object*
+30 1006 call ExpandEnvironmentStrings(wchar_t*) wchar_t*
+34 2000 call RegRead(wchar_t*) variant
+38 2001 call RegWrite(wchar_t*,variant*,variant*)
+3c 2002 call RegDelete(wchar_t*)
+40 3000 call LogEvent(variant*,wchar_t*,wchar_t*) truth
+44 3010 call AppActivate(variant*,variant*) truth
+48 3011 call SendKeys(wchar_t*,variant*)
+4c 3012 call Exec(wchar_t*) WshExec*
+50 3013 get CurrentDirectory() wchar_t*
+54 3013 put CurrentDirectory(wchar_t*)
+[f935dc25-1cf0-11d0-adb9-00c04fd58a0b IWshNetwork]
+1c 1610743808 get UserDomain() wchar_t*
+20 1610743809 get UserName() wchar_t*
+24 1610743810 get UserProfile() wchar_t*
+28 1610743811 get ComputerName() wchar_t*
+2c 1610743812 get Organization() wchar_t*
+30 1610743813 get Site() wchar_t*
+34 1000 call MapNetworkDrive(wchar_t*,wchar_t*,variant*,variant*,variant*)
+38 1001 call RemoveNetworkDrive(wchar_t*,variant*,variant*)
+3c 1002 call EnumNetworkDrives() IWshCollection*
+40 2000 call AddPrinterConnection(wchar_t*,wchar_t*,variant*,variant*,variant*)
+44 2001 call RemovePrinterConnection(wchar_t*,variant*,variant*)
+48 2002 call EnumPrinterConnections() IWshCollection*
+4c 2003 call SetDefaultPrinter(wchar_t*)
+[24be5a31-edfe-11d2-b933-00104b365c9f WshNetwork]
+1c 1610743808 get UserDomain() wchar_t*
+20 1610743809 get UserName() wchar_t*
+24 1610743810 get UserProfile() wchar_t*
+28 1610743811 get ComputerName() wchar_t*
+2c 1610743812 get Organization() wchar_t*
+30 1610743813 get Site() wchar_t*
+34 1000 call MapNetworkDrive(wchar_t*,wchar_t*,variant*,variant*,variant*)
+38 1001 call RemoveNetworkDrive(wchar_t*,variant*,variant*)
+3c 1002 call EnumNetworkDrives() IWshCollection*
+40 2000 call AddPrinterConnection(wchar_t*,wchar_t*,variant*,variant*,variant*)
+44 2001 call RemovePrinterConnection(wchar_t*,variant*,variant*)
+48 2002 call EnumPrinterConnections() IWshCollection*
+4c 2003 call SetDefaultPrinter(wchar_t*)
+50 2004 call AddWindowsPrinterConnection(wchar_t*,wchar_t*,wchar_t*)
+= ADODB
+[00000512-0000-0010-8000-00aa006d2ea4 _Collection]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+[00000504-0000-0010-8000-00aa006d2ea4 Properties]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+28 0 get Item(variant) Property*
+[00000503-0000-0010-8000-00aa006d2ea4 Property]
+1c 0 get Value() variant
+20 0 put Value(variant)
+24 1610743810 get Name() wchar_t*
+28 1610743811 get Type() int
+2c 1610743812 get Attributes() int
+30 1610743812 put Attributes(int)
+[00000515-0000-0010-8000-00aa006d2ea4 Connection15]
+1c 500 get Properties() Properties*
+20 0 get ConnectionString() wchar_t*
+24 0 put ConnectionString(wchar_t*)
+28 2 get CommandTimeout() int
+2c 2 put CommandTimeout(int)
+30 3 get ConnectionTimeout() int
+34 3 put ConnectionTimeout(int)
+38 4 get Version() wchar_t*
+3c 5 call Close()
+40 6 call Execute(wchar_t*,variant*,int) Recordset*
+44 7 call BeginTrans() int
+48 8 call CommitTrans()
+4c 9 call RollbackTrans()
+50 10 call Open(wchar_t*,wchar_t*,wchar_t*,int)
+54 11 get Errors() Errors*
+58 12 get DefaultDatabase() wchar_t*
+5c 12 put DefaultDatabase(wchar_t*)
+60 13 get IsolationLevel() int
+64 13 put IsolationLevel(int)
+68 14 get Attributes() int
+6c 14 put Attributes(int)
+70 15 get CursorLocation() int
+74 15 put CursorLocation(int)
+78 16 get mode() int
+7c 16 put mode(int)
+80 17 get Provider() wchar_t*
+84 17 put Provider(wchar_t*)
+88 18 get State() int
+8c 19 call OpenSchema(int,variant,variant) Recordset*
+[0000050e-0000-0010-8000-00aa006d2ea4 Recordset15]
+1c 500 get Properties() Properties*
+20 1000 get AbsolutePosition() int
+24 1000 put AbsolutePosition(int)
+28 1001 put ActiveConnection(object*)
+2c 1001 put ActiveConnection(variant)
+30 1001 get ActiveConnection() variant
+34 1002 get BOF() truth
+38 1003 get Bookmark() variant
+3c 1003 put Bookmark(variant)
+40 1004 get CacheSize() int
+44 1004 put CacheSize(int)
+48 1005 get CursorType() int
+4c 1005 put CursorType(int)
+50 1006 get EOF() truth
+54 0 get Fields() Fields*
+58 1008 get LockType() int
+5c 1008 put LockType(int)
+60 1009 get MaxRecords() int
+64 1009 put MaxRecords(int)
+68 1010 get RecordCount() int
+6c 1011 put Source(object*)
+70 1011 put Source(wchar_t*)
+74 1011 get Source() variant
+78 1012 call AddNew(variant,variant)
+7c 1013 call CancelUpdate()
+80 1014 call Close()
+84 1015 call Delete(int)
+88 1016 call GetRows(int,variant,variant) variant
+8c 1017 call Move(int,variant)
+90 1018 call MoveNext()
+94 1019 call MovePrevious()
+98 1020 call MoveFirst()
+9c 1021 call MoveLast()
+a0 1022 call Open(variant,variant,int,int,int)
+a4 1023 call Requery(int)
+a8 1610809378 call _xResync(int)
+ac 1025 call Update(variant,variant)
+b0 1047 get AbsolutePage() int
+b4 1047 put AbsolutePage(int)
+b8 1026 get EditMode() int
+bc 1030 get Filter() variant
+c0 1030 put Filter(variant)
+c4 1050 get PageCount() int
+c8 1048 get PageSize() int
+cc 1048 put PageSize(int)
+d0 1031 get Sort() wchar_t*
+d4 1031 put Sort(wchar_t*)
+d8 1029 get Status() int
+dc 1054 get State() int
+e0 1610809392 call _xClone() Recordset*
+e4 1035 call UpdateBatch(int)
+e8 1049 call CancelBatch(int)
+ec 1051 get CursorLocation() int
+f0 1051 put CursorLocation(int)
+f4 1052 call NextRecordset(variant*) Recordset*
+f8 1036 call Supports(int) truth
+fc -8 get Collect(variant) variant
+100 -8 put Collect(variant,variant)
+104 1053 get MarshalOptions() int
+108 1053 put MarshalOptions(int)
+10c 1058 call Find(wchar_t*,int,int,variant)
+[00000506-0000-0010-8000-00aa006d2ea4 Fields15]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+28 0 get Item(variant) Field*
+[0000054c-0000-0010-8000-00aa006d2ea4 Field20]
+1c 500 get Properties() Properties*
+20 1109 get ActualSize() int
+24 1036 get Attributes() int
+28 1103 get DefinedSize() int
+2c 1100 get Name() wchar_t*
+30 1102 get Type() int
+34 0 get Value() variant
+38 0 put Value(variant)
+3c 1610809351 get Precision() byte
+40 1610809352 get NumericScale() byte
+44 1107 call AppendChunk(variant)
+48 1108 call GetChunk(int) variant
+4c 1104 get OriginalValue() variant
+50 1105 get UnderlyingValue() variant
+54 1610809357 get DataFormat() object*
+58 1610809357 put DataFormat(object*)
+5c 1610809351 put Precision(byte)
+60 1610809352 put NumericScale(byte)
+64 1102 put Type(int)
+68 1103 put DefinedSize(int)
+6c 1036 put Attributes(int)
+[00000569-0000-0010-8000-00aa006d2ea4 Field]
+1c 500 get Properties() Properties*
+20 1109 get ActualSize() int
+24 1036 get Attributes() int
+28 1103 get DefinedSize() int
+2c 1100 get Name() wchar_t*
+30 1102 get Type() int
+34 0 get Value() variant
+38 0 put Value(variant)
+3c 1610809351 get Precision() byte
+40 1610809352 get NumericScale() byte
+44 1107 call AppendChunk(variant)
+48 1108 call GetChunk(int) variant
+4c 1104 get OriginalValue() variant
+50 1105 get UnderlyingValue() variant
+54 1610809357 get DataFormat() object*
+58 1610809357 put DataFormat(object*)
+5c 1610809351 put Precision(byte)
+60 1610809352 put NumericScale(byte)
+64 1102 put Type(int)
+68 1103 put DefinedSize(int)
+6c 1036 put Attributes(int)
+70 1116 get Status() int
+[0000054d-0000-0010-8000-00aa006d2ea4 Fields20]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+28 0 get Item(variant) Field*
+2c 1610809345 call _Append(wchar_t*,int,int,int)
+30 1610809346 call Delete(variant)
+[00000564-0000-0010-8000-00aa006d2ea4 Fields]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+28 0 get Item(variant) Field*
+2c 1610809345 call _Append(wchar_t*,int,int,int)
+30 1610809346 call Delete(variant)
+34 1610874881 call Append(wchar_t*,int,int,int,variant)
+38 1610874882 call Update()
+3c 1610874883 call Resync(int)
+40 1610874884 call CancelUpdate()
+[0000054f-0000-0010-8000-00aa006d2ea4 Recordset20]
+1c 500 get Properties() Properties*
+20 1000 get AbsolutePosition() int
+24 1000 put AbsolutePosition(int)
+28 1001 put ActiveConnection(object*)
+2c 1001 put ActiveConnection(variant)
+30 1001 get ActiveConnection() variant
+34 1002 get BOF() truth
+38 1003 get Bookmark() variant
+3c 1003 put Bookmark(variant)
+40 1004 get CacheSize() int
+44 1004 put CacheSize(int)
+48 1005 get CursorType() int
+4c 1005 put CursorType(int)
+50 1006 get EOF() truth
+54 0 get Fields() Fields*
+58 1008 get LockType() int
+5c 1008 put LockType(int)
+60 1009 get MaxRecords() int
+64 1009 put MaxRecords(int)
+68 1010 get RecordCount() int
+6c 1011 put Source(object*)
+70 1011 put Source(wchar_t*)
+74 1011 get Source() variant
+78 1012 call AddNew(variant,variant)
+7c 1013 call CancelUpdate()
+80 1014 call Close()
+84 1015 call Delete(int)
+88 1016 call GetRows(int,variant,variant) variant
+8c 1017 call Move(int,variant)
+90 1018 call MoveNext()
+94 1019 call MovePrevious()
+98 1020 call MoveFirst()
+9c 1021 call MoveLast()
+a0 1022 call Open(variant,variant,int,int,int)
+a4 1023 call Requery(int)
+a8 1610809378 call _xResync(int)
+ac 1025 call Update(variant,variant)
+b0 1047 get AbsolutePage() int
+b4 1047 put AbsolutePage(int)
+b8 1026 get EditMode() int
+bc 1030 get Filter() variant
+c0 1030 put Filter(variant)
+c4 1050 get PageCount() int
+c8 1048 get PageSize() int
+cc 1048 put PageSize(int)
+d0 1031 get Sort() wchar_t*
+d4 1031 put Sort(wchar_t*)
+d8 1029 get Status() int
+dc 1054 get State() int
+e0 1610809392 call _xClone() Recordset*
+e4 1035 call UpdateBatch(int)
+e8 1049 call CancelBatch(int)
+ec 1051 get CursorLocation() int
+f0 1051 put CursorLocation(int)
+f4 1052 call NextRecordset(variant*) Recordset*
+f8 1036 call Supports(int) truth
+fc -8 get Collect(variant) variant
+100 -8 put Collect(variant,variant)
+104 1053 get MarshalOptions() int
+108 1053 put MarshalOptions(int)
+10c 1058 call Find(wchar_t*,int,int,variant)
+110 1055 call Cancel()
+114 1056 get DataSource() object*
+118 1056 put DataSource(object*)
+11c 1610874883 call _xSave(wchar_t*,int)
+120 1061 get ActiveCommand() object*
+124 1063 put StayInSync(truth)
+128 1063 get StayInSync() truth
+12c 1062 call GetString(int,int,wchar_t*,wchar_t*,wchar_t*) wchar_t*
+130 1064 get DataMember() wchar_t*
+134 1064 put DataMember(wchar_t*)
+138 1065 call CompareBookmarks(variant,variant) int
+13c 1034 call Clone(int) Recordset*
+140 1024 call Resync(int,int)
+[00000555-0000-0010-8000-00aa006d2ea4 Recordset21]
+1c 500 get Properties() Properties*
+20 1000 get AbsolutePosition() int
+24 1000 put AbsolutePosition(int)
+28 1001 put ActiveConnection(object*)
+2c 1001 put ActiveConnection(variant)
+30 1001 get ActiveConnection() variant
+34 1002 get BOF() truth
+38 1003 get Bookmark() variant
+3c 1003 put Bookmark(variant)
+40 1004 get CacheSize() int
+44 1004 put CacheSize(int)
+48 1005 get CursorType() int
+4c 1005 put CursorType(int)
+50 1006 get EOF() truth
+54 0 get Fields() Fields*
+58 1008 get LockType() int
+5c 1008 put LockType(int)
+60 1009 get MaxRecords() int
+64 1009 put MaxRecords(int)
+68 1010 get RecordCount() int
+6c 1011 put Source(object*)
+70 1011 put Source(wchar_t*)
+74 1011 get Source() variant
+78 1012 call AddNew(variant,variant)
+7c 1013 call CancelUpdate()
+80 1014 call Close()
+84 1015 call Delete(int)
+88 1016 call GetRows(int,variant,variant) variant
+8c 1017 call Move(int,variant)
+90 1018 call MoveNext()
+94 1019 call MovePrevious()
+98 1020 call MoveFirst()
+9c 1021 call MoveLast()
+a0 1022 call Open(variant,variant,int,int,int)
+a4 1023 call Requery(int)
+a8 1610809378 call _xResync(int)
+ac 1025 call Update(variant,variant)
+b0 1047 get AbsolutePage() int
+b4 1047 put AbsolutePage(int)
+b8 1026 get EditMode() int
+bc 1030 get Filter() variant
+c0 1030 put Filter(variant)
+c4 1050 get PageCount() int
+c8 1048 get PageSize() int
+cc 1048 put PageSize(int)
+d0 1031 get Sort() wchar_t*
+d4 1031 put Sort(wchar_t*)
+d8 1029 get Status() int
+dc 1054 get State() int
+e0 1610809392 call _xClone() Recordset*
+e4 1035 call UpdateBatch(int)
+e8 1049 call CancelBatch(int)
+ec 1051 get CursorLocation() int
+f0 1051 put CursorLocation(int)
+f4 1052 call NextRecordset(variant*) Recordset*
+f8 1036 call Supports(int) truth
+fc -8 get Collect(variant) variant
+100 -8 put Collect(variant,variant)
+104 1053 get MarshalOptions() int
+108 1053 put MarshalOptions(int)
+10c 1058 call Find(wchar_t*,int,int,variant)
+110 1055 call Cancel()
+114 1056 get DataSource() object*
+118 1056 put DataSource(object*)
+11c 1610874883 call _xSave(wchar_t*,int)
+120 1061 get ActiveCommand() object*
+124 1063 put StayInSync(truth)
+128 1063 get StayInSync() truth
+12c 1062 call GetString(int,int,wchar_t*,wchar_t*,wchar_t*) wchar_t*
+130 1064 get DataMember() wchar_t*
+134 1064 put DataMember(wchar_t*)
+138 1065 call CompareBookmarks(variant,variant) int
+13c 1034 call Clone(int) Recordset*
+140 1024 call Resync(int,int)
+144 1066 call Seek(variant,int)
+148 1067 put index(wchar_t*)
+14c 1067 get index() wchar_t*
+[00000556-0000-0010-8000-00aa006d2ea4 Recordset]
+1c 500 get Properties() Properties*
+20 1000 get AbsolutePosition() int
+24 1000 put AbsolutePosition(int)
+28 1001 put ActiveConnection(object*)
+2c 1001 put ActiveConnection(variant)
+30 1001 get ActiveConnection() variant
+34 1002 get BOF() truth
+38 1003 get Bookmark() variant
+3c 1003 put Bookmark(variant)
+40 1004 get CacheSize() int
+44 1004 put CacheSize(int)
+48 1005 get CursorType() int
+4c 1005 put CursorType(int)
+50 1006 get EOF() truth
+54 0 get Fields() Fields*
+58 1008 get LockType() int
+5c 1008 put LockType(int)
+60 1009 get MaxRecords() int
+64 1009 put MaxRecords(int)
+68 1010 get RecordCount() int
+6c 1011 put Source(object*)
+70 1011 put Source(wchar_t*)
+74 1011 get Source() variant
+78 1012 call AddNew(variant,variant)
+7c 1013 call CancelUpdate()
+80 1014 call Close()
+84 1015 call Delete(int)
+88 1016 call GetRows(int,variant,variant) variant
+8c 1017 call Move(int,variant)
+90 1018 call MoveNext()
+94 1019 call MovePrevious()
+98 1020 call MoveFirst()
+9c 1021 call MoveLast()
+a0 1022 call Open(variant,variant,int,int,int)
+a4 1023 call Requery(int)
+a8 1610809378 call _xResync(int)
+ac 1025 call Update(variant,variant)
+b0 1047 get AbsolutePage() int
+b4 1047 put AbsolutePage(int)
+b8 1026 get EditMode() int
+bc 1030 get Filter() variant
+c0 1030 put Filter(variant)
+c4 1050 get PageCount() int
+c8 1048 get PageSize() int
+cc 1048 put PageSize(int)
+d0 1031 get Sort() wchar_t*
+d4 1031 put Sort(wchar_t*)
+d8 1029 get Status() int
+dc 1054 get State() int
+e0 1610809392 call _xClone() Recordset*
+e4 1035 call UpdateBatch(int)
+e8 1049 call CancelBatch(int)
+ec 1051 get CursorLocation() int
+f0 1051 put CursorLocation(int)
+f4 1052 call NextRecordset(variant*) Recordset*
+f8 1036 call Supports(int) truth
+fc -8 get Collect(variant) variant
+100 -8 put Collect(variant,variant)
+104 1053 get MarshalOptions() int
+108 1053 put MarshalOptions(int)
+10c 1058 call Find(wchar_t*,int,int,variant)
+110 1055 call Cancel()
+114 1056 get DataSource() object*
+118 1056 put DataSource(object*)
+11c 1610874883 call _xSave(wchar_t*,int)
+120 1061 get ActiveCommand() object*
+124 1063 put StayInSync(truth)
+128 1063 get StayInSync() truth
+12c 1062 call GetString(int,int,wchar_t*,wchar_t*,wchar_t*) wchar_t*
+130 1064 get DataMember() wchar_t*
+134 1064 put DataMember(wchar_t*)
+138 1065 call CompareBookmarks(variant,variant) int
+13c 1034 call Clone(int) Recordset*
+140 1024 call Resync(int,int)
+144 1066 call Seek(variant,int)
+148 1067 put index(wchar_t*)
+14c 1067 get index() wchar_t*
+150 1057 call Save(variant,int)
+[00000501-0000-0010-8000-00aa006d2ea4 Errors]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+28 0 get Item(variant) Error*
+2c 1610809345 call Clear()
+[00000500-0000-0010-8000-00aa006d2ea4 Error]
+1c 1610743808 get Number() int
+20 1610743809 get Source() wchar_t*
+24 0 get Description() wchar_t*
+28 1610743811 get HelpFile() wchar_t*
+2c 1610743812 get HelpContext() int
+30 1610743813 get SQLState() wchar_t*
+34 1610743814 get NativeError() int
+[00000550-0000-0010-8000-00aa006d2ea4 Connection]
+1c 500 get Properties() Properties*
+20 0 get ConnectionString() wchar_t*
+24 0 put ConnectionString(wchar_t*)
+28 2 get CommandTimeout() int
+2c 2 put CommandTimeout(int)
+30 3 get ConnectionTimeout() int
+34 3 put ConnectionTimeout(int)
+38 4 get Version() wchar_t*
+3c 5 call Close()
+40 6 call Execute(wchar_t*,variant*,int) Recordset*
+44 7 call BeginTrans() int
+48 8 call CommitTrans()
+4c 9 call RollbackTrans()
+50 10 call Open(wchar_t*,wchar_t*,wchar_t*,int)
+54 11 get Errors() Errors*
+58 12 get DefaultDatabase() wchar_t*
+5c 12 put DefaultDatabase(wchar_t*)
+60 13 get IsolationLevel() int
+64 13 put IsolationLevel(int)
+68 14 get Attributes() int
+6c 14 put Attributes(int)
+70 15 get CursorLocation() int
+74 15 put CursorLocation(int)
+78 16 get mode() int
+7c 16 put mode(int)
+80 17 get Provider() wchar_t*
+84 17 put Provider(wchar_t*)
+88 18 get State() int
+8c 19 call OpenSchema(int,variant,variant) Recordset*
+90 21 call Cancel()
+[00000508-0000-0010-8000-00aa006d2ea4 Command15]
+1c 500 get Properties() Properties*
+20 1610809344 get ActiveConnection() Connection*
+24 1610809344 put ActiveConnection(Connection*)
+28 1610809344 put ActiveConnection(variant)
+2c 1610809347 get CommandText() wchar_t*
+30 1610809347 put CommandText(wchar_t*)
+34 1610809349 get CommandTimeout() int
+38 1610809349 put CommandTimeout(int)
+3c 1610809351 get Prepared() truth
+40 1610809351 put Prepared(truth)
+44 1610809353 call Execute(variant*,variant*,int) Recordset*
+48 1610809354 call CreateParameter(wchar_t*,int,int,int,variant) Parameter*
+4c 0 get parameters() Parameters*
+50 1610809356 put CommandType(int)
+54 1610809356 get CommandType() int
+58 1610809358 get Name() wchar_t*
+5c 1610809358 put Name(wchar_t*)
+[0000050c-0000-0010-8000-00aa006d2ea4 Parameter]
+1c 500 get Properties() Properties*
+20 1610809344 get Name() wchar_t*
+24 1610809344 put Name(wchar_t*)
+28 0 get Value() variant
+2c 0 put Value(variant)
+30 1610809348 get Type() int
+34 1610809348 put Type(int)
+38 1610809350 put Direction(int)
+3c 1610809350 get Direction() int
+40 1610809352 put Precision(byte)
+44 1610809352 get Precision() byte
+48 1610809354 put NumericScale(byte)
+4c 1610809354 get NumericScale() byte
+50 1610809356 put size(int)
+54 1610809356 get size() int
+58 1610809358 call AppendChunk(variant)
+5c 1610809359 get Attributes() int
+60 1610809359 put Attributes(int)
+[00000513-0000-0010-8000-00aa006d2ea4 _DynaCollection]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+28 1610809344 call Append(object*)
+2c 1610809345 call Delete(variant)
+[0000050d-0000-0010-8000-00aa006d2ea4 Parameters]
+1c 1610743808 get Count() int
+20 -4 call _NewEnum() object*
+24 1610743810 call Refresh()
+28 1610809344 call Append(object*)
+2c 1610809345 call Delete(variant)
+30 0 get Item(variant) Parameter*
+[0000054e-0000-0010-8000-00aa006d2ea4 Command25]
+1c 500 get Properties() Properties*
+20 1610809344 get ActiveConnection() Connection*
+24 1610809344 put ActiveConnection(Connection*)
+28 1610809344 put ActiveConnection(variant)
+2c 1610809347 get CommandText() wchar_t*
+30 1610809347 put CommandText(wchar_t*)
+34 1610809349 get CommandTimeout() int
+38 1610809349 put CommandTimeout(int)
+3c 1610809351 get Prepared() truth
+40 1610809351 put Prepared(truth)
+44 1610809353 call Execute(variant*,variant*,int) Recordset*
+48 1610809354 call CreateParameter(wchar_t*,int,int,int,variant) Parameter*
+4c 0 get parameters() Parameters*
+50 1610809356 put CommandType(int)
+54 1610809356 get CommandType() int
+58 1610809358 get Name() wchar_t*
+5c 1610809358 put Name(wchar_t*)
+60 1610809360 get State() int
+64 1610809361 call Cancel()
+[b08400bd-f9d1-4d02-b856-71d5dba123e9 Command]
+1c 500 get Properties() Properties*
+20 1610809344 get ActiveConnection() Connection*
+24 1610809344 put ActiveConnection(Connection*)
+28 1610809344 put ActiveConnection(variant)
+2c 1610809347 get CommandText() wchar_t*
+30 1610809347 put CommandText(wchar_t*)
+34 1610809349 get CommandTimeout() int
+38 1610809349 put CommandTimeout(int)
+3c 1610809351 get Prepared() truth
+40 1610809351 put Prepared(truth)
+44 1610809353 call Execute(variant*,variant*,int) Recordset*
+48 1610809354 call CreateParameter(wchar_t*,int,int,int,variant) Parameter*
+4c 0 get parameters() Parameters*
+50 1610809356 put CommandType(int)
+54 1610809356 get CommandType() int
+58 1610809358 get Name() wchar_t*
+5c 1610809358 put Name(wchar_t*)
+60 1610809360 get State() int
+64 1610809361 call Cancel()
+68 1610809362 put CommandStream(object*)
+6c 1610809362 get CommandStream() variant
+70 1610809363 put Dialect(wchar_t*)
+74 1610809363 get Dialect() wchar_t*
+78 1610809364 put NamedParameters(truth)
+7c 1610809364 get NamedParameters() truth
+[00000562-0000-0010-8000-00aa006d2ea4 Record]
+1c 500 get Properties() Properties*
+20 1 get ActiveConnection() variant
+24 1 put ActiveConnection(wchar_t*)
+28 1 put ActiveConnection(Connection*)
+2c 2 get State() int
+30 3 get Source() variant
+34 3 put Source(wchar_t*)
+38 3 put Source(object*)
+3c 4 get mode() int
+40 4 put mode(int)
+44 5 get ParentURL() wchar_t*
+48 6 call MoveRecord(wchar_t*,wchar_t*,wchar_t*,wchar_t*,int,truth) wchar_t*
+4c 7 call CopyRecord(wchar_t*,wchar_t*,wchar_t*,wchar_t*,int,truth) wchar_t*
+50 8 call DeleteRecord(wchar_t*,truth)
+54 9 call Open(variant,variant,int,int,int,wchar_t*,wchar_t*)
+58 10 call Close()
+5c 0 get Fields() Fields*
+60 11 get RecordType() int
+64 12 call GetChildren() Recordset*
+68 13 call Cancel()
+[00000565-0000-0010-8000-00aa006d2ea4 Stream]
+1c 1 get size() int
+20 2 get EOS() truth
+24 3 get position() int
+28 3 put position(int)
+2c 4 get Type() int
+30 4 put Type(int)
+34 5 get LineSeparator() int
+38 5 put LineSeparator(int)
+3c 6 get State() int
+40 7 get mode() int
+44 7 put mode(int)
+48 8 get Charset() wchar_t*
+4c 8 put Charset(wchar_t*)
+50 9 call Read(int) variant
+54 10 call Open(variant,int,int,wchar_t*,wchar_t*)
+58 11 call Close()
+5c 12 call SkipLine()
+60 13 call Write(variant)
+64 14 call SetEOS()
+68 15 call CopyTo(Stream*,int)
+6c 16 call Flush()
+70 17 call SaveToFile(wchar_t*,int)
+74 18 call LoadFromFile(wchar_t*)
+78 19 call ReadText(int) wchar_t*
+7c 20 call WriteText(wchar_t*,int)
+80 21 call Cancel()
+= MSXML2
+[2933bf8f-7b36-11d2-b20e-00c04f983e60 IXMLDOMImplementation]
+1c 145 call hasFeature(wchar_t*,wchar_t*) truth
+[2933bf80-7b36-11d2-b20e-00c04f983e60 IXMLDOMNode]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+[2933bf82-7b36-11d2-b20e-00c04f983e60 IXMLDOMNodeList]
+1c 0 get item(int) IXMLDOMNode*
+20 74 get length() int
+24 76 call nextNode() IXMLDOMNode*
+28 77 call reset()
+2c -4 get _newEnum() object*
+[2933bf83-7b36-11d2-b20e-00c04f983e60 IXMLDOMNamedNodeMap]
+1c 83 call getNamedItem(wchar_t*) IXMLDOMNode*
+20 84 call setNamedItem(IXMLDOMNode*) IXMLDOMNode*
+24 85 call removeNamedItem(wchar_t*) IXMLDOMNode*
+28 0 get item(int) IXMLDOMNode*
+2c 74 get length() int
+30 87 call getQualifiedItem(wchar_t*,wchar_t*) IXMLDOMNode*
+34 88 call removeQualifiedItem(wchar_t*,wchar_t*) IXMLDOMNode*
+38 89 call nextNode() IXMLDOMNode*
+3c 90 call reset()
+40 -4 get _newEnum() object*
+[2933bf81-7b36-11d2-b20e-00c04f983e60 IXMLDOMDocument]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 38 get doctype() IXMLDOMDocumentType*
+b0 39 get implementation() IXMLDOMImplementation*
+b4 40 get documentElement() IXMLDOMElement*
+b8 40 put documentElement(IXMLDOMElement*)
+bc 41 call createElement(wchar_t*) IXMLDOMElement*
+c0 42 call createDocumentFragment() IXMLDOMDocumentFragment*
+c4 43 call createTextNode(wchar_t*) IXMLDOMText*
+c8 44 call createComment(wchar_t*) IXMLDOMComment*
+cc 45 call createCDATASection(wchar_t*) IXMLDOMCDATASection*
+d0 46 call createProcessingInstruction(wchar_t*,wchar_t*) IXMLDOMProcessingInstruction*
+d4 47 call createAttribute(wchar_t*) IXMLDOMAttribute*
+d8 49 call createEntityReference(wchar_t*) IXMLDOMEntityReference*
+dc 50 call getElementsByTagName(wchar_t*) IXMLDOMNodeList*
+e0 54 call createNode(variant,wchar_t*,wchar_t*) IXMLDOMNode*
+e4 56 call nodeFromID(wchar_t*) IXMLDOMNode*
+e8 58 call load(variant) truth
+ec -525 get readyState() int
+f0 59 get parseError() IXMLDOMParseError*
+f4 60 get url() wchar_t*
+f8 61 get async() truth
+fc 61 put async(truth)
+100 62 call abort()
+104 63 call loadXML(wchar_t*) truth
+108 64 call save(variant)
+10c 65 get validateOnParse() truth
+110 65 put validateOnParse(truth)
+114 66 get resolveExternals() truth
+118 66 put resolveExternals(truth)
+11c 67 get preserveWhiteSpace() truth
+120 67 put preserveWhiteSpace(truth)
+124 68 put onreadystatechange(variant)
+128 69 put ondataavailable(variant)
+12c 70 put ontransformnode(variant)
+[2933bf8b-7b36-11d2-b20e-00c04f983e60 IXMLDOMDocumentType]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 131 get name() wchar_t*
+b0 132 get entities() IXMLDOMNamedNodeMap*
+b4 133 get notations() IXMLDOMNamedNodeMap*
+[2933bf86-7b36-11d2-b20e-00c04f983e60 IXMLDOMElement]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 97 get tagName() wchar_t*
+b0 99 call getAttribute(wchar_t*) variant
+b4 100 call setAttribute(wchar_t*,variant)
+b8 101 call removeAttribute(wchar_t*)
+bc 102 call getAttributeNode(wchar_t*) IXMLDOMAttribute*
+c0 103 call setAttributeNode(IXMLDOMAttribute*) IXMLDOMAttribute*
+c4 104 call removeAttributeNode(IXMLDOMAttribute*) IXMLDOMAttribute*
+c8 105 call getElementsByTagName(wchar_t*) IXMLDOMNodeList*
+cc 106 call normalize()
+[2933bf85-7b36-11d2-b20e-00c04f983e60 IXMLDOMAttribute]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 118 get name() wchar_t*
+b0 120 get value() variant
+b4 120 put value(variant)
+[3efaa413-272f-11d2-836f-0000f87a7782 IXMLDOMDocumentFragment]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+[2933bf84-7b36-11d2-b20e-00c04f983e60 IXMLDOMCharacterData]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 109 get data() wchar_t*
+b0 109 put data(wchar_t*)
+b4 110 get length() int
+b8 111 call substringData(int,int) wchar_t*
+bc 112 call appendData(wchar_t*)
+c0 113 call insertData(int,wchar_t*)
+c4 114 call deleteData(int,int)
+c8 115 call replaceData(int,int,wchar_t*)
+[2933bf87-7b36-11d2-b20e-00c04f983e60 IXMLDOMText]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 109 get data() wchar_t*
+b0 109 put data(wchar_t*)
+b4 110 get length() int
+b8 111 call substringData(int,int) wchar_t*
+bc 112 call appendData(wchar_t*)
+c0 113 call insertData(int,wchar_t*)
+c4 114 call deleteData(int,int)
+c8 115 call replaceData(int,int,wchar_t*)
+cc 123 call splitText(int) IXMLDOMText*
+[2933bf88-7b36-11d2-b20e-00c04f983e60 IXMLDOMComment]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 109 get data() wchar_t*
+b0 109 put data(wchar_t*)
+b4 110 get length() int
+b8 111 call substringData(int,int) wchar_t*
+bc 112 call appendData(wchar_t*)
+c0 113 call insertData(int,wchar_t*)
+c4 114 call deleteData(int,int)
+c8 115 call replaceData(int,int,wchar_t*)
+[2933bf8a-7b36-11d2-b20e-00c04f983e60 IXMLDOMCDATASection]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 109 get data() wchar_t*
+b0 109 put data(wchar_t*)
+b4 110 get length() int
+b8 111 call substringData(int,int) wchar_t*
+bc 112 call appendData(wchar_t*)
+c0 113 call insertData(int,wchar_t*)
+c4 114 call deleteData(int,int)
+c8 115 call replaceData(int,int,wchar_t*)
+cc 123 call splitText(int) IXMLDOMText*
+[2933bf89-7b36-11d2-b20e-00c04f983e60 IXMLDOMProcessingInstruction]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 127 get target() wchar_t*
+b0 128 get data() wchar_t*
+b4 128 put data(wchar_t*)
+[2933bf8e-7b36-11d2-b20e-00c04f983e60 IXMLDOMEntityReference]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+[3efaa426-272f-11d2-836f-0000f87a7782 IXMLDOMParseError]
+1c 0 get errorCode() int
+20 178 get url() wchar_t*
+24 179 get reason() wchar_t*
+28 180 get srcText() wchar_t*
+2c 181 get line() int
+30 182 get linepos() int
+34 183 get filepos() int
+[373984c8-b845-449b-91e7-45ac83036ade XMLSchemaCache]
+1c 3 call add(wchar_t*,variant)
+20 4 call get(wchar_t*) IXMLDOMNode*
+24 5 call remove(wchar_t*)
+28 6 get length() int
+2c 0 get namespaceURI(int) wchar_t*
+30 8 call addCollection(XMLSchemaCache*)
+34 -4 get _newEnum() object*
+[2933bf95-7b36-11d2-b20e-00c04f983e60 domDocument]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 38 get doctype() IXMLDOMDocumentType*
+b0 39 get implementation() IXMLDOMImplementation*
+b4 40 get documentElement() IXMLDOMElement*
+b8 40 put documentElement(IXMLDOMElement*)
+bc 41 call createElement(wchar_t*) IXMLDOMElement*
+c0 42 call createDocumentFragment() IXMLDOMDocumentFragment*
+c4 43 call createTextNode(wchar_t*) IXMLDOMText*
+c8 44 call createComment(wchar_t*) IXMLDOMComment*
+cc 45 call createCDATASection(wchar_t*) IXMLDOMCDATASection*
+d0 46 call createProcessingInstruction(wchar_t*,wchar_t*) IXMLDOMProcessingInstruction*
+d4 47 call createAttribute(wchar_t*) IXMLDOMAttribute*
+d8 49 call createEntityReference(wchar_t*) IXMLDOMEntityReference*
+dc 50 call getElementsByTagName(wchar_t*) IXMLDOMNodeList*
+e0 54 call createNode(variant,wchar_t*,wchar_t*) IXMLDOMNode*
+e4 56 call nodeFromID(wchar_t*) IXMLDOMNode*
+e8 58 call load(variant) truth
+ec -525 get readyState() int
+f0 59 get parseError() IXMLDOMParseError*
+f4 60 get url() wchar_t*
+f8 61 get async() truth
+fc 61 put async(truth)
+100 62 call abort()
+104 63 call loadXML(wchar_t*) truth
+108 64 call save(variant)
+10c 65 get validateOnParse() truth
+110 65 put validateOnParse(truth)
+114 66 get resolveExternals() truth
+118 66 put resolveExternals(truth)
+11c 67 get preserveWhiteSpace() truth
+120 67 put preserveWhiteSpace(truth)
+124 68 put onreadystatechange(variant)
+128 69 put ondataavailable(variant)
+12c 70 put ontransformnode(variant)
+130 200 get namespaces() XMLSchemaCache*
+134 201 get schemas() variant
+138 201 put schemas(variant)
+13c 202 call validate() IXMLDOMParseError*
+140 203 call setProperty(wchar_t*,variant)
+144 204 call getProperty(wchar_t*) variant
+[2933bf8c-7b36-11d2-b20e-00c04f983e60 IXMLDOMNotation]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 136 get publicId() variant
+b0 137 get systemId() variant
+[2933bf8d-7b36-11d2-b20e-00c04f983e60 IXMLDOMEntity]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 140 get publicId() variant
+b0 141 get systemId() variant
+b4 142 get notationName() wchar_t*
+[3efaa429-272f-11d2-836f-0000f87a7782 IXMLDOMParseErrorCollection]
+1c 0 get item(int) IXMLDOMParseError2*
+20 192 get length() int
+24 193 get next() IXMLDOMParseError2*
+28 194 call reset()
+2c -4 get _newEnum() object*
+[3efaa428-272f-11d2-836f-0000f87a7782 IXMLDOMParseError2]
+1c 0 get errorCode() int
+20 178 get url() wchar_t*
+24 179 get reason() wchar_t*
+28 180 get srcText() wchar_t*
+2c 181 get line() int
+30 182 get linepos() int
+34 183 get filepos() int
+38 189 get errorXPath() wchar_t*
+3c 186 get allErrors() IXMLDOMParseErrorCollection*
+40 187 call errorParameters(int) wchar_t*
+44 188 get errorParametersCount() int
+[2933bf93-7b36-11d2-b20e-00c04f983e60 XSLTemplate]
+1c 2 put stylesheet(IXMLDOMNode*)
+20 2 get stylesheet() IXMLDOMNode*
+24 3 call createProcessor() IXSLProcessor*
+[2933bf92-7b36-11d2-b20e-00c04f983e60 IXSLProcessor]
+1c 2 put input(variant)
+20 2 get input() variant
+24 3 get ownerTemplate() XSLTemplate*
+28 4 call setStartMode(wchar_t*,wchar_t*)
+2c 5 get startMode() wchar_t*
+30 6 get startModeURI() wchar_t*
+34 7 put output(variant)
+38 7 get output() variant
+3c 8 call transform() truth
+40 9 call reset()
+44 10 get readyState() int
+48 11 call addParameter(wchar_t*,variant,wchar_t*)
+4c 12 call addObject(object*,wchar_t*)
+50 13 get stylesheet() IXMLDOMNode*
+[8c033caa-6cd6-4f73-b728-4531af74945f SAXXMLReader]
+1c 1282 call getFeature(wchar_t*) truth
+20 1283 call putFeature(wchar_t*,truth)
+24 1284 call getProperty(wchar_t*) variant
+28 1285 call putProperty(wchar_t*,variant)
+2c 1286 get entityResolver() IVBSAXEntityResolver*
+30 1286 put entityResolver(IVBSAXEntityResolver*)
+34 1287 get contentHandler() IVBSAXContentHandler*
+38 1287 put contentHandler(IVBSAXContentHandler*)
+3c 1288 get dtdHandler() IVBSAXDTDHandler*
+40 1288 put dtdHandler(IVBSAXDTDHandler*)
+44 1289 get errorHandler() IVBSAXErrorHandler*
+48 1289 put errorHandler(IVBSAXErrorHandler*)
+4c 1290 get baseURL() wchar_t*
+50 1290 put baseURL(wchar_t*)
+54 1291 get secureBaseUrl() wchar_t*
+58 1291 put secureBaseUrl(wchar_t*)
+5c 1292 call parse(variant)
+60 1293 call parseURL(wchar_t*)
+[f10d27cc-3ec0-415c-8ed8-77ab1c5e7262 SAXAttributes]
+1c 1373 call addAttribute(wchar_t*,wchar_t*,wchar_t*,wchar_t*,wchar_t*)
+20 1383 call addAttributeFromIndex(variant,int)
+24 1374 call clear()
+28 1375 call removeAttribute(int)
+2c 1376 call setAttribute(int,wchar_t*,wchar_t*,wchar_t*,wchar_t*,wchar_t*)
+30 1377 call setAttributes(variant)
+34 1378 call setLocalName(int,wchar_t*)
+38 1379 call setQName(int,wchar_t*)
+3c 1380 call setType(int,wchar_t*)
+40 1381 call setURI(int,wchar_t*)
+44 1382 call setValue(int,wchar_t*)
+[4d7ff4ba-1565-4ea8-94e1-6e724a46f98d MXXMLWriter]
+1c 1385 put output(variant)
+20 1385 get output() variant
+24 1387 put encoding(wchar_t*)
+28 1387 get encoding() wchar_t*
+2c 1388 put byteOrderMark(truth)
+30 1388 get byteOrderMark() truth
+34 1389 put indent(truth)
+38 1389 get indent() truth
+3c 1390 put standalone(truth)
+40 1390 get standalone() truth
+44 1391 put omitXMLDeclaration(truth)
+48 1391 get omitXMLDeclaration() truth
+4c 1392 put version(wchar_t*)
+50 1392 get version() wchar_t*
+54 1393 put disableOutputEscaping(truth)
+58 1393 get disableOutputEscaping() truth
+5c 1394 call flush()
+[50ea08b0-dd1b-4664-9a50-c2f40f4bd79a XMLSchemaCache40]
+1c 3 call add(wchar_t*,variant)
+20 4 call get(wchar_t*) IXMLDOMNode*
+24 5 call remove(wchar_t*)
+28 6 get length() int
+2c 0 get namespaceURI(int) wchar_t*
+30 8 call addCollection(XMLSchemaCache*)
+34 -4 get _newEnum() object*
+38 1419 call validate()
+3c 1420 put validateOnLoad(truth)
+40 1420 get validateOnLoad() truth
+44 1421 call getSchema(wchar_t*) ISchema*
+48 1422 call getDeclaration(IXMLDOMNode*) ISchemaItem*
+[2933bf96-7b36-11d2-b20e-00c04f983e60 DOMDocument60]
+1c 2 get nodeName() wchar_t*
+20 3 get nodeValue() variant
+24 3 put nodeValue(variant)
+28 4 get nodeType() int
+2c 6 get parentNode() IXMLDOMNode*
+30 7 get childNodes() IXMLDOMNodeList*
+34 8 get firstChild() IXMLDOMNode*
+38 9 get lastChild() IXMLDOMNode*
+3c 10 get previousSibling() IXMLDOMNode*
+40 11 get nextSibling() IXMLDOMNode*
+44 12 get attributes() IXMLDOMNamedNodeMap*
+48 13 call insertBefore(IXMLDOMNode*,variant) IXMLDOMNode*
+4c 14 call replaceChild(IXMLDOMNode*,IXMLDOMNode*) IXMLDOMNode*
+50 15 call removeChild(IXMLDOMNode*) IXMLDOMNode*
+54 16 call appendChild(IXMLDOMNode*) IXMLDOMNode*
+58 17 call hasChildNodes() truth
+5c 18 get ownerDocument() IXMLDOMDocument*
+60 19 call cloneNode(truth) IXMLDOMNode*
+64 21 get nodeTypeString() wchar_t*
+68 24 get text() wchar_t*
+6c 24 put text(wchar_t*)
+70 22 get specified() truth
+74 23 get definition() IXMLDOMNode*
+78 25 get nodeTypedValue() variant
+7c 25 put nodeTypedValue(variant)
+80 26 get dataType() variant
+84 26 put dataType(wchar_t*)
+88 27 get xml() wchar_t*
+8c 28 call transformNode(IXMLDOMNode*) wchar_t*
+90 29 call selectNodes(wchar_t*) IXMLDOMNodeList*
+94 30 call selectSingleNode(wchar_t*) IXMLDOMNode*
+98 31 get parsed() truth
+9c 32 get namespaceURI() wchar_t*
+a0 33 get prefix() wchar_t*
+a4 34 get baseName() wchar_t*
+a8 35 call transformNodeToObject(IXMLDOMNode*,variant)
+ac 38 get doctype() IXMLDOMDocumentType*
+b0 39 get implementation() IXMLDOMImplementation*
+b4 40 get documentElement() IXMLDOMElement*
+b8 40 put documentElement(IXMLDOMElement*)
+bc 41 call createElement(wchar_t*) IXMLDOMElement*
+c0 42 call createDocumentFragment() IXMLDOMDocumentFragment*
+c4 43 call createTextNode(wchar_t*) IXMLDOMText*
+c8 44 call createComment(wchar_t*) IXMLDOMComment*
+cc 45 call createCDATASection(wchar_t*) IXMLDOMCDATASection*
+d0 46 call createProcessingInstruction(wchar_t*,wchar_t*) IXMLDOMProcessingInstruction*
+d4 47 call createAttribute(wchar_t*) IXMLDOMAttribute*
+d8 49 call createEntityReference(wchar_t*) IXMLDOMEntityReference*
+dc 50 call getElementsByTagName(wchar_t*) IXMLDOMNodeList*
+e0 54 call createNode(variant,wchar_t*,wchar_t*) IXMLDOMNode*
+e4 56 call nodeFromID(wchar_t*) IXMLDOMNode*
+e8 58 call load(variant) truth
+ec -525 get readyState() int
+f0 59 get parseError() IXMLDOMParseError*
+f4 60 get url() wchar_t*
+f8 61 get async() truth
+fc 61 put async(truth)
+100 62 call abort()
+104 63 call loadXML(wchar_t*) truth
+108 64 call save(variant)
+10c 65 get validateOnParse() truth
+110 65 put validateOnParse(truth)
+114 66 get resolveExternals() truth
+118 66 put resolveExternals(truth)
+11c 67 get preserveWhiteSpace() truth
+120 67 put preserveWhiteSpace(truth)
+124 68 put onreadystatechange(variant)
+128 69 put ondataavailable(variant)
+12c 70 put ontransformnode(variant)
+130 200 get namespaces() XMLSchemaCache*
+134 201 get schemas() variant
+138 201 put schemas(variant)
+13c 202 call validate() IXMLDOMParseError*
+140 203 call setProperty(wchar_t*,variant)
+144 204 call getProperty(wchar_t*) variant
+148 207 call validateNode(IXMLDOMNode*) IXMLDOMParseError*
+14c 208 call importNode(IXMLDOMNode*,truth) IXMLDOMNode*
+[aa634fc7-5888-44a7-a257-3a47150d3a0e IXMLDOMSelection]
+1c 0 get item(int) IXMLDOMNode*
+20 74 get length() int
+24 76 call nextNode() IXMLDOMNode*
+28 77 call reset()
+2c -4 get _newEnum() object*
+30 11 get expr() wchar_t*
+34 11 put expr(wchar_t*)
+38 12 get context() IXMLDOMNode*
+3c 12 put context(IXMLDOMNode*)
+40 13 call peekNode() IXMLDOMNode*
+44 14 call matches(IXMLDOMNode*) IXMLDOMNode*
+48 15 call removeNext() IXMLDOMNode*
+4c 16 call removeAll()
+50 17 call clone() IXMLDOMSelection*
+54 18 call getProperty(wchar_t*) variant
+58 19 call setProperty(wchar_t*,variant)
+[ed8c108d-4349-11d2-91a4-00c04f7969e8 XMLHTTP]
+1c 1 call open(wchar_t*,wchar_t*,variant,variant,variant)
+20 2 call setRequestHeader(wchar_t*,wchar_t*)
+24 3 call getResponseHeader(wchar_t*) wchar_t*
+28 4 call getAllResponseHeaders() wchar_t*
+2c 5 call send(variant)
+30 6 call abort()
+34 7 get status() int
+38 8 get statusText() wchar_t*
+3c 9 get responseXML() object*
+40 10 get responseText() wchar_t*
+44 11 get responseBody() variant
+48 12 get responseStream() variant
+4c 13 get readyState() int
+50 14 put onreadystatechange(object*)
+[2e9196bf-13ba-4dd4-91ca-6c571f281495 ServerXMLHTTP]
+1c 1 call open(wchar_t*,wchar_t*,variant,variant,variant)
+20 2 call setRequestHeader(wchar_t*,wchar_t*)
+24 3 call getResponseHeader(wchar_t*) wchar_t*
+28 4 call getAllResponseHeaders() wchar_t*
+2c 5 call send(variant)
+30 6 call abort()
+34 7 get status() int
+38 8 get statusText() wchar_t*
+3c 9 get responseXML() object*
+40 10 get responseText() wchar_t*
+44 11 get responseBody() variant
+48 12 get responseStream() variant
+4c 13 get readyState() int
+50 14 put onreadystatechange(object*)
+54 15 call setTimeouts(int,int,int,int)
+58 16 call waitForResponse(variant) truth
+5c 17 call getOption(int) variant
+60 18 call setOption(int,variant)
+[2e01311b-c322-4b0a-bd77-b90cfdc8dce7 ServerXMLHTTP40]
+1c 1 call open(wchar_t*,wchar_t*,variant,variant,variant)
+20 2 call setRequestHeader(wchar_t*,wchar_t*)
+24 3 call getResponseHeader(wchar_t*) wchar_t*
+28 4 call getAllResponseHeaders() wchar_t*
+2c 5 call send(variant)
+30 6 call abort()
+34 7 get status() int
+38 8 get statusText() wchar_t*
+3c 9 get responseXML() object*
+40 10 get responseText() wchar_t*
+44 11 get responseBody() variant
+48 12 get responseStream() variant
+4c 13 get readyState() int
+50 14 put onreadystatechange(object*)
+54 15 call setTimeouts(int,int,int,int)
+58 16 call waitForResponse(variant) truth
+5c 17 call getOption(int) variant
+60 18 call setOption(int,variant)
+64 19 call setProxy(int,variant,variant)
+68 20 call setProxyCredentials(wchar_t*,wchar_t*)
+[c90352f5-643c-4fbc-bb23-e996eb2d51fd MXNamespaceManager]
+1c 1406 put allowOverride(truth)
+20 1406 get allowOverride() truth
+24 1407 call reset()
+28 1408 call pushContext()
+2c 1409 call pushNodeContext(IXMLDOMNode*,truth)
+30 1410 call popContext()
+34 1411 call declarePrefix(wchar_t*,wchar_t*)
+38 1412 call getDeclaredPrefixes() IMXNamespacePrefixes*
+3c 1413 call getPrefixes(wchar_t*) IMXNamespacePrefixes*
+40 1414 call getURI(wchar_t*) variant
+44 1415 call getURIFromNode(wchar_t*,IXMLDOMNode*) variant
+
+# No type library was available for the next ones: the names of these members
+# were found with programs whose source is public.
+= MSWinsockLib
+[248dd892-bb45-11cf-9abc-0080c7e7b78d Winsock]
+- 1 get RemotePort() int
+- 2 get LocalPort() int
+- 6 get LocalIP() wchar_t*
+- 10 get RemoteHost() wchar_t*
+- 67 call SendData(variant)
+- 68 call GetData(variant*,variant,variant)
+= RichTextLib
+[e9a5593c-cab0-11d1-8c0b-0000f8754da1 RichTextBox]
+- 0 get Text() wchar_t*
+- 5 get SelLength() int
+- 8 get SelStart() int
+- 9 get SelText() wchar_t*
+- 13 get SelColor() variant
+- 24 get SelBold() variant
+- 27 get SelUnderline() variant

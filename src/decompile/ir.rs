@@ -157,8 +157,8 @@ pub enum Callee {
     Import(String),
     Pointer(Box<Expr>),
     /// A member of an object, which is the first argument, and the function of
-    /// the program behind it.
-    Member { name: String, action: Action, function: Option<u64> },
+    /// the program behind it. The code can have a number instead of a name.
+    Member { name: String, action: Action, function: Option<u64>, number: Option<i32> },
     /// The argument itself, seen as another type.
     Same,
     /// Another result of the call at the same address, in this register.

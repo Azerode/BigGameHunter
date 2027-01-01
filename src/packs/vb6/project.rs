@@ -3,17 +3,18 @@
 
 use super::events::Events;
 use super::form::Kinds;
+use super::libraries;
 use super::members;
 use super::reader::Reader;
 use crate::ctype::CType;
 use crate::image::{Arch, Image};
 use crate::machine::Operand;
-use crate::objects::{Action, Described, Member, Objects};
+use crate::objects::{reference, Action, Described, Member, Objects};
 use crate::outline::{quoted, Control, Handler, Known, Outline, Part};
 use crate::x64::decode;
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAGIC: &[u8] = b"VB5!";
+pub const MAGIC: &[u8] = b"VB5!";
 /// The address of the project is always in this value for modules.
 const NOTHING: u64 = 0xffff_ffff;
 /// Longest function in which the end is looked for.
@@ -74,6 +75,8 @@ pub fn read(image: &Image) -> Option<Outline> {
     let array = p.reader.address(table + 0x30)?;
     let mut ranges = Vec::new();
     members::classes(&p.reader, &mut p.objects, array, p.reader.u16(table + 0x2a)?);
+    libraries::add(image, &forms, &mut p.objects);
+    libraries::controls(&p.reader, header, &mut p.objects);
     for i in 0..u64::from(p.reader.u16(table + 0x2a)?) {
         let descriptor = array + 0x30 * i;
         let Some(name) = p.reader.name(descriptor + 0x18) else { continue };
@@ -164,7 +167,7 @@ fn kind(flags: u64, form: Option<&Control>) -> &'static str {
 fn first_method(kind: &str) -> Option<u64> {
     match kind {
         "class" | "designer" => Some(0x1c),
-        "form" => Some(0x6f8),
+        "form" | "MDI form" => Some(0x6f8),
         "user control" => Some(0x7a4),
         "user document" => Some(0x770),
         _ => None,
@@ -281,6 +284,13 @@ impl Project<'_> {
             members::inherit(&mut self.objects, class, part, first as u32);
             self.tables.push((class, first, methods.clone()));
         }
+        let private = self.reader.u32(info + 0xc).filter(|a| *a != NOTHING);
+        if let (Some(class), Some(private)) = (class, private) {
+            members::variables(&self.reader, &mut self.objects, class, private);
+        }
+        if let (Some(class), Some(first)) = (class, first_method(part.kind)) {
+            self.listeners(more, class, first as u32, &stubs);
+        }
         let object = Object { name: part.name.clone(), methods, accessors };
         self.public(descriptor, info, first_method(part.kind), &object);
         self.controls(more, part);
@@ -300,15 +310,20 @@ impl Project<'_> {
         for i in 0..r.u32(descriptor + 0x1c).unwrap_or(0).min(0xffff) {
             let (Some(name), Some(about)) = (r.name(names + 4 * i), r.address(types + 4 * i)) else { continue };
             let (Some(kind), Some(place)) = (r.u16(about), r.u16(about + 2)) else { continue };
-            found.push((name, kind & 3, u64::from(place & !3), members::parameters(r, &self.objects, about)));
+            let number = r.u32(about + 0xc).unwrap_or(0) as u32 as i32;
+            found.push((name, kind & 3, u64::from(place & !3), number, members::parameters(r, &self.objects, about)));
         }
         let lowest = found.iter().map(|f| f.2).min().unwrap_or(0);
         let first = first.unwrap_or(lowest.saturating_sub(4 * object.accessors as u64));
         let class = self.objects.descriptions.get(&info).copied();
-        for (name, kind, place, params) in found {
+        for (name, kind, place, number, params) in found {
             if let (Some(class), Some((params, has_result))) = (class, &params) {
                 let member = members::member(&name, kind, params, *has_result);
-                self.objects.classes[class].members.insert(place as u32, member);
+                let class = &mut self.objects.classes[class];
+                if kind == 1 || !class.numbers.contains_key(&number) {
+                    class.numbers.insert(number, member.clone());
+                }
+                class.members.insert(place as u32, member);
             }
             let method = place.checked_sub(first).and_then(|d| object.methods.get(d as usize / 4)).copied().flatten();
             let Some(addr) = method else { continue };
@@ -322,6 +337,38 @@ impl Project<'_> {
                 _ => ("", "Public function"),
             };
             self.know(addr, format!("{}_{verb}{name}", object.name), format!("{what} {name} of {}", object.name));
+        }
+    }
+
+    /// The variables of an object that receive events. Their table of events has
+    /// their name, even for private ones, and the functions that read and change
+    /// them have their place.
+    fn listeners(&mut self, more: u64, class: usize, first: u32, stubs: &[u64]) {
+        const LISTENER: u16 = 0xe;
+        // pop eax; add dword ptr [esp], n: goes from the object to the variable
+        const MOVE: &[u8] = &[0x58, 0x81, 0x04, 0x24];
+        let mut names = BTreeMap::new();
+        let Some(list) = self.reader.address(more + 0x24) else { return };
+        for i in 0..self.reader.u32(more + 0x20).unwrap_or(0).min(0xffff) {
+            let about = list + 0x28 * i;
+            let Some(name) = self.reader.name(about + 0x20) else { break };
+            if self.reader.u16(about) == Some(LISTENER) {
+                // What listens is right after the variable.
+                let Some(at) = self.reader.u32(about + 4).and_then(|a| a.checked_sub(4)) else { continue };
+                names.insert(at, name);
+            }
+        }
+        let t = reference("object");
+        let class = &mut self.objects.classes[class];
+        for (at, name) in &names {
+            class.fields.entry(*at as i64).or_insert((name.clone(), t.clone()));
+        }
+        let mut read = BTreeSet::new();
+        for (i, stub) in stubs.iter().enumerate() {
+            let at = self.reader.image.bytes_at(*stub).strip_prefix(MOVE).and_then(|b| b.first_chunk()).map(|b| u64::from(u32::from_le_bytes(*b)));
+            let Some(name) = at.and_then(|at| names.get(&at)) else { continue };
+            let member = if read.insert(at) { Member::get(name, Vec::new(), t.clone()) } else { Member::put(name, Vec::new(), t.clone()) };
+            class.members.entry(first + 4 * i as u32).or_insert(member);
         }
     }
 

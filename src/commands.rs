@@ -37,6 +37,8 @@ pub const FILES: &[&str] = &["program.h", "program.c", "program.cs", "feature.c"
 /// These two are symbols, which the user chose or not.
 pub const ASKED: &str = "--symbols-asked";
 pub const BESIDE: &str = "--symbols-beside";
+/// A file next to the program with a type library.
+pub const TYPES: &str = "--types-beside";
 /// Signatures of a library, and a library to make signatures from.
 pub const SIGNATURES: &str = "--signatures-file";
 pub const LIBRARY: &str = "--library-file";
@@ -209,12 +211,13 @@ pub fn answer(input: &[u8], request: &[String], change: Option<&[u8]>, last: &mu
     }
     // Other files follow the program, in the order of the request.
     let mut attached: Vec<(&str, usize)> = Vec::new();
-    for (i, how) in request.iter().enumerate().filter(|a| [ASKED, BESIDE, SIGNATURES, LIBRARY, PROJECT, DECISION].contains(&a.1.as_str())) {
+    for (i, how) in request.iter().enumerate().filter(|a| [ASKED, BESIDE, TYPES, SIGNATURES, LIBRARY, PROJECT, DECISION].contains(&a.1.as_str())) {
         attached.push((how, request.get(i + 1).and_then(|n| n.parse().ok()).ok_or("wrong request")?));
     }
     let total: usize = attached.iter().map(|a| a.1).sum();
     let (input, mut rest) = input.split_at_checked(input.len().wrapping_sub(total)).ok_or("wrong request")?;
     let mut symbols = None;
+    let mut types = Vec::new();
     let (mut sets, mut libraries) = (Vec::new(), Vec::new());
     let mut project = None;
     let mut decisions = Vec::new();
@@ -224,6 +227,14 @@ pub fn answer(input: &[u8], request: &[String], change: Option<&[u8]>, last: &mu
         match how {
             SIGNATURES => sets.push(bgh::signatures::decode(file).map_err(|e| e.to_string())?),
             LIBRARY => libraries.push(file),
+            TYPES => types.extend(bgh::typelib::read(file)),
+            ASKED if bgh::typelib::is_inside(file) => {
+                let found = bgh::typelib::read(file);
+                if found.is_empty() {
+                    return Err("the type library of this file cannot be read".into());
+                }
+                types.splice(..0, found);
+            }
             PROJECT => project = Some(read_project(file)?),
             DECISION => decisions.push(std::str::from_utf8(file).map_err(|_| "wrong request")?),
             _ => symbols = Some((how, file)),
@@ -249,6 +260,7 @@ pub fn answer(input: &[u8], request: &[String], change: Option<&[u8]>, last: &mu
     }
     let input = unpacked.as_ref().map_or(input, |u| &u.bytes);
     let mut image = Image::load(input).map_err(|e| e.to_string())?;
+    image.types = types;
     if command == "project-new" {
         return Ok(Answer { data: Project::new(input).write().into_bytes(), ..Answer::default() });
     }

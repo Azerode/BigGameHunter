@@ -20,4 +20,5 @@ pub mod progress;
 pub mod project;
 pub mod signatures;
 pub mod symbols;
+pub mod typelib;
 pub mod x64;

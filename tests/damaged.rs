@@ -88,6 +88,29 @@ fn damaged_forms_never_crash() {
     try_damaged(&dir, originals.len(), 3000, &|i, r| Image::load(&damage(&originals[i], &areas, r)).ok().map(|i| (i, Project::default())));
 }
 
+/// The libraries of other makers that a program of the same folder uses.
+#[test]
+fn damaged_type_libraries_never_crash() {
+    let dir = common::scratch("damaged-type-libraries");
+    let program = common::forms::program(true).0;
+    let library = common::typelib::library();
+    let whole = bgh::typelib::read(&library);
+    assert_eq!(whole.len(), 1);
+    for at in 0..library.len() {
+        drop(bgh::typelib::read(&library[..at]));
+        for value in [0, 1, 0x7f, 0x80, 0xff] {
+            let mut bad = library.clone();
+            bad[at] = value;
+            drop(bgh::typelib::read(&bad));
+        }
+    }
+    try_damaged(&dir, 1, 1000, &|_, r| {
+        let mut image = Image::load(&program).ok()?;
+        image.types = bgh::typelib::read(&damage(&library, &[(0, library.len())], r));
+        Some((image, Project::default()))
+    });
+}
+
 #[test]
 fn damaged_classes_never_crash() {
     let dir = common::scratch("damaged-classes");

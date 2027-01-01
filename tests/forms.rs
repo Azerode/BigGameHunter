@@ -183,12 +183,12 @@ fn code_reads_like_its_source() {
 
     try {
         ptr1 = Me->cmdGo;
-        ptr1->Caption = StrCat(L\"Total: \", CStr(Me->field_34));
-        Me->field_3c->Visible = true;
-        Me->field_34 = CLng(Me->field_38);
-        Me->field_34 = Me->Total();
+        ptr1->Caption = StrCat(L\"Total: \", CStr(Me->count));
+        Me->other->Visible = true;
+        Me->count = CLng(Me->field_38);
+        Me->count = Me->Total();
     } catch (Err) {
-        Me->field_34 = 7;
+        Me->count = 7;
     }
 }
 ";
@@ -219,4 +219,66 @@ fn code_reads_like_its_source() {
     }
 ";
     assert!(source.contains(choice), "{source}");
+}
+
+/// The C of a program, with options.
+fn source_of(file: &Path, options: &[&str]) -> String {
+    let out = file.with_file_name("source");
+    drop(std::fs::remove_dir_all(&out));
+    bgh(&[&["decompile", file.to_str().unwrap(), "--out", out.to_str().unwrap()], options].concat());
+    std::fs::read_to_string(out.join("program.c")).unwrap()
+}
+
+/// The source of this function is in `common::forms`. The class `Gauge` is in
+/// the file of another maker, and the application knows `ListView`.
+#[test]
+fn objects_of_other_makers_have_the_names_of_their_library() {
+    let named = "(frmMain *Me)
+{
+    Me->other->Level = 5;
+    Me->other->Zero = 3;
+    Me->list->Refresh();
+    Me->watched->method_1c();
+}
+";
+    let file = written("forms-library", true);
+    let alone = source_of(&file, &[]);
+    assert!(alone.contains("Me->other->method_20(5);") && alone.contains("Me->other->member_7 = 3;") && alone.contains("Me->list->Refresh();"), "{alone}");
+    // Given by hand, from any place.
+    let elsewhere = common::scratch("forms-library-elsewhere").join("anything.tlb");
+    std::fs::write(&elsewhere, common::typelib::library()).unwrap();
+    let given = source_of(&file, &["--symbols", elsewhere.to_str().unwrap()]);
+    assert!(given.contains(named), "{given}");
+    // Next to the program, somewhere inside a file that also has code.
+    let beside = [vec![0x90; 1001], common::typelib::library(), vec![0x90; 99]].concat();
+    std::fs::write(file.with_file_name("GAUGES.OCX"), beside).unwrap();
+    std::fs::write(file.with_file_name("damaged.dll"), &common::typelib::library()[..200]).unwrap();
+    let found = source_of(&file, &[]);
+    assert!(found.contains(named), "{found}");
+}
+
+#[test]
+fn a_file_that_has_no_readable_library_is_refused() {
+    let file = written("forms-library-damaged", true);
+    let library = file.with_file_name("gauges.txt");
+    std::fs::write(&library, &common::typelib::library()[..200]).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_bgh")).args(["functions", file.to_str().unwrap(), "--symbols", library.to_str().unwrap()]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("the type library of this file cannot be read"), "{said}");
+}
+
+/// The form that the sources of the packs keep says everything.
+#[test]
+fn a_type_library_comes_back_from_its_text() {
+    let libraries = bgh::typelib::read(&common::typelib::library());
+    let text = libraries[0].write();
+    let expected = "= Gauges
+[5ca1ab1e-1111-4c4c-9a9a-222244443333 Gauge]
+1c 1 get Level() int
+20 1 put Level(int)
+24 2 call Reset(Gauge*)
+- 7 get Zero() int
+";
+    assert_eq!(text, expected);
+    assert_eq!(bgh::typelib::Library::parse(&text).unwrap(), libraries);
 }

@@ -783,7 +783,11 @@ impl Printer<'_> {
     /// A value that an object keeps, at a fixed distance from its start.
     fn field(&self, base: &Base, terms: &[(&Expr, u64)], offset: i64) -> Option<Text> {
         let CType::Named(class) = &base.element else { return None };
-        self.files.cx.objects()?.named(class).filter(|_| terms.is_empty() && offset > 0 && base.kind == Kind::Pointer)?;
+        let objects = self.files.cx.objects()?;
+        let index = objects.named(class).filter(|_| terms.is_empty() && offset > 0 && base.kind == Kind::Pointer)?;
+        if let Some((name, t)) = objects.classes[index].fields.get(&offset) {
+            return Some(Text::new(format!("{}->{name}", base.text.at(POSTFIX)), POSTFIX, t.clone()));
+        }
         let t = self.files.shared.fields.get(&(class.clone(), offset)).cloned().unwrap_or(int(4, true));
         Some(Text::new(format!("{}->field_{offset:x}", base.text.at(POSTFIX)), POSTFIX, t))
     }
@@ -1510,6 +1514,34 @@ impl Printer<'_> {
         }
     }
 
+    /// The class of an object, which a member of another one can give.
+    fn class_of(&self, object: &Expr) -> Option<usize> {
+        let objects = self.files.cx.objects()?;
+        let member = match object {
+            Expr::Call(c) => match c.callee {
+                Callee::Member { number: Some(number), .. } => self.numbered(c, number),
+                Callee::Member { .. } => self.at_place(c),
+                _ => None,
+            },
+            _ => None,
+        };
+        let class = member.and_then(|m| objects.of_type(m.result.as_ref()?));
+        class.or_else(|| objects.of_type(&self.exact(object).t))
+    }
+
+    /// The member that a call reaches by its number.
+    fn numbered(&self, c: &Call, number: i32) -> Option<&crate::objects::Member> {
+        self.files.cx.objects()?.classes[self.class_of(c.args.first()?)?].numbers.get(&number)
+    }
+
+    /// The member that a call reaches by its place, when only the source that
+    /// comes out tells the class of the object.
+    fn at_place(&self, c: &Call) -> Option<&crate::objects::Member> {
+        let site = self.files.cx.calls.members.get(&c.site).filter(|s| s.member.is_none() && s.class.is_none())?;
+        let member = self.files.cx.objects()?.classes[self.class_of(c.args.first()?)?].members.get(&site.place)?;
+        (member.params.len() + 1 == c.args.len()).then_some(member)
+    }
+
     /// A property or a method, the way that the source writes it.
     fn member(&self, c: &Call, name: &str, action: Action) -> Text {
         let object = !matches!(action, Action::Name | Action::Function | Action::New);
@@ -1548,7 +1580,19 @@ impl Printer<'_> {
         let program = self.files.cx.program;
         let library = |name: &str| self.files.cx.library(name).and_then(|s| s.prototype);
         let (callee, result, fixed) = match &c.callee {
-            Callee::Member { name, action, function } => {
+            Callee::Member { number: Some(number), name, action, .. } => {
+                let known = self.numbered(c, *number).map(|m| (m.name.as_str(), m.action == Action::Call));
+                let shared = || self.files.cx.objects()?.shared.get(number).copied();
+                return match known.or_else(shared) {
+                    Some((name, false)) if *action == Action::Call => self.member(c, name, Action::Get),
+                    Some((name, _)) => self.member(c, name, *action),
+                    None => self.member(c, name, *action),
+                };
+            }
+            Callee::Member { name, action, function, .. } => {
+                if let Some(m) = self.at_place(c) {
+                    return self.member(c, &m.name, m.action);
+                }
                 // The user can give another name to a function.
                 let own = function.and_then(|a| Some((program.functions.get(&a)?, program.outline.as_ref()?.known(a)?)));
                 let name = own.filter(|(f, k)| f.name != k.name).map_or(name, |(f, _)| &f.name);
