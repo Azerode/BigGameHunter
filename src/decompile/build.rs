@@ -1984,7 +1984,7 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
             let member = s.outside || s.reads == 0 || (adjacent && !s.scalar);
             // Optimised code has no reason to keep a parameter that it never
             // reads: whoever receives the object reads it.
-            let given = told.pairs && s.received && s.reads == 0 && adjacent;
+            let given = s.received && s.reads == 0 && adjacent;
             if s.scalar && !s.outside && !given || !member {
                 stop = k;
                 break;

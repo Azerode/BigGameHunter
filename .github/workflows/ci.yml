@@ -8,19 +8,42 @@ on:
 permissions:
   contents: read
 
+# A new push makes the run for the one before it useless.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 env:
   # This repository uses SHA-256 object names; the checkout creates SHA-1 ones by default.
   GIT_DEFAULT_HASH: sha256
+  # Nothing here is compiled twice, and nobody opens a debugger.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  # Optimising the whole program at once takes minutes more. `release.yml` does
+  # it for the files that people download.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
 
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
+  # The damaged files take as long as all the others, on a machine of their own.
+  tests:
+    name: tests (${{ matrix.system }}, ${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2022]
+        part: [damaged, others]
+    runs-on: ${{ matrix.system }}
     # Stops a test that never ends.
     timeout-minutes: 60
+    env:
+      # As for the window below.
+      RUSTFLAGS: ${{ startsWith(matrix.system, 'windows') && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@v4
       # `gcc-multilib` itself refuses to be installed next to the ARM64 compiler.
       - name: Install the compilers used by the tests
+        if: runner.os == 'Linux'
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
@@ -28,33 +51,76 @@ jobs:
             gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 wine64 wine32:i386 \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static lld llvm mono-mcs \
             fp-compiler
-      # The last ones are for the Rust programs that the tests make.
-      - run: >
+      - name: Install the systems of the Rust programs that the tests make
+        if: runner.os == 'Linux'
+        run: >
           rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-gnu i686-unknown-linux-gnu
           x86_64-pc-windows-gnu i686-pc-windows-gnu
-      - run: cargo test --no-fail-fast
-      # A static program cannot open a window, so this one is for the command line.
+      - name: Test damaged files
+        if: matrix.part == 'damaged'
+        run: cargo test --no-fail-fast --no-default-features --test damaged
+      # By exclusion, so that a new file of tests is never forgotten.
+      - name: Test all the rest
+        if: matrix.part == 'others'
+        shell: bash
+        run: |
+          files=$(ls tests/*.rs | grep -v '/damaged.rs$' | sed 's,.*/\(.*\).rs,--test \1,')
+          cargo test --no-fail-fast --no-default-features --lib --bins $files
+          cargo test --no-default-features --doc
+
+  # A static program cannot open a window, so this one is for the command line.
+  linux-command-line:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: rustup target add x86_64-unknown-linux-musl
       - run: cargo build --release --no-default-features --target x86_64-unknown-linux-musl
+      - run: target/x86_64-unknown-linux-musl/release/bgh decompile /bin/ls --out /tmp/ls && test -s /tmp/ls/program.c
       - uses: actions/upload-artifact@v4
         with:
           name: bgh-linux-x64-command-line
           path: target/x86_64-unknown-linux-musl/release/bgh
 
-  linux-window:
-    # An older system, so that the result runs on more of them.
-    runs-on: ubuntu-22.04
-    # Stops a test that never ends.
+  window:
+    name: window (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # An older Linux, so that the result runs on more of them.
+        system: [ubuntu-22.04, windows-2022]
+    runs-on: ${{ matrix.system }}
     timeout-minutes: 60
+    env:
+      # The executable needs no Visual C++ runtime.
+      RUSTFLAGS: ${{ startsWith(matrix.system, 'windows') && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Name the versions that the kept files depend on
+        id: kept
+        shell: bash
+        run: echo "key=window-${{ matrix.system }}-$(rustc --version | cut -d ' ' -f 2)-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.github/workflows/ci.yml') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: restored
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ steps.kept.outputs.key }}
+      # The files of tests are those that run the program as a whole.
+      - run: cargo test --no-fail-fast --bin bgh --test commands --test projects
       - run: cargo build --release
       - name: Install a virtual screen
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick libgl1 libgl1-mesa-dri \
             libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
       # The title of the window has the name of the program once it is shown.
       - name: Open a program in the window
+        if: runner.os == 'Linux'
         run: |
           cat > open.sh <<'END'
           target/release/bgh /bin/ls &
@@ -64,28 +130,9 @@ jobs:
           kill $!
           END
           xvfb-run -s '-screen 0 1280x800x24' bash open.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: window-linux
-          path: window.png
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bgh-linux-x64
-          path: target/release/bgh
-
-  windows:
-    runs-on: windows-2022
-    # Stops a test that never ends.
-    timeout-minutes: 60
-    env:
-      # The executable needs no Visual C++ runtime.
-      RUSTFLAGS: -C target-feature=+crt-static
-    steps:
-      - uses: actions/checkout@v4
-      - run: cargo test --no-fail-fast
-      - run: cargo build --release
       # The title of the window has the name of the program once it is shown.
       - name: Open a program in the window
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $bgh = Start-Process target\release\bgh.exe -ArgumentList C:\Windows\System32\where.exe -PassThru
@@ -107,9 +154,25 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: window-windows
+          name: window-${{ runner.os }}
           path: window.png
       - uses: actions/upload-artifact@v4
         with:
-          name: bgh-windows-x64
-          path: target/release/bgh.exe
+          name: bgh-${{ runner.os }}-x64
+          path: |
+            target/release/bgh
+            target/release/bgh.exe
+      # The libraries stay for the next time, not this program, which changes.
+      - name: Remove this program
+        if: steps.restored.outputs.cache-hit != 'true'
+        run: |
+          cargo clean -p bgh
+          cargo clean -p bgh --release
+      - uses: actions/cache/save@v4
+        if: steps.restored.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: ${{ steps.kept.outputs.key }}
