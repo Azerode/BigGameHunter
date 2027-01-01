@@ -250,7 +250,9 @@ struct Worker {
 impl Worker {
     fn start(more: &[&str]) -> Worker {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bgh"));
-        command.args(["--worker", "300", "4096", "true", "view"]).args(more);
+        // On Windows, only the application can start it with fewer rights.
+        let isolated = if cfg!(windows) { "false" } else { "true" };
+        command.args(["--worker", "300", "4096", isolated, "view"]).args(more);
         Worker { child: command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap() }
     }
 

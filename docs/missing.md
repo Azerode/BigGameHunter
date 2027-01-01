@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 31 December 2026, with the changes made in the window, which no longer read the whole program again. Before it, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 31 December 2026, with the analysis process of Windows, cut off from files and the network. Before it, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -36,7 +36,7 @@ Priorities:
 
 ### Known weaknesses
 
-- [ ] **P1** On Windows, the analysis process is not cut off from files and the network
+- [ ] **P3** On Windows, the analysis process can still open files on a disk without permissions, such as a USB stick in FAT32 or exFAT. With Wine, it cannot be isolated, so `--no-isolation` is needed
 - [ ] **P1** About 3 to 4% of the functions of optimised programs have a value or an instruction that is not recovered (1% on ARM64 Linux). They say so
 - [ ] **P2** Assignments of whole structures appear as several moves, each of a few bytes
 - [ ] **P2** 9 to 17% of the functions of optimised programs still use `goto`

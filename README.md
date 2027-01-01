@@ -117,7 +117,7 @@ Declarations are written in C, and the whole program follows them. A comment can
 
 ## Untrusted files
 
-The file is analysed in a separate process with limited memory and time. On Linux that process cannot open files, use the network or start programs. On Windows it cannot start programs, but it is not yet cut off from files and the network, so study malware in a virtual machine there.
+The file is analysed in a separate process with limited memory and time. That process cannot open files, use the network or start programs, on Linux and on Windows. On Windows, it can still reach the files of a disk without permissions, such as a USB stick in FAT32 or exFAT. A virtual machine is still the best place to keep malware.
 
 The limits are 5 minutes and 4 GB, and more for programs above 10 MB: a program of 27 MB with 40,000 functions takes 3 minutes and 3 GB with four processors. `--time-limit` and `--memory-limit` change them, also for the window: `bgh window --memory-limit 8192 program.exe`.
 
