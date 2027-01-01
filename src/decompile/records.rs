@@ -6,7 +6,7 @@ use crate::classes::shapes::padded;
 use crate::ctype::CType;
 use crate::image::Format;
 use crate::symbols::{Field, Record, Symbols};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 /// Longest value of a global variable written in the source, in bytes.
@@ -16,12 +16,16 @@ pub const VALUE_LIMIT: u64 = 1 << 16;
 /// others.
 pub fn define(cx: &Context, shared: &Shared, texts: &[&str]) -> (String, BTreeSet<&'static str>) {
     let symbols = &cx.program.symbols;
-    let mut out = Definitions { cx, shared, headers: BTreeSet::new(), declared: BTreeSet::new(), mentioned: BTreeSet::new(), pointed: Vec::new(), text: String::new() };
+    let owners = symbols.lists.iter().flat_map(|(list, l)| l.values.iter().map(move |v| (v.0.as_str(), list.as_str()))).collect();
+    let mut out = Definitions { owners, lists: BTreeSet::new(), cx, shared, headers: BTreeSet::new(), declared: BTreeSet::new(), mentioned: BTreeSet::new(), pointed: Vec::new(), text: String::new() };
     out.used(texts);
     while let Some(name) = out.pointed.pop() {
         out.define(&name, 0);
     }
     let mut forward = String::new();
+    for name in &out.lists {
+        forward.push_str(&named_values(symbols, name));
+    }
     for name in out.declared.union(&out.mentioned) {
         let record = symbols.records.get(name);
         if name.contains(' ') {
@@ -37,6 +41,33 @@ pub fn define(cx: &Context, shared: &Shared, texts: &[&str]) -> (String, BTreeSe
     (forward, out.headers)
 }
 
+/// Definition of a type whose values have names.
+fn named_values(symbols: &Symbols, name: &str) -> String {
+    let l = &symbols.lists[name];
+    let t = l.number;
+    let mut next = Some(0);
+    let values: String = l
+        .values
+        .iter()
+        .map(|(value, n)| {
+            let n = if t.1 { super::ir::sign_extend(*n, t.0) } else { *n as i64 };
+            // Without a number, each one follows the one before.
+            let text = match n {
+                _ if next == Some(n) => format!("    {value},\n"),
+                10.. if n as u64 & (n as u64 - 1) == 0 => format!("    {value} = 0x{n:x},\n"),
+                _ => format!("    {value} = {n},\n"),
+            };
+            next = n.checked_add(1);
+            text
+        })
+        .collect();
+    match name.contains(' ') {
+        true => format!("\n{name} {{\n{values}}};\n"),
+        false if t.0 == 4 => format!("\ntypedef enum {{\n{values}}} {name};\n"),
+        false => format!("\ntypedef {} {name};\nenum {{\n{values}}};\n", CType::Int(t.0, t.1).name()),
+    }
+}
+
 /// Tag for a structure known only by its typedef.
 fn tag(symbols: &Symbols, kind: &str, name: &str) -> String {
     let mut tag = format!("{kind} {name}");
@@ -48,6 +79,9 @@ fn tag(symbols: &Symbols, kind: &str, name: &str) -> String {
 
 struct Definitions<'a> {
     cx: &'a Context<'a>,
+    /// The list of each named value.
+    owners: HashMap<&'a str, &'a str>,
+    lists: BTreeSet<String>,
     shared: &'a Shared,
     headers: BTreeSet<&'static str>,
     declared: BTreeSet<String>,
@@ -74,18 +108,29 @@ impl Definitions<'_> {
         for text in texts {
             let mut before = "";
             for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
-                let kind = if matches!(before, "struct" | "union") { before } else { "" };
+                let kind = if matches!(before, "struct" | "union" | "enum") { before } else { "" };
                 before = word;
                 // Numbers, such as the addresses in the marks of the lines.
                 if word.starts_with(|c: char| c.is_ascii_digit()) || !seen.insert((kind, word)) {
                     continue;
                 }
-                if kind.is_empty() {
+                if let Some(list) = self.owners.get(word) {
+                    self.lists.insert(list.to_string());
+                }
+                if kind == "enum" {
+                    self.list(&format!("enum {word}"));
+                } else if kind.is_empty() {
                     self.named(word, 0);
                 } else {
                     self.define(&format!("{kind} {word}"), 0);
                 }
             }
+        }
+    }
+
+    fn list(&mut self, name: &str) {
+        if self.cx.program.symbols.lists.contains_key(name) {
+            self.lists.insert(name.to_string());
         }
     }
 
@@ -150,6 +195,7 @@ impl Definitions<'_> {
                 CType::Record(n) if direct => self.define(n, depth + 1),
                 CType::Record(n) => self.pointed.push(n.clone()),
                 CType::Named(n) => self.named(n, depth + 1),
+                CType::Listed(n, ..) => self.list(n),
                 _ => {}
             }
         }
@@ -157,6 +203,7 @@ impl Definitions<'_> {
 
     /// A type named by one word, or a structure whose content is not known.
     fn named(&mut self, name: &str, depth: usize) {
+        self.list(name);
         let program = self.cx.program;
         let known = program.symbols.records.contains_key(name) || name.contains(' ') && !name.starts_with("long ");
         if known || program.pack.library_type(name, &program.image).is_some() {
@@ -332,7 +379,9 @@ fn part(cx: &Context, addr: u64, t: &CType, scalar: &dyn Fn(u64, u64, &CType) ->
                     let raw = image.read_uint(addr + start / 8, bytes)? >> (start % 8);
                     let raw = raw & (u64::MAX >> (64 - u32::from(n.clamp(1, 64))));
                     let signed = f.t.is_signed() && n < 64 && raw >> (n - 1) & 1 == 1;
-                    (raw != 0).then(|| if signed { (raw as i64 - (1 << n)).to_string() } else { raw.to_string() })
+                    let value = if signed { raw as i64 - (1 << n) } else { raw as i64 };
+                    let listed = matches!(f.t, CType::Listed(..));
+                    (raw != 0).then(|| if listed { scalar(addr, value as u64, &f.t) } else { value.to_string() })
                 }
                 // C cannot give a value to an array without a length here.
                 None if matches!(f.t, CType::Array(_, 0)) => None,
@@ -352,6 +401,7 @@ fn zero(symbols: &Symbols, t: &CType) -> String {
     match t {
         CType::Record(n) if symbols.records.contains_key(n) => "{0}".to_string(),
         CType::Array(..) => "{0}".to_string(),
+        CType::Listed(list, ..) => symbols.lists.get(list).and_then(|l| l.name(0)).unwrap_or("0").to_string(),
         _ => "0".to_string(),
     }
 }

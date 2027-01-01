@@ -11,7 +11,9 @@ pub use pdb::{build as pdb_build, managed_locals, ManagedLocal};
 
 use crate::ctype::CType;
 use crate::image::{Image, Reader, Received};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 
 /// Name under which an image keeps the content of its PDB file.
 pub const PDB: &str = "pdb";
@@ -20,6 +22,8 @@ pub const PDB: &str = "pdb";
 pub struct Symbols {
     /// Structures and unions, by the name used in `CType::Record`.
     pub records: BTreeMap<String, Record>,
+    /// Lists of named values, by the name used in `CType::Listed`.
+    pub lists: BTreeMap<String, NamedValues>,
     pub functions: BTreeMap<u64, FunctionSymbols>,
     pub variables: BTreeMap<u64, Variable>,
     /// Names without a type: address, name, and whether it is a function.
@@ -27,6 +31,63 @@ pub struct Symbols {
     word: u8,
     base: u64,
 }
+
+/// The names that the source gives to some numbers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NamedValues {
+    /// Each value has the size of the type.
+    pub values: Vec<(String, u64)>,
+    /// Size of the type in bytes, and whether it is signed.
+    pub number: (u8, bool),
+    /// Each name is a bit, or several: a value can have more than one name.
+    flags: bool,
+}
+
+impl NamedValues {
+    /// Fewer bits than this can be the start of an ordinary list: 0, 1, 2.
+    const FEWEST_BITS: usize = 3;
+
+    pub fn new(values: Vec<(String, u64)>, number: (u8, bool)) -> NamedValues {
+        let bits = values.iter().filter(|v| v.1.is_power_of_two()).fold(0, |all, v| all | v.1);
+        let flags = bits.count_ones() as usize >= Self::FEWEST_BITS && values.iter().all(|v| v.1 & !bits == 0) && !values.iter().any(|v| v.1 == 3);
+        Self::with(values, number, flags)
+    }
+
+    /// The same when it is known whether each name is a bit.
+    pub fn with(values: Vec<(String, u64)>, number: (u8, bool), flags: bool) -> NamedValues {
+        NamedValues { values, number, flags }
+    }
+
+    pub fn name(&self, value: u64) -> Option<&str> {
+        self.values.iter().find(|v| v.1 == value).map(|v| v.0.as_str())
+    }
+
+    /// The names whose bits make this value.
+    pub fn bits(&self, value: u64) -> Option<Vec<&str>> {
+        if !self.flags || value == 0 {
+            return None;
+        }
+        if let Some(name) = self.name(value) {
+            return Some(vec![name]);
+        }
+        // The names of several bits come first, then the order of the list.
+        let mut inside: Vec<(usize, &(String, u64))> = self.values.iter().enumerate().filter(|v| v.1 .1 != 0 && v.1 .1 & !value == 0).collect();
+        inside.sort_by_key(|v| std::cmp::Reverse(v.1 .1.count_ones()));
+        let mut left = value;
+        inside.retain(|v| {
+            let new = v.1 .1 & left == v.1 .1;
+            if new {
+                left &= !v.1 .1;
+            }
+            new
+        });
+        inside.sort_by_key(|v| v.0);
+        (left == 0).then(|| inside.into_iter().map(|v| v.1 .0.as_str()).collect())
+    }
+}
+
+/// Words that a list of a program can use, but not the C that shows it.
+const TAKEN: &[&str] = &["true", "false", "TRUE", "FALSE", "NULL", "EOF", "bool", "stdin", "stdout", "stderr"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Record {
@@ -190,7 +251,26 @@ impl Symbols {
         if let Some(bytes) = image.debug.get(PDB) {
             pdb::load(image, bytes, &mut out);
         }
+        out.tell_apart();
         out
+    }
+
+    /// Gives each named value a name that nothing else has in the program.
+    fn tell_apart(&mut self) {
+        let mut count: HashMap<String, usize> = HashMap::new();
+        let functions = self.functions.values().map(|f| &f.name);
+        let others = functions.chain(self.variables.values().map(|v| &v.name)).chain(self.publics.iter().map(|p| &p.1)).chain(self.records.keys());
+        for name in others.chain(self.lists.values().flat_map(|l| &l.values).map(|v| &v.0)) {
+            *count.entry(name.clone()).or_default() += 1;
+        }
+        for (list, values) in &mut self.lists {
+            let list = list.trim_start_matches("enum ");
+            for (name, _) in &mut values.values {
+                if count[name] > 1 || TAKEN.contains(&name.as_str()) {
+                    *name = format!("{list}_{name}");
+                }
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -436,6 +516,26 @@ struct Names {
 }
 
 impl Names {
+    /// A type whose values have names. Without a name of its own, or any value,
+    /// it is a number.
+    fn listed(&mut self, name: Option<&str>, typedef: bool, mut values: Vec<(String, u64)>, (size, signed): (u8, bool), lists: &mut BTreeMap<String, NamedValues>) -> CType {
+        // Those of the system have names that nobody else can use.
+        let reserved = |n: &str| n.starts_with("__") || n.starts_with('_') && n[1..].starts_with(|c: char| c.is_ascii_uppercase());
+        if values.is_empty() || values.iter().any(|v| reserved(&v.0)) {
+            return CType::Int(size, signed);
+        }
+        values.iter_mut().for_each(|v| v.1 &= u64::MAX >> (64 - 8 * u32::from(size.clamp(1, 8))));
+        let mut summary = DefaultHasher::new();
+        (&values, size).hash(&mut summary);
+        // C has no such type for another size than `int`.
+        let kind = if typedef || size != 4 { "" } else { "enum " };
+        let (key, new) = self.key(format!("{kind}{}", crate::model::identifier(name.unwrap_or("unnamed"))), summary.finish());
+        if new {
+            lists.insert(key.clone(), NamedValues::new(values, (size, signed)));
+        }
+        CType::Listed(key, size, signed)
+    }
+
     /// The key for a structure, and whether it was not seen before.
     fn key(&mut self, name: String, summary: u64) -> (String, bool) {
         let same = self.known.entry(name.clone()).or_default();

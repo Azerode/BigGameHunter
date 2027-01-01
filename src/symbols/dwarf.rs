@@ -25,6 +25,7 @@ mod tag {
     pub const MEMBER_POINTER: u16 = 0x1f;
     pub const RANGE: u16 = 0x21;
     pub const BASE: u16 = 0x24;
+    pub const ENUMERATOR: u16 = 0x28;
     pub const FUNCTION: u16 = 0x2e;
     pub const VARIABLE: u16 = 0x34;
     pub const NAMESPACE: u16 = 0x39;
@@ -39,6 +40,7 @@ mod at {
     pub const BIT_SIZE: u16 = 0x0d;
     pub const LOW_PC: u16 = 0x11;
     pub const HIGH_PC: u16 = 0x12;
+    pub const CONST_VALUE: u16 = 0x1c;
     pub const UPPER_BOUND: u16 = 0x2f;
     pub const PROTOTYPED: u16 = 0x27;
     pub const ORIGIN: u16 = 0x31;
@@ -144,6 +146,7 @@ struct Dwarf<'a> {
     types: HashMap<u64, CType>,
     locations: Reader<'a>,
     names: Names,
+    lists: BTreeMap<String, NamedValues>,
     /// Structures whose fields are still to be read.
     waiting: Vec<(String, u64)>,
     /// Functions of the unit without any parameter, whose declaration does not say
@@ -168,6 +171,7 @@ pub fn load(image: &Image, out: &mut Symbols) {
         arch: image.arch,
         types: HashMap::new(),
         names: Names::default(),
+        lists: BTreeMap::new(),
         waiting: Vec::new(),
         bare: Vec::new(),
         detailed: false,
@@ -196,6 +200,7 @@ pub fn load(image: &Image, out: &mut Symbols) {
         }
         d.read_records(out);
     }
+    out.lists = d.lists;
 }
 
 impl<'a> Dwarf<'a> {
@@ -642,19 +647,20 @@ impl<'a> Dwarf<'a> {
             tag::SUBROUTINE => CType::Function,
             tag::ENUM => {
                 // Only negative names make it signed, which its base type tells.
-                match self.type_of(e, depth) {
-                    CType::Void => CType::Int(size.filter(|s| matches!(s, 1 | 2 | 8)).unwrap_or(4) as u8, false),
-                    t => t,
-                }
+                let name = self.name(e);
+                self.listed(e, name.as_deref(), false, depth)
             }
             tag::TYPEDEF => {
                 let target = self.linked(e, at::TYPE);
                 let anonymous = target.filter(|t| {
-                    matches!(t.tag, tag::STRUCTURE | tag::UNION | tag::CLASS) && !t.has(at::NAME) && !t.has(at::DECLARATION)
+                    matches!(t.tag, tag::STRUCTURE | tag::UNION | tag::CLASS | tag::ENUM) && !t.has(at::NAME) && !t.has(at::DECLARATION)
                 });
                 match (anonymous, self.name(e)) {
                     (Some(t), Some(name)) => {
-                        let t = self.record(&t, &name, true);
+                        let t = match t.tag {
+                            tag::ENUM => self.listed(&t, Some(&name), true, depth),
+                            _ => self.record(&t, &name, true),
+                        };
                         // Other uses of the structure share this name.
                         if let Some(Value::Entry(at)) = e.get(at::TYPE) {
                             self.types.insert(at, t.clone());
@@ -684,6 +690,22 @@ impl<'a> Dwarf<'a> {
             // Qualifiers such as `const` and `volatile`.
             _ => self.type_of(e, depth),
         }
+    }
+
+    /// A number whose values have names, or the number alone when it has none.
+    fn listed(&mut self, e: &Entry<'a>, name: Option<&str>, typedef: bool, depth: usize) -> CType {
+        let (size, signed) = match self.type_of(e, depth).plain() {
+            CType::Int(size, signed) => (size, signed),
+            CType::Void => (e.number(at::SIZE).filter(|s| matches!(s, 1 | 2 | 8)).unwrap_or(4) as u8, false),
+            t => return t,
+        };
+        let mut values = Vec::new();
+        for v in self.children(e).iter().filter(|v| v.tag == tag::ENUMERATOR) {
+            if let (Some(name), Some(value)) = (self.name(v), v.number(at::CONST_VALUE)) {
+                values.push((identifier(&name), value));
+            }
+        }
+        self.names.listed(name, typedef, values, (size, signed), &mut self.lists)
     }
 
     fn record(&mut self, e: &Entry<'a>, name: &str, typedef: bool) -> CType {

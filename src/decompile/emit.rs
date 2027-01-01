@@ -14,7 +14,7 @@ use crate::classes::Slot;
 use crate::ctype::CType;
 use crate::image::{Format, Image};
 use crate::objects::{is_variant, variant, Action};
-use crate::symbols::{whole, Group, Part, Step};
+use crate::symbols::{whole, Group, NamedValues, Part, Step};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -354,10 +354,31 @@ impl Files<'_> {
             CType::Float(4) => self.float(f64::from(f32::from_bits(v as u32)), 4),
             CType::Float(_) => self.float(f64::from_bits(v), 8),
             CType::Int(s, signed) => literal(v, *s, *signed).s,
+            CType::Listed(list, s, signed) => self.named_value(v, list, *s).map_or_else(|| literal(v, *s, *signed).s, |t| t.s),
             CType::Char => character(v).unwrap_or_else(|| literal(v, 1, true).s),
             _ if v == 0 => "0".to_string(),
             _ => pointer_value(self, v, t),
         }
+    }
+
+    /// Values with names, from the program or from a library.
+    fn list(&self, name: &str) -> Option<&NamedValues> {
+        let program = self.cx.program;
+        program.symbols.lists.get(name).or_else(|| program.pack.named_values(name))
+    }
+
+    /// The name of a value, or the names of its bits.
+    fn named_value(&self, v: u64, list: &str, size: u8) -> Option<Text> {
+        let values = self.list(list)?;
+        let v = v & mask(size);
+        let (s, precedence) = match values.name(v) {
+            Some(name) => (name.to_string(), ATOM),
+            None => {
+                let bits = values.bits(v)?;
+                (bits.join(" | "), if bits.len() > 1 { 5 } else { ATOM })
+            }
+        };
+        Some(Text { constant: Some(v), ..Text::new(s, precedence, int(size, true)) })
     }
 
     /// Address of a described part of a global variable.
@@ -404,6 +425,14 @@ fn operator_precedence(symbol: &str) -> u8 {
     }
 }
 
+/// A type whose values have names, as a number and the name of its list.
+fn apart(t: CType) -> (CType, Option<String>) {
+    match t {
+        CType::Listed(list, size, signed) => (CType::Int(size, signed), Some(list)),
+        t => (t, None),
+    }
+}
+
 /// A piece of C text with what is needed to combine it safely.
 #[derive(Clone)]
 struct Text {
@@ -413,11 +442,28 @@ struct Text {
     /// False when bits above the size of `t` may be wrong, as in `a + b` on bytes.
     exact: bool,
     constant: Option<u64>,
+    /// The list that names the values of this number.
+    list: Option<String>,
 }
 
 impl Text {
     fn new(s: impl Into<String>, precedence: u8, t: CType) -> Text {
-        Text { s: s.into(), precedence, t, exact: true, constant: None }
+        let (t, list) = apart(t);
+        Text { s: s.into(), precedence, t, exact: true, constant: None, list }
+    }
+
+    /// The same text with another type.
+    fn typed(self, t: CType) -> Text {
+        let (t, list) = apart(t);
+        Text { t, list, ..self }
+    }
+
+    /// The type of a place, with its list of names.
+    fn whole_type(&self) -> CType {
+        match (&self.t, &self.list) {
+            (CType::Int(size, signed), Some(list)) => CType::Listed(list.clone(), *size, *signed),
+            (t, _) => t.clone(),
+        }
     }
 
     /// The text, in parentheses when the context binds tighter.
@@ -426,7 +472,8 @@ impl Text {
     }
 
     fn cast(self, t: CType) -> Text {
-        Text::new(format!("({}){}", t.name(), self.at(UNARY)), UNARY, t)
+        let list = self.list.clone().filter(|_| matches!(t, CType::Int(..)));
+        Text { list, ..Text::new(format!("({}){}", t.name(), self.at(UNARY)), UNARY, t) }
     }
 }
 
@@ -458,7 +505,7 @@ fn literal(v: u64, size: u8, signed: bool) -> Text {
         }
     };
     let precedence = if s.starts_with('-') { UNARY } else { ATOM };
-    Text { s, precedence, t: int(size, signed), exact: true, constant: Some(v & mask(size)) }
+    Text { s, precedence, t: int(size, signed), exact: true, constant: Some(v & mask(size)), list: None }
 }
 
 /// The text that a number is, when code handles several letters at once.
@@ -674,6 +721,8 @@ impl Printer<'_> {
                 Bin::Or => {
                     let (place, low) = field(c?)?;
                     let v = if place.t.is_signed() { "-1".to_string() } else { (c? >> low).to_string() };
+                    let named = place.list.as_deref().and_then(|list| self.files.named_value(c? >> low, list, place.t.size(self.word())));
+                    let v = named.map_or(v, |n| n.s);
                     Some(format!("{} = {v};", place.s))
                 }
                 Bin::And => Some(format!("{} = 0;", field(!c?)?.0.s)),
@@ -693,7 +742,8 @@ impl Printer<'_> {
             let count = mask.count_ones();
             let negative = place.t.is_signed() && c >> low >> (count - 1) == 1;
             let v = if negative { (c >> low) as i64 - (1 << count) } else { (c >> low) as i64 };
-            return (c & !mask == 0).then(|| format!("{} = {v};", place.s));
+            let named = place.list.as_deref().and_then(|list| self.files.named_value(v as u64, list, place.t.size(self.word())));
+            return (c & !mask == 0).then(|| format!("{} = {};", place.s, named.map_or(v.to_string(), |n| n.s)));
         }
         if possible_bits(new) & all & !mask != 0 {
             return None;
@@ -948,6 +998,10 @@ impl Printer<'_> {
         if let (CType::Truth(_), Some((value, _))) = (target, super::simplify::truth(e)) {
             return Text { t: target.clone(), ..self.condition(&value) };
         }
+        if let (CType::Listed(..), Expr::Select(c, a, b, _)) = (target, e) {
+            let (c, a, b) = (self.condition(c), self.assigned(a, target), self.assigned(b, target));
+            return Text::new(format!("{} ? {} : {}", c.at(TERNARY + 1), a.at(TERNARY + 1), b.at(TERNARY)), TERNARY, target.clone());
+        }
         let inner = match e {
             // Assignments extend and truncate by themselves.
             Expr::Cast(Cast::Sext, from, _, x) if !target.is_pointer() => self.typed_int(x, *from, true),
@@ -976,6 +1030,10 @@ impl Printer<'_> {
     }
 
     fn convert(&self, t: Text, target: &CType) -> Text {
+        if let CType::Listed(list, size, signed) = target {
+            let named = t.constant.and_then(|v| self.files.named_value(v, list, *size));
+            return named.unwrap_or_else(|| self.convert(t, &int(*size, *signed)));
+        }
         if t.t == *target {
             return t;
         }
@@ -1275,7 +1333,8 @@ impl Printer<'_> {
                 _ => y,
             };
             let (kind, stays) = (x.t.clone(), x.t.is_signed() == y.t.is_signed());
-            let t = arithmetic(s, p, x, y);
+            let list = x.list.clone().filter(|_| y.constant.is_some() || y.list == x.list);
+            let t = Text { list, ..arithmetic(s, p, x, y) };
             if size < 4 && stays { Text { exact: true, t: kind, ..t } } else { t }
         };
         if let (Bin::And, true) = (op, self.files.cx.symbols()) {
@@ -1291,7 +1350,8 @@ impl Printer<'_> {
             let field = mask.as_const().filter(|m| c & !m == 0).and_then(|mask| self.bit_field(x, mask));
             if let Some((t, low)) = field.filter(|f| !f.0.t.is_signed()) {
                 let s = if op == Bin::Eq { "==" } else { "!=" };
-                return self.binary(s, 7, t, literal(c >> low, 4, true), truth);
+                let named = t.list.as_deref().and_then(|list| self.files.named_value(c >> low, list, t.t.size(self.word())));
+                return self.binary(s, 7, t, named.unwrap_or_else(|| literal(c >> low, 4, true)), truth);
             }
         }
         match op {
@@ -1315,7 +1375,12 @@ impl Printer<'_> {
                     }
                     _ => self.sized_int(b, size),
                 };
-                bitwise(s, p, self.sized_int(a, size), y)
+                let x = self.sized_int(a, size);
+                let y = match (&x.list, y.constant) {
+                    (Some(list), Some(c)) => self.named_bits(c, list, size).unwrap_or(y),
+                    _ => y,
+                };
+                bitwise(s, p, x, y)
             }
             Bin::UDiv | Bin::URem | Bin::SDiv | Bin::SRem => {
                 let signed = matches!(op, Bin::SDiv | Bin::SRem);
@@ -1383,7 +1448,10 @@ impl Printer<'_> {
                     if x.t.size(self.word()) != size || x.t.is_pointer() {
                         x = self.to_int(x, size, signed);
                     }
-                    y = self.with_letters(literal(c, size, signed), size);
+                    // No bit of a mask is not a value.
+                    let list = x.list.as_deref().filter(|_| c != 0 || x.precedence != 7);
+                    let named = list.and_then(|list| self.files.named_value(c, list, size));
+                    y = named.unwrap_or_else(|| self.with_letters(literal(c, size, signed), size));
                 } else {
                     // Values smaller than `int` compare after sign extension.
                     let signed = x.t.is_signed() || size >= 4;
@@ -1403,6 +1471,7 @@ impl Printer<'_> {
                 }
                 let y = match (&x.t, y.constant) {
                     (CType::Char, Some(c)) => character(c).map_or(y, |c| Text::new(c, ATOM, CType::Char)),
+                    (_, Some(c)) => x.list.as_deref().and_then(|list| self.files.named_value(c, list, size)).unwrap_or(y),
                     _ => y,
                 };
                 self.binary(if strict { "<" } else { "<=" }, 8, x, y, truth)
@@ -1462,6 +1531,17 @@ impl Printer<'_> {
                 Text::new(format!("{} {s} {}", side(&x), side(&y)), p, truth)
             }
         }
+    }
+
+    /// The names of the bits of a mask, or of those that it clears.
+    fn named_bits(&self, c: u64, list: &str, size: u8) -> Option<Text> {
+        let values = self.files.list(list)?;
+        if values.bits(c & mask(size)).is_some() {
+            return self.files.named_value(c, list, size);
+        }
+        values.bits(!c & mask(size))?;
+        let cleared = self.files.named_value(!c, list, size)?;
+        Some(Text { constant: Some(c & mask(size)), ..Text::new(format!("~{}", cleared.at(UNARY)), UNARY, int(size, true)) })
     }
 
     fn conversion(&self, kind: Cast, from: u8, to: u8, x: &Expr) -> Text {
@@ -1678,7 +1758,7 @@ impl Printer<'_> {
         let part = first.filter(|_| c.size > 0).and_then(|g| whole(&program.symbols.records, &g.t)).map_or(String::new(), |p| format!(".{}", p[0]));
         let text = Text::new(format!("{callee}({}){part}", args.join(", ")), POSTFIX, result.clone());
         let (result, text) = match &c.result {
-            Some(t) => (t.clone(), Text { t: t.clone(), ..text }),
+            Some(t) => (t.clone(), text.typed(t.clone())),
             None => (result, text),
         };
         // A result read with another size than declared.
@@ -1716,6 +1796,12 @@ impl Printer<'_> {
                     (Callee::Pointer(_), _) => self.files.cx.virtual_parameter(c.site, i, &self.files.shared),
                     _ => None,
                 };
+                if let (Some(v), Callee::Import(name), Some(CType::Pointer(_) | CType::Function)) = (a.as_const(), &c.callee, &known) {
+                    let program = self.files.cx.program;
+                    if let Some(name) = program.pack.named_address(name, i, v, &program.image) {
+                        return name.to_string();
+                    }
+                }
                 let text = match known {
                     Some(t) if i < fixed => self.assigned(a, &t),
                     // Arguments after `...` keep the size of their own type.
@@ -2166,7 +2252,7 @@ impl Printer<'_> {
                 if let (Some(c), 4 | 8) = (value.as_const(), *size) {
                     let place = self.known_place(addr, *size, true);
                     if let Some(place) = place.filter(|_| self.known_place(addr, *size, false).is_none()) {
-                        return format!("{} = {};", place.s, self.files.constant(c, &place.t));
+                        return format!("{} = {};", place.s, self.files.constant(c, &place.whole_type()));
                     }
                 }
                 if let Some(s) = self.bit_store(addr, *size, value) {
@@ -2176,7 +2262,7 @@ impl Printer<'_> {
                 let place = self.place(addr, *size, float);
                 let old = Expr::Load { addr: Box::new(addr.clone()), size: *size, float };
                 self.update(&place, &old, value).unwrap_or_else(|| {
-                    format!("{} = {};", place.s, self.assigned(value, &place.t).s)
+                    format!("{} = {};", place.s, self.assigned(value, &place.whole_type()).s)
                 })
             }
             // Nothing uses the result.
@@ -2222,7 +2308,12 @@ impl Printer<'_> {
     fn assignment(&self, v: VarId, e: &Expr) -> String {
         let place = self.expr(&Expr::Var(v));
         self.update(&place, &Expr::Var(v), e)
-            .unwrap_or_else(|| format!("{} = {};", place.s, self.assigned(e, &place.t).s))
+            .unwrap_or_else(|| format!("{} = {};", place.s, self.assigned(e, &place.whole_type()).s))
+    }
+
+    /// The names of the bits that an assignment changes.
+    fn update_bits(&self, place: &Text, b: &Expr, size: u8) -> Option<Text> {
+        self.named_bits(b.as_const()?, place.list.as_deref()?, size)
     }
 
     /// `x = x + 1` as `x++`, and similar.
@@ -2267,6 +2358,7 @@ impl Printer<'_> {
         };
         let right = match op {
             _ if float => self.float(b, *size),
+            Bin::And | Bin::Or | Bin::Xor if place.list.is_some() && self.update_bits(place, b, *size).is_some() => self.update_bits(place, b, *size)?,
             Bin::And | Bin::Or | Bin::Xor => match self.operation(value, *op, *size, a, b) {
                 // Reuse the hexadecimal form of masks.
                 _ if b.as_const().is_some_and(|c| c > 9) => {
@@ -2281,7 +2373,7 @@ impl Printer<'_> {
                 Text::new(count, ATOM, int(4, true))
             }
             Bin::SDiv | Bin::SRem | Bin::UDiv | Bin::URem => self.typed_int(b, *size, signed),
-            _ => self.assigned(b, &place.t),
+            _ => self.assigned(b, &place.whole_type().plain()),
         };
         Some(format!("{} {s} {};", place.s, right.s))
     }
@@ -2372,6 +2464,7 @@ impl Printer<'_> {
                 Node::Switch(e, cases, from) => {
                     let subject = self.exact(e);
                     let size = self.body.func.size_of(e);
+                    let listed = subject.t.size(self.word());
                     let letters = subject.t == CType::Char
                         || cases.iter().flat_map(|c| &c.values).all(|v| (0x20..0x7f).contains(v))
                             && cases.iter().flat_map(|c| &c.values).any(|v| (0x41..0x7b).contains(v));
@@ -2379,7 +2472,8 @@ impl Printer<'_> {
                     let _ = writeln!(out, "{}{pad}switch ({}) {{", mark(from), subject.s);
                     for c in cases {
                         for v in &c.values {
-                            let text = character(*v as u64).filter(|_| letters);
+                            let named = subject.list.as_deref().and_then(|list| self.files.named_value(*v as u64, list, listed));
+                            let text = named.map(|n| n.s).or_else(|| character(*v as u64).filter(|_| letters));
                             let text = text.unwrap_or_else(|| literal(*v as u64, size.max(4), true).s);
                             let _ = writeln!(out, "{pad}case {text}:");
                         }

@@ -10,6 +10,8 @@ use crate::x64::{Insn, Mem, Operand, RegClass, RAX, RCX, RDI, RDX, RSP};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+pub mod constants;
+
 pub struct CPack;
 
 /// Standard library and system functions, grouped by header.
@@ -402,6 +404,7 @@ impl LanguagePack for CPack {
         let text = if short { text.replace("wchar_t", "unsigned short") } else { text.to_string() };
         let mut p = parse_prototype(&text, image.abi)?;
         p.name = plain.to_string();
+        constants::apply(&mut p, image);
         Some(p)
     }
 

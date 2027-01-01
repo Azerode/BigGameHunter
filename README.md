@@ -84,7 +84,9 @@ bgh project new app.exe --out app.bgh    keep names, types and comments in a fil
 
 `bgh identify` also tells the compiler, when it left its name, and whether the file was packed or protected, with UPX, ASPack, VMProtect or others. The source of such a program is mostly that of the code that unpacks it, so every command and the window say so. For .NET programs, it tells when the names were scrambled.
 
-When a program comes with debugging symbols, the C uses its real names, types and structures. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused. For .NET programs, they give the names of the local variables.
+When a program comes with debugging symbols, the C uses its real names, types, structures and enumerations. BigGameHunter reads DWARF and PDB, inside the program or in a file next to it (`app.pdb`, `app.debug`). `--symbols FILE` gives another place. Symbols of another version of the program are refused. For .NET programs, they give the names of the local variables.
+
+With or without symbols, the numbers that common functions of Windows and Linux receive have their name, as in `CreateFileA(a1, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)`.
 
 A VB6 program does not contain the names of what it calls in the controls and libraries of other makers. BigGameHunter knows the most common ones, and reads the others from their own files: put the `.ocx`, `.dll`, `.tlb` or `.olb` next to the program, or give one with `--symbols FILE`.
 

@@ -465,7 +465,7 @@ impl Inference<'_> {
                         }
                     }
                     CType::Pointer(_) => {}
-                    CType::Function | CType::Value(_) | CType::Truth(_) => var.declared = var.declared.take().or_else(|| Some(t.clone())),
+                    CType::Function | CType::Value(_) | CType::Truth(_) | CType::Listed(..) => var.declared = var.declared.take().or_else(|| Some(t.clone())),
                     CType::Int(_, signed) => var.signed += if *signed { 1 } else { -1 },
                     CType::Char => var.signed += 1,
                     _ => {}
