@@ -24,7 +24,7 @@ Priorities:
 - [ ] **P2** Recognition of other versions of the C library than those included (GNU 2.27, 2.31, 2.35 and 2.39, musl, MinGW), and of libraries compiled with other options
 - [ ] **P2** Names of the local variables that an optimised program keeps in registers. Symbols give the others
 - [ ] **P2** Calls through a pointer on x86: the stack tells their arguments, and about 1 in 7 of those of the Windows programs tried still shows none
-- [ ] **P3** Calls through a pointer on x64 and ARM64: about 6% have an argument too few or too many, mostly one that the function only passes on. Floating-point arguments are not shown, and the pointers in structures and global variables are declared without their parameters
+- [ ] **P3** Calls through a pointer on x64 and ARM64: about 8% have an argument too few or too many, mostly one that the function only passes on. Floating-point arguments are not shown, and the pointers in structures and global variables are declared without their parameters
 - [ ] **P3** Constants by name: about 400 functions of Windows and Linux have them. Some numbers stay: the messages that dialog procedures receive and the keys of `WM_KEYDOWN`
 - [ ] **P3** Enumerations by name: without symbols, a function that gives back a value of a list does not say so, two comparisons that the compiler made one (`a1 - 1 <= 1`) keep their numbers, and so do values that the source keeps in an `int`
 - [ ] **P3** Functions of Linux: about 1,800 of the GNU C library are declared, with their structures for x86, x64 and ARM64. Those of musl that are not the same, and other libraries such as libcurl or zlib, are not. `struct sockaddr` only becomes a `struct sockaddr_in` on the stack, and on Linux
