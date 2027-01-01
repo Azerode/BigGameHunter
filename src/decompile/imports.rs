@@ -72,6 +72,8 @@ struct State<'a> {
     level: Option<i64>,
     /// Registers that no longer have the value of the caller.
     changed: u32,
+    /// The function keeps the room of its arguments all along.
+    keeps_room: bool,
 }
 
 /// Registers of 32-bit programs that a function has to restore.
@@ -250,7 +252,7 @@ impl<'a> State<'a> {
                 };
                 let removed = match site.and_then(|s| s.slots(word)) {
                     Some(slots) => bytes * slots as i64,
-                    None => stackargs::cleanup(cx, source, i, i.target(), import).removed,
+                    None => stackargs::cleanup(cx, source, self.keeps_room, i, i.target(), import).removed,
                 };
                 self.move_stack(removed);
                 for r in clobbered(cx.program.image.abi).into_iter().filter(|&r| r < VECTOR) {
@@ -386,7 +388,7 @@ impl<'a> State<'a> {
                     if import.is_none() && i.target().is_none() {
                         break;
                     }
-                    depth -= stackargs::cleanup(cx, source, i, i.target(), import).removed / self.word;
+                    depth -= stackargs::cleanup(cx, source, self.keeps_room, i, i.target(), import).removed / self.word;
                 }
                 // Nothing is wrong with the result.
                 ("j", _) if i.cond == Some(GREATER_OR_EQUAL) => at = i.target()?,
@@ -543,7 +545,7 @@ pub fn through_pointers(cx: &Context, source: &Function) -> Calls {
     if !source.instructions().any(indirect) || objects.is_none() && !source.instructions().any(|i| i.word != 0 || loads(i)) {
         return out;
     }
-    let mut entry = State { held: [None; 32], stack: [None; 32], slots: BTreeMap::new(), created: BTreeMap::new(), addresses: Addresses::default(), word: i64::from(word), objects: objects.is_some(), level: None, changed: 0 };
+    let mut entry = State { held: [None; 32], stack: [None; 32], slots: BTreeMap::new(), created: BTreeMap::new(), addresses: Addresses::default(), word: i64::from(word), objects: objects.is_some(), level: None, changed: 0, keeps_room: stackargs::keeps_room(cx, source) };
     entry.stack[usize::from(RSP)] = Some(0);
     if let Some((objects, f)) = objects.and_then(|o| Some((o, o.functions.get(&source.addr)?))) {
         let given = f.class.into_iter().chain(f.params.iter().map_while(|p| objects.of_type(&p.1)));

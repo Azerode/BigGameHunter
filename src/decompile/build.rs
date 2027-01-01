@@ -56,7 +56,7 @@ pub fn build(source: &Function, cx: &Context, whole: &[StackObject]) -> Built {
         // A loop can go back to the first instruction.
         func.blocks[0].stmts.splice(0..0, known);
     }
-    let frame = resolve_stack(cx, &mut func, &mut stack_calls);
+    let frame = resolve_stack(cx, source, &mut func, &mut stack_calls);
     super::later::settle(cx, &mut func);
     let locals = named_slots(cx, source.addr, frame);
     start_at_arrays(&mut func, &locals);
@@ -693,6 +693,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let listed = listed(cx, source);
     let registers = if abi == Abi::X86 || abi.own().is_some() || on_stack { &[][..] } else { int_registers(abi) };
     let mut events: Vec<Vec<Event>> = Vec::new();
+    let keeps = stackargs::keeps_room(cx, source);
     let room = if abi == Abi::X86 { makes_room(source) } else { pushes_rax(source) };
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
@@ -746,7 +747,9 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             waiting::events(&lifter.stmts[first..], registers, &mut done);
             let mut call = |lifter: &mut Lifter, target: Option<u64>, pointer: Option<Expr>, tail: bool| {
                 let (callee, mut signature, name) = resolve_callee(cx, insn, target, pointer);
-                let cleanup = stackargs::cleanup(cx, source, insn, target.or_else(|| cx.shown_by(cx.family(insn.addr)?)), name.as_deref());
+                let cleanup = stackargs::cleanup(cx, source, keeps, insn, target.or_else(|| cx.shown_by(cx.family(insn.addr)?)), name.as_deref());
+                // Nothing follows a jump, so nothing tells what it gives.
+                let passes = tail && abi == Abi::X86 && target.is_none() && signature.is_none();
                 let on_x87 = depths.results.contains(&insn.addr);
                 // The register that has the address of a check does not count either.
                 let check = source.guarded.get(&insn.addr).map_or(&[][..], |g| &g.written.operands);
@@ -808,7 +811,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let result = lifter.func.new_var(size, Origin::Temp);
                 lifter.func.vars[result].float = float;
                 // Results come after the parameters.
-                let limit = cleanup.limit.or_else(|| stacked.and_then(|s| s.first()).map(|r| usize::from(r.at) / usize::from(abi.word())));
+                let limit = cleanup.limit.filter(|_| !passes).or_else(|| stacked.and_then(|s| s.first()).map(|r| usize::from(r.at) / usize::from(abi.word())));
                 pending.push(PendingCall { block: id, stmt: lifter.stmts.len(), signature, name, prepared, free, tail, limit, exact: cleanup.removed > 0 });
                 lifter.stmts.push(if returns == Returns::Nothing {
                     Stmt::Eval(call, Origins::default())
@@ -1476,7 +1479,52 @@ fn computed(e: &Expr, state: &State, written: &BTreeMap<VarId, Origins>, got: Op
     });
 }
 
-fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> [Option<i64>; 3] {
+/// A function that ends in a jump through a pointer leaves its own parameters
+/// to the other function, on x86 in the memory where it received them. When the
+/// called function removes its arguments, both have the same number. Otherwise
+/// the other function can have fewer, and only those written for it are certain.
+fn pass_parameters(cx: &Context, func: &Func, removes: bool, inputs: &[Option<State>], pending: &mut [PendingCall]) {
+    let abi = cx.program.image.abi;
+    let waits = |p: &PendingCall| p.tail && p.signature.is_none() && p.limit.is_none();
+    if abi != Abi::X86 || !pending.iter().any(waits) {
+        return;
+    }
+    let word = func.word;
+    let first = entry_stack(abi) + i64::from(word);
+    let slot = |addr: &Expr, state: &State| match evaluate(addr, state, word) {
+        Some(Known::Stack(k)) if k >= first => Some((k - first) / i64::from(word)).filter(|n| *n < MOST_PASSED),
+        _ => None,
+    };
+    let (mut count, mut stored) = (0, BTreeSet::new());
+    for (b, input) in func.blocks.iter().zip(inputs) {
+        let Some(mut state) = input.clone() else { continue };
+        state.vars.resize(func.vars.len(), None);
+        for s in &b.stmts {
+            for e in s.exprs() {
+                e.visit(&mut |e| {
+                    if let Expr::Load { addr, .. } = e {
+                        count = slot(addr, &state).map_or(count, |n| count.max(n + 1));
+                    }
+                });
+            }
+            if let Stmt::Store { addr, .. } = s {
+                stored.extend(slot(addr, &state));
+            }
+            state.apply(s, word);
+        }
+    }
+    let written = (0..).take_while(|n| stored.contains(n)).count();
+    let count = if written > 0 && !removes { written } else { written.max(count as usize) };
+    for p in pending.iter_mut().filter(|p| waits(p)) {
+        p.limit = Some(count);
+        p.exact = true;
+    }
+}
+
+/// Further than that, it is not a parameter.
+const MOST_PASSED: i64 = 32;
+
+fn resolve_stack(cx: &Context, source: &Function, func: &mut Func, pending: &mut [PendingCall]) -> [Option<i64>; 3] {
     let word = func.word;
     let count = func.vars.len();
     let got = cx.program.image.got;
@@ -1492,6 +1540,8 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
     let described = cx.program.symbols.functions.get(&func.addr).is_some_and(|f| !f.locals.is_empty());
     let frame = if described { frame_registers(func, abi, &inputs) } else { [None; 3] };
     let on_stack = abi == Abi::X86 || !cx.program.image.told.returned.is_empty();
+    let removes = cx.program.image.format == Format::Pe && !source.instructions().any(|i| i.name == "ret" && i.operands.is_empty());
+    pass_parameters(cx, func, removes, &inputs, pending);
     for b in 0..func.blocks.len() {
         let mut state = inputs[b].clone().unwrap_or_default();
         state.vars.resize(count, None);
@@ -1506,7 +1556,7 @@ fn resolve_stack(cx: &Context, func: &mut Func, pending: &mut [PendingCall]) -> 
             if let Some(p) = pending.iter_mut().find(|p| p.block == b && p.stmt == i) {
                 let (Stmt::Assign(_, Expr::Call(call), _) | Stmt::Eval(Expr::Call(call), _)) = s else { continue };
                 if on_stack && p.signature.is_none() {
-                    prepare_stack(p, &outgoing, &state, func.loose, word);
+                    prepare_stack(p, &outgoing, &state, word);
                 }
                 fill_arguments(cx, abi, call, p, &state, &outgoing);
                 call.args.iter().for_each(|a| computed(a, &state, &written, got, &mut from));
@@ -1622,7 +1672,7 @@ fn substitute(e: &mut Expr, state: &State, word: u8, got: Option<u64>) {
 
 /// Decides which values written to the stack are arguments of a call to a
 /// function nothing is known about.
-fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State, loose: bool, word: u8) {
+fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State, word: u8) {
     let Some(Known::Stack(top)) = state[RSP as usize] else { return };
     let top = top + if p.tail { i64::from(word) } else { 0 };
     let mut slot = 0;
@@ -1633,7 +1683,7 @@ fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State, loose:
         slot += usize::from(size.div_ceil(word));
     }
     // The code can check something between two arguments.
-    let missing = p.limit.filter(|_| loose && p.exact).unwrap_or(0).saturating_sub(slot);
+    let missing = p.limit.filter(|_| p.exact).unwrap_or(0).saturating_sub(slot);
     params.extend((slot..slot + missing).map(|n| Param { place: Place::Stack(n), size: word, float: false, extent: None }));
     p.signature = Some(Signature { params, ..Signature::default() });
 }
