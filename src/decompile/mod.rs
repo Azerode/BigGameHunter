@@ -284,7 +284,9 @@ impl Context<'_> {
             },
             None => build::called_import(self, call),
         };
-        Some(self.program.pack.prototype(&import?, &self.program.image)?.result.is_float())
+        let result = self.program.pack.prototype(&import?, &self.program.image)?.result;
+        // On x64, other numbers are in the vector registers.
+        Some(if self.program.image.abi == Abi::X86 { result.is_float() } else { matches!(result, CType::Named(n) if n == "long double") })
     }
 
     /// Bytes a called function accesses through one of its pointer arguments.
@@ -373,6 +375,12 @@ struct Leaves {
     size: Option<u8>,
     /// The value is the result of a computation with floating point numbers.
     computed: bool,
+    /// Every way to the end sets the register, and for nothing else.
+    sure: bool,
+    /// One way to the end leaves what the register held for something else.
+    lost: bool,
+    /// One way to the end gives a constant that serves for nothing else.
+    constant: bool,
     calls: Vec<u64>,
 }
 
@@ -445,7 +453,7 @@ impl<'a> Decompiler<'a> {
             cx.changes = build::changed_registers(program, &order);
         }
         cx.asked = several::asked(&cx);
-        if program.image.abi == Abi::X86 {
+        if !program.image.abi.is_arm64() {
             for addr in &order {
                 let returns = x87::depths(&program.functions[addr], &cx).returns;
                 cx.x87_results.insert(*addr, returns);
@@ -457,7 +465,7 @@ impl<'a> Decompiler<'a> {
             let read = |addr| {
                 let (_, f) = analyse(&program.functions[&addr], &cx, None, None, &[]);
                 let signature = cx.described(addr, &f).unwrap_or_else(|| {
-                    Signature { params: cx.received_with(addr, &f), returns: Some(own_result(&f)), variadic: f.variadic, more: None, prototype: None }
+                    Signature { params: cx.received_with(addr, &f), returns: Some(if in_doubt(&f) { Returns::Unknown } else { own_result(&f) }), variadic: f.variadic, more: None, prototype: None }
                 });
                 (signature, f)
             };
@@ -1160,26 +1168,37 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
     }
     let mut out = Leaves::default();
     let mut constant = false;
-    let mut certain = true;
+    let (mut certain, mut sure) = (true, true);
+    // What the function received there, and whether it does something with it.
+    let (mut untouched, mut read) = (false, false);
     let mut seen: BTreeSet<VarId> = BTreeSet::new();
+    let guarded = |e: &Expr| e.any(&mut |e| matches!(e, Expr::Unknown(..)));
     let is_left = |e: &Expr| matches!(e, Expr::Unknown(_, tag) if tag & NO_RESULT != 0 && tag & HIGH_HALF == 0);
     while let Some(e) = queue.pop() {
         let Expr::Var(v) = e else {
             out.left |= is_left(e);
+            sure &= e.as_const().is_some();
+            out.lost |= matches!(e, Expr::Unknown(..));
             continue;
         };
         if !seen.insert(*v) {
             continue;
         }
         if let Some(p) = phi.get(v) {
+            read |= other_use.contains(v);
             queue.extend(p.args.iter().map(|a| &a.1));
             continue;
         }
         let Some(Stmt::Assign(_, value, _)) = definition.get(v) else {
             certain = false;
+            // The first parameter of some functions is in the same register.
+            out.lost |= which == 0;
+            untouched |= !other_use.contains(v);
             continue;
         };
+        out.lost |= matches!(value, Expr::Unknown(..));
         out.left |= is_left(value);
+        sure &= !guarded(value);
         let mut inner = value;
         while let Expr::Cast(_, _, _, x) = inner {
             inner = x;
@@ -1187,6 +1206,18 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
         if let Expr::Var(x) = inner {
             if let Some(&callee) = call_of.get(x) {
                 out.calls.push(callee);
+                continue;
+            }
+        }
+        // A copy is worth what it copies.
+        let mut copied = value;
+        while let Expr::Cast(_, _, _, x) = copied {
+            copied = x;
+        }
+        if let Some(Stmt::Assign(_, first, _)) = Some(copied).and_then(|c| if let Expr::Var(x) = c { definition.get(x) } else { None }) {
+            sure = false;
+            if guarded(first) {
+                certain = false;
                 continue;
             }
         }
@@ -1220,6 +1251,9 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
     if constant && out.size.is_none() {
         out.size = Some(4);
     }
+    out.lost |= untouched && !read;
+    out.constant = constant;
+    out.sure = sure && certain && out.size.is_some() && out.calls.is_empty();
     out
 }
 
@@ -1242,8 +1276,17 @@ fn is_upper_half(value: &Expr, definition: &BTreeMap<VarId, &Stmt>) -> bool {
     }
 }
 
+/// Whether both registers of results hold something at the end. What the callers
+/// read says which one is the result.
+fn in_doubt(f: &Facts) -> bool {
+    f.float_result.size.is_some() && (f.int_result.size.is_some() || f.float_result.lost)
+}
+
 fn own_result(f: &Facts) -> Returns {
     match (f.float_result.size, f.int_result.size) {
+        // What a number computed for something else leaves is no result.
+        (Some(_), Some(s)) if f.float_result.lost || f.int_result.sure && !f.float_result.sure => Returns::Int(s),
+        (Some(_), None) if f.float_result.lost => Returns::Unknown,
         (Some(s), _) => Returns::Float(s),
         (None, _) if f.wide_result => Returns::Int(8),
         (None, Some(s)) => Returns::Int(s),
@@ -1273,7 +1316,15 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
         let count = read.entry(*callee).or_default();
         *if matches!(kind, Returns::Float(_)) { &mut count.1 } else { &mut count.0 } += 1;
     }
+    for (callee, f) in facts.iter().filter(|f| in_doubt(f.1)) {
+        let (int, float) = read.get(callee).copied().unwrap_or_default();
+        let own = if int > float { f.int_result.size.map(Returns::Int) } else { f.float_result.size.map(Returns::Float) };
+        if let Some(own) = own.filter(|_| int != float) {
+            out.insert(*callee, own);
+        }
+    }
     let integer = |callee: &u64| read[callee].0 >= 4 && read[callee].0 > 4 * read[callee].1;
+    let surely = |callee: &u64| facts[callee].int_result.sure && read[callee].0 >= read[callee].1;
     for f in facts.values() {
         for (callee, kind) in &f.used_results {
             if let Some(r) = out.get_mut(callee) {
@@ -1286,7 +1337,7 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
                         *r = Returns::Int(facts[callee].int_result.size.unwrap_or(0).max(widest[callee]));
                     }
                     (Returns::Float(_), _) => {}
-                    (_, k @ Returns::Float(_)) if !integer(callee) => *r = k,
+                    (_, k @ Returns::Float(_)) if !integer(callee) && !surely(callee) => *r = k,
                     _ => {}
                 }
             }
@@ -1317,7 +1368,9 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
         }
     }
     for (addr, r) in &mut out {
-        let left = facts[addr].int_result.left && matches!(r, Returns::Int(_)) && !widest.contains_key(addr);
+        // A way to the end without a result says the same, unless others show one.
+        let int = &facts[addr].int_result;
+        let left = (int.left || int.lost && !int.constant) && matches!(r, Returns::Int(_)) && !widest.contains_key(addr);
         if *r == Returns::Unknown || left {
             *r = Returns::Nothing;
         }
@@ -1356,7 +1409,10 @@ fn used_results(cx: &Context, func: &Func) -> Vec<(u64, Returns)> {
     let mut look = |e: &Expr, result: &BTreeMap<VarId, Vec<u64>>, top: bool| {
         e.visit(&mut |x| match x {
             Expr::Var(v) => {
-                out.extend(result.get(v).into_iter().flatten().map(|a| (*a, Returns::Int(func.vars[*v].size))));
+                let called = result.get(v);
+                let v = &func.vars[*v];
+                let kind = if v.float { Returns::Float(v.size) } else { Returns::Int(v.size) };
+                out.extend(called.into_iter().flatten().map(|a| (*a, kind)));
             }
             Expr::Call(c) if !(top && std::ptr::eq(x, e)) => {
                 let kind = if c.float { Returns::Float(c.size) } else { Returns::Int(c.size) };

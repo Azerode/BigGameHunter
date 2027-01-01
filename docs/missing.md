@@ -230,3 +230,11 @@ A small pack, made as an example for the guide. Names, constant texts and the st
 
 - [ ] **P2** Language packs added as files, without building the application again. The [guide](packs.md) explains how to add one to the source
 - [ ] **P3** Other languages, such as Delphi, Swift, Nim or D: their programs are shown as plain C
+
+## Ideas for afterwards
+
+New features, to start once all the points above are done.
+
+- [ ] Comparison of two versions of one program: which functions are new, gone or changed, with both sources side by side
+- [ ] Suggested names for functions and variables, without any AI in the application: from the texts that a function shows, the files that it opens and the functions of the system that it calls
+- [ ] Names from an AI outside the application: the parts made for an AI go out, but a list of names cannot come back to be checked and added to the project
