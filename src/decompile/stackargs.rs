@@ -26,7 +26,7 @@ pub struct Cleanup {
 /// Bytes a function removes from the stack when it returns, when it tells.
 fn removed_by(cx: &Context, f: &Function, depth: u32) -> Option<i64> {
     if let Some(import) = &f.forwards {
-        return windows_function(import);
+        return system_function(cx.program, import);
     }
     let bytes = |i: &Insn| if let Some(Operand::Imm(n)) = i.operands.first() { *n } else { 0 };
     if let Some(n) = f.instructions().filter(|i| i.name == "ret").map(bytes).max() {
@@ -38,7 +38,7 @@ fn removed_by(cx: &Context, f: &Function, depth: u32) -> Option<i64> {
     match last.target() {
         Some(t) if depth > 0 => removed_by(cx, cx.program.functions.get(&t)?, depth - 1),
         Some(_) => None,
-        None => windows_function(&called_import(cx, last)?),
+        None => system_function(cx.program, &called_import(cx, last)?),
     }
 }
 
@@ -46,13 +46,19 @@ fn removed_by(cx: &Context, f: &Function, depth: u32) -> Option<i64> {
 /// tells.
 pub fn removed(program: &Program, target: &Target) -> Option<i64> {
     match target {
-        Target::Import(name) => program.pack.removed(name, &program.image).map(i64::from).or_else(|| windows_function(name)),
+        Target::Import(name) => program.pack.removed(name, &program.image).map(i64::from).or_else(|| system_function(program, name)),
         Target::Code(t) => {
             let returns = program.functions.get(t)?.instructions().filter(|i| i.name == "ret");
             returns.map(|i| if let Some(Operand::Imm(n)) = i.operands.first() { *n } else { 0 }).max()
         }
         Target::Unknown => None,
     }
+}
+
+/// The same for a function of the system. Linux has some with the names of
+/// Windows, such as `socket`, and they remove nothing.
+fn system_function(program: &Program, name: &str) -> Option<i64> {
+    windows_function(name).filter(|_| program.image.format == Format::Pe)
 }
 
 /// What an instruction adds to the stack pointer.

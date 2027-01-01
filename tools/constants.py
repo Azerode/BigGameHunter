@@ -283,6 +283,44 @@ LINUX = {
     "limit": "RLIMIT_CPU RLIMIT_FSIZE RLIMIT_DATA RLIMIT_STACK RLIMIT_CORE RLIMIT_RSS RLIMIT_NPROC RLIMIT_NOFILE RLIMIT_MEMLOCK RLIMIT_AS",
     "trace": "PTRACE_TRACEME PTRACE_PEEKTEXT PTRACE_PEEKDATA PTRACE_POKETEXT PTRACE_POKEDATA PTRACE_CONT PTRACE_KILL PTRACE_SINGLESTEP PTRACE_ATTACH PTRACE_DETACH PTRACE_SYSCALL",
     "process": "PR_SET_PDEATHSIG PR_SET_DUMPABLE PR_SET_KEEPCAPS PR_SET_NAME PR_GET_NAME PR_SET_SECCOMP PR_SET_NO_NEW_PRIVS",
+    "file|": "S_IFMT S_IFSOCK S_IFLNK S_IFREG S_IFBLK S_IFDIR S_IFCHR S_IFIFO S_ISUID S_ISGID S_ISVTX S_IRWXU S_IRWXG S_IRWXO S_IRUSR S_IWUSR S_IXUSR S_IRGRP S_IWGRP S_IXGRP S_IROTH S_IWOTH S_IXOTH",
+    "entry": "DT_UNKNOWN DT_FIFO DT_CHR DT_DIR DT_BLK DT_REG DT_LNK DT_SOCK DT_WHT",
+    "ready|": "POLLIN POLLPRI POLLOUT POLLERR POLLHUP POLLNVAL",
+    "watched|": "EPOLLIN EPOLLPRI EPOLLOUT EPOLLERR EPOLLHUP EPOLLRDHUP EPOLLONESHOT EPOLLET",
+    "action|": "SA_NOCLDSTOP SA_NOCLDWAIT SA_SIGINFO SA_ONSTACK SA_RESTART SA_NODEFER SA_RESETHAND",
+    "lookup|": "AI_PASSIVE AI_CANONNAME AI_NUMERICHOST AI_V4MAPPED AI_ALL AI_ADDRCONFIG AI_NUMERICSERV",
+    "name|": "NI_NUMERICHOST NI_NUMERICSERV NI_NOFQDN NI_NAMEREQD NI_DGRAM",
+    "input|": "IGNBRK BRKINT IGNPAR PARMRK INPCK ISTRIP INLCR IGNCR ICRNL IXON IXANY IXOFF IMAXBEL IUTF8",
+    "output|": "OPOST OLCUC ONLCR OCRNL ONOCR ONLRET",
+    "local|": "ISIG ICANON ECHO ECHOE ECHOK ECHONL NOFLSH TOSTOP ECHOCTL ECHOKE IEXTEN",
+    "terminal": "TCSANOW TCSADRAIN TCSAFLUSH",
+    "flush": "TCIFLUSH TCOFLUSH TCIOFLUSH",
+    "here": "AT_FDCWD",
+    "at|": "AT_SYMLINK_NOFOLLOW AT_SYMLINK_FOLLOW AT_EMPTY_PATH",
+    "remove": "AT_REMOVEDIR",
+    "regex|": "REG_EXTENDED REG_ICASE REG_NEWLINE REG_NOSUB",
+    "search|": "REG_NOTBOL REG_NOTEOL",
+    "glob|": "GLOB_ERR GLOB_MARK GLOB_NOSORT GLOB_DOOFFS GLOB_NOCHECK GLOB_APPEND GLOB_NOESCAPE GLOB_BRACE GLOB_TILDE",
+    "match|": "FNM_NOESCAPE FNM_PATHNAME FNM_PERIOD FNM_LEADING_DIR FNM_CASEFOLD",
+    "usage": "RUSAGE_SELF RUSAGE_CHILDREN",
+    "timer": "ITIMER_REAL ITIMER_VIRTUAL ITIMER_PROF",
+    "changes|": "IN_ACCESS IN_MODIFY IN_ATTRIB IN_CLOSE_WRITE IN_CLOSE_NOWRITE IN_OPEN IN_MOVED_FROM IN_MOVED_TO IN_CREATE IN_DELETE IN_DELETE_SELF IN_MOVE_SELF",
+}
+
+# The same as `FIELDS`, for Linux.
+LINUX_FIELDS = {
+    "file": "struct~stat.st_mode struct~stat64.st_mode struct~statx.stx_mode",
+    "entry": "struct~dirent.d_type struct~dirent64.d_type",
+    "ready": "struct~pollfd.events struct~pollfd.revents",
+    "watched": "struct~epoll_event.events",
+    "action": "struct~sigaction.sa_flags",
+    "family": "struct~sockaddr.sa_family struct~sockaddr_in.sin_family struct~sockaddr_in6.sin6_family struct~sockaddr_storage.ss_family struct~addrinfo.ai_family struct~hostent.h_addrtype",
+    "socket": "struct~addrinfo.ai_socktype",
+    "transport": "struct~addrinfo.ai_protocol",
+    "lookup": "struct~addrinfo.ai_flags",
+    "input": "struct~termios.c_iflag",
+    "output": "struct~termios.c_oflag",
+    "local": "struct~termios.c_lflag",
 }
 
 LINUX_USES = {
@@ -314,18 +352,32 @@ LINUX_USES = {
     "limit": "getrlimit:1 setrlimit:1 getrlimit64:1 setrlimit64:1",
     "trace": "ptrace:1",
     "process": "prctl:1",
+    "name": "getnameinfo:7",
+    "terminal": "tcsetattr:2",
+    "flush": "tcflush:2",
+    "here": "openat:1 openat64:1 fstatat:1 fstatat64:1 unlinkat:1 mkdirat:1 mkfifoat:1 mknodat:1 fchmodat:1 fchownat:1 faccessat:1 readlinkat:1 symlinkat:2 linkat:1 linkat:3 renameat:1 renameat:3 renameat2:1 renameat2:3 utimensat:1 futimesat:1 statx:1 name_to_handle_at:1",
+    "at": "fstatat:4 fstatat64:4 fchmodat:4 fchownat:5 faccessat:4 linkat:5 utimensat:4 statx:3",
+    "remove": "unlinkat:3",
+    "regex": "regcomp:3",
+    "search": "regexec:5",
+    "glob": "glob:2 glob64:2",
+    "match": "fnmatch:3",
+    "usage": "getrusage:1",
+    "timer": "setitimer:1 getitimer:1",
+    "changes": "inotify_add_watch:3",
 }
 
 OLD = {"GWL_WNDPROC": -4, "GWL_HINSTANCE": -6, "GWL_HWNDPARENT": -8, "GWL_USERDATA": -21}
 
 HEADERS = {
     "windows": ("x86_64-w64-mingw32-gcc", "winsock2 ws2tcpip windows tlhelp32 shlobj wininet wincrypt winsvc mmsystem shellapi".split()),
-    "linux": ("gcc", "fcntl unistd stdio signal locale syslog sched time dlfcn netinet/in sys/mman sys/socket sys/wait sys/epoll sys/file sys/resource sys/ptrace sys/prctl".split()),
+    "linux": ("gcc", "fcntl unistd stdio signal locale syslog sched time dlfcn netinet/in sys/mman sys/socket sys/wait sys/epoll sys/file sys/resource sys/ptrace sys/prctl sys/stat sys/time sys/inotify dirent poll netdb termios regex glob fnmatch".split()),
 }
 
 
-for name, fields in FIELDS.items():
-    WINDOWS_USES[name] = " ".join([WINDOWS_USES.get(name, ""), *(f"{f}:=" for f in fields.split())])
+for all_uses, all_fields in ((WINDOWS_USES, FIELDS), (LINUX_USES, LINUX_FIELDS)):
+    for name, fields in all_fields.items():
+        all_uses[name] = " ".join([all_uses.get(name, ""), *(f"{f}:=" for f in fields.split())])
 
 
 def values(system, names):

@@ -24,6 +24,7 @@ mod imports;
 pub mod ir;
 mod joined;
 mod lifetimes;
+mod kinds;
 mod later;
 mod made;
 mod lift;
@@ -487,10 +488,14 @@ impl<'a> Decompiler<'a> {
             }
         }
         let mut leftovers: BTreeSet<u64> = BTreeSet::new();
+        // Once a result is taken for a floating point number, its callers no
+        // longer show that they read an integer.
+        let as_integers = read_as_integers(&facts);
         for round in 0..2 {
             let mut returns = decide_returns(program, &facts);
             for addr in &leftovers {
-                returns.insert(*addr, facts[addr].int_result.size.map_or(Returns::Nothing, Returns::Int));
+                let size = facts[addr].int_result.size.or(as_integers.get(addr).copied());
+                returns.insert(*addr, size.map_or(Returns::Nothing, Returns::Int));
             }
             for (addr, s) in cx.signatures.iter().filter(|s| s.1.prototype.is_some()) {
                 returns.insert(*addr, s.returns.unwrap_or(Returns::Nothing));
@@ -527,7 +532,7 @@ impl<'a> Decompiler<'a> {
                     }
                     facts.insert(*addr, f);
                 }
-                leftovers = unread::drop_unread(&mut cx, &facts);
+                leftovers = unread::drop_unread(&mut cx, &facts, &decide_returns(program, &facts));
             }
         }
         let own: Vec<u64> = order.iter().copied().filter(|a| !program.functions[a].library).collect();
@@ -658,6 +663,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     }
     copied::find(cx, &mut body.objects, &mut body.func);
     shared::find(cx, &mut body.objects, &mut body.locals, &mut body.func);
+    kinds::find(cx, &body.objects, &mut body.locals, &body.func);
     zeroed::find(cx, &body.locals, &mut body.func);
     lists::find(cx, &body.locals, &body.params, &body.param_vars, &mut body.func);
     ssa::split_critical_edges(&mut body.func);
@@ -1157,7 +1163,8 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
     let mut phi: BTreeMap<VarId, &Phi> = BTreeMap::new();
     let mut other_use: BTreeSet<VarId> = BTreeSet::new();
     let mut call_of: BTreeMap<VarId, u64> = BTreeMap::new();
-    let mut queue: Vec<&Expr> = Vec::new();
+    // With whether something else uses a variable that the value went through.
+    let mut queue: Vec<(&Expr, bool)> = Vec::new();
     for b in &func.blocks {
         for p in &b.phis {
             phi.insert(p.var, p);
@@ -1178,7 +1185,7 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
             }
         }
         match &b.term {
-            Term::Return(values) => queue.extend(values.get(which)),
+            Term::Return(values) => queue.extend(values.get(which).map(|e| (e, false))),
             t => {
                 for e in t.exprs() {
                     e.visit(&mut |e| {
@@ -1193,31 +1200,30 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
     let mut out = Leaves::default();
     let mut constant = false;
     let (mut certain, mut sure) = (true, true);
-    // What the function received there, and whether it does something with it.
-    let (mut untouched, mut read) = (false, false);
-    let mut seen: BTreeSet<VarId> = BTreeSet::new();
+    let mut seen: BTreeSet<(VarId, bool)> = BTreeSet::new();
     let guarded = |e: &Expr| e.any(&mut |e| matches!(e, Expr::Unknown(..)));
     let is_left = |e: &Expr| matches!(e, Expr::Unknown(_, tag) if tag & NO_RESULT != 0 && tag & HIGH_HALF == 0);
-    while let Some(e) = queue.pop() {
+    while let Some((e, used)) = queue.pop() {
         let Expr::Var(v) = e else {
             out.left |= is_left(e);
             sure &= e.as_const().is_some();
             out.lost |= matches!(e, Expr::Unknown(..));
             continue;
         };
-        if !seen.insert(*v) {
+        if !seen.insert((*v, used)) {
             continue;
         }
         if let Some(p) = phi.get(v) {
-            read |= other_use.contains(v);
-            queue.extend(p.args.iter().map(|a| &a.1));
+            let used = used || other_use.contains(v);
+            queue.extend(p.args.iter().map(|a| (&a.1, used)));
             continue;
         }
         let Some(Stmt::Assign(_, value, _)) = definition.get(v) else {
             certain = false;
             // The first parameter of some functions is in the same register.
             out.lost |= which == 0;
-            untouched |= !other_use.contains(v);
+            // What the function received there, and does nothing with.
+            out.lost |= !used && !other_use.contains(v);
             continue;
         };
         out.lost |= matches!(value, Expr::Unknown(..));
@@ -1246,7 +1252,7 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
             }
         }
         let position = matches!(value, Expr::Addr(a) if Some(*a) == got);
-        if other_use.contains(v) || matches!(value, Expr::Unknown(..)) || position {
+        if other_use.contains(v) || used && which == 1 || matches!(value, Expr::Unknown(..)) || position {
             certain = false;
             continue;
         }
@@ -1275,7 +1281,6 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
     if constant && out.size.is_none() {
         out.size = Some(4);
     }
-    out.lost |= untouched && !read;
     out.constant = constant;
     out.sure = sure && certain && out.size.is_some() && out.calls.is_empty();
     out
@@ -1319,9 +1324,8 @@ fn own_result(f: &Facts) -> Returns {
     }
 }
 
-fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u64, Returns> {
-    let mut out: BTreeMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
-    // Callers that only read the low bits show the real size of a result.
+/// The functions whose result others read as an integer, with its size.
+fn read_as_integers(facts: &BTreeMap<u64, Facts>) -> BTreeMap<u64, u8> {
     let mut widest: BTreeMap<u64, u8> = BTreeMap::new();
     for (callee, kind) in facts.values().flat_map(|f| &f.used_results) {
         if let Returns::Int(s) = kind {
@@ -1329,6 +1333,13 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
             *w = (*w).max(*s);
         }
     }
+    widest
+}
+
+fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u64, Returns> {
+    let mut out: BTreeMap<u64, Returns> = facts.iter().map(|(a, f)| (*a, own_result(f))).collect();
+    // Callers that only read the low bits show the real size of a result.
+    let widest = read_as_integers(facts);
     for (callee, w) in &widest {
         if let Some(Returns::Int(s)) = out.get_mut(callee) {
             *s = (*s).min(*w);

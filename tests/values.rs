@@ -143,6 +143,83 @@ fn structures_of_windows_have_their_fields() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn structures_of_linux_have_their_fields() {
+    // The headers of the kernel for 32 bits are those of x64.
+    let systems: [&[&str]; 3] = [&["gcc"], &["gcc", "-m32", "-idirafter", "/usr/include/x86_64-linux-gnu"], &["aarch64-linux-gnu-gcc"]];
+    for (n, command) in systems.into_iter().enumerate().filter(|(_, c)| common::installed(c[0])) {
+        let program = common::scratch(&format!("values-linux{n}")).join("linux");
+        if let Err(e) = common::compile(command[0], &[&command[1..], &["-O1", "-s", "-fno-pie", "-no-pie"]].concat(), &source("linux.c"), &program) {
+            assert!(n > 0, "{e}");
+            continue;
+        }
+        let (_, code) = decompile(&program);
+        let expected = [
+            "struct stat info;",
+            "S_IFMT) == S_IFDIR",
+            "return info.st_size;",
+            "a1->tm_year",
+            "struct sockaddr_in sockaddr_in;",
+            "memset(&sockaddr_in, 0, 16);",
+            "sockaddr_in.sin_family = AF_INET;",
+            "sockaddr_in.sin_addr.s_addr = inet_addr(a1);",
+            "connect(v1, (struct sockaddr *)&sockaddr_in, 16)",
+            "pollfd.events = POLLIN;",
+            "termios.c_lflag &= ~(ICANON | ECHO);",
+            "tcsetattr(0, TCSANOW, &termios);",
+            "action.sa_handler = ",
+            "action.sa_flags = SA_RESTART;",
+            "->d_type == DT_DIR",
+            "struct tm g_",
+            "struct stat g_",
+            ".st_mtim.tv_sec",
+            "->pw_dir",
+            "gettimeofday(&timeval1, NULL);",
+        ];
+        contains(&code, &expected);
+        // The headers declare the same structures.
+        let object = program.with_extension("o");
+        common::compile(command[0], &[&command[1..], &["-w", "-c"]].concat(), &program.with_extension("out").join("program.c"), &object).unwrap();
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn checked_functions_look_like_the_plain_ones() {
+    let program = common::scratch("values-checked").join("checked");
+    if !common::installed("gcc") {
+        return;
+    }
+    common::compile("gcc", &["-O2", "-s", "-w", "-fno-stack-protector"], &source("checked.c"), &program).unwrap();
+    let (_, code) = decompile(&program);
+    contains(&code, &["vsnprintf(", "asprintf(&local1, \"%d-%s\", ", "syslog(LOG_ERR, \"x %s\", local1);", "readlink(argv[1], buffer1, ", "stat(buffer1, &info)", "info.st_size"]);
+    assert!(!code.contains("_chk(") && !code.contains("__xstat("), "{code}");
+}
+
+#[test]
+fn registers_that_are_only_passed_on_are_no_parameters() {
+    for cc in ["gcc", "clang", "aarch64-linux-gnu-gcc"] {
+        for level in ["-O1", "-O2"] {
+            // On GitHub the names of the functions of Windows are in another file.
+            if cfg!(windows) || !common::installed(cc) {
+                eprintln!("skipped: no {cc} here");
+                continue;
+            }
+            let program = common::scratch(&format!("values-passed-{cc}{level}")).join("passed");
+            common::compile(cc, &[level], &source("passed.c"), &program).unwrap();
+            let (_, code) = decompile(&program);
+            for name in ["refresh", "handle", "leave", "visit", "clear", "seven"] {
+                let start = format!("void {name}(");
+                let line = code.lines().find(|l| l.starts_with(&start)).unwrap_or_else(|| panic!("{cc} {level}: no `{start}` in:\n{code}"));
+                assert!(!line.contains("double"), "{cc} {level}: {line}");
+            }
+            contains(&code, &["double either(int a1, double a2, double a3)"]);
+            assert!(!code.contains("unknown value"), "{cc} {level}: {code}");
+        }
+    }
+}
+
+#[test]
 fn projects_use_the_lists_of_the_symbols() {
     let Some(cc) = common::compiler() else { return };
     let program = common::scratch("values-project").join("doors.exe");

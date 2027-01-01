@@ -78,7 +78,7 @@ def group(headers, names):
         readers = {}
         for bits, compiler in TARGETS.items():
             file, names = library(compiler, headers, names, folder)
-            readers[bits] = Reader(Symbols(compiler, file))
+            readers[bits] = Reader(Symbols(f"{compiler}-objdump", file))
     return readers, names
 
 
@@ -100,9 +100,9 @@ class Entry:
 
 
 class Symbols:
-    def __init__(self, compiler, file):
+    def __init__(self, tool, file):
         self.all, self.variables, self.named = {}, {}, {}
-        process = subprocess.Popen([f"{compiler}-objdump", "--dwarf=info", file], stdout=subprocess.PIPE, text=True, errors="replace")
+        process = subprocess.Popen([tool, "--dwarf=info", file], stdout=subprocess.PIPE, text=True, errors="replace")
         path, entry = [], None
         for line in process.stdout:
             if head := re.match(r" <([0-9a-f]+)><([0-9a-f]+)>: Abbrev Number: \d+ \((\w+)\)", line):

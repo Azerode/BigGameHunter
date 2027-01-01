@@ -171,7 +171,8 @@ pub(super) fn follow(cx: &Context, func: &Func, params: &[Param], vars: &[Option
 }
 
 /// The values that nothing reads, in the functions that `may_lose` tells.
-fn unread(cx: &Context, facts: &BTreeMap<u64, Facts>, may_lose: impl Fn(u64) -> bool) -> BTreeSet<Value> {
+/// `returns` has the results of the functions as their code now tells them.
+fn unread(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &BTreeMap<u64, Returns>, may_lose: impl Fn(u64) -> bool) -> BTreeSet<Value> {
     // Starts with all that is only passed on, and takes out what someone reads.
     let mut to: BTreeMap<Value, BTreeSet<Value>> = BTreeMap::new();
     for (value, given) in facts.values().flat_map(|f| &f.flow.given).filter(|(v, _)| may_lose(v.0)) {
@@ -180,12 +181,16 @@ fn unread(cx: &Context, facts: &BTreeMap<u64, Facts>, may_lose: impl Fn(u64) -> 
     facts.values().flat_map(|f| &f.flow.read).for_each(|v| _ = to.remove(v));
     // A number that the function computes is a result, even when it is ignored.
     to.retain(|v, _| v.1 != RESULT || facts.get(&v.0).is_some_and(|f| !f.float_result.computed));
+    // Nor is there anyone to read a result that the function does not have.
+    let read: BTreeSet<&Value> = facts.values().flat_map(|f| &f.flow.read).collect();
+    let no_result = |v: &Value| v.1 == RESULT && may_lose(v.0) && !read.contains(v) && !matches!(returns.get(&v.0), Some(Returns::Float(_)));
+    let missing: BTreeSet<Value> = to.values().flatten().filter(|v| !to.contains_key(v) && no_result(v)).copied().collect();
     loop {
         let before = to.len();
         let kept: BTreeSet<Value> = to.keys().copied().collect();
         // Reading it again can show that a function takes less than it seemed.
         let takes = |&(callee, place): &Value| cx.signatures.get(&callee).is_none_or(|s| s.params.iter().any(|p| p.place == place));
-        let is_unread = |v: &Value| kept.contains(v) || v.1 != RESULT && may_lose(v.0) && !takes(v);
+        let is_unread = |v: &Value| kept.contains(v) || missing.contains(v) || v.1 != RESULT && may_lose(v.0) && !takes(v);
         to.retain(|_, given| given.iter().all(is_unread));
         if to.len() == before {
             return kept;
@@ -196,17 +201,21 @@ fn unread(cx: &Context, facts: &BTreeMap<u64, Facts>, may_lose: impl Fn(u64) -> 
 /// Removes the last parameters of functions when nothing reads them: those in
 /// the middle keep the place of the others. Gives the functions whose floating
 /// point result is only what they left in the register.
-pub(super) fn drop_unread(cx: &mut Context, facts: &BTreeMap<u64, Facts>) -> BTreeSet<u64> {
+pub(super) fn drop_unread(cx: &mut Context, facts: &BTreeMap<u64, Facts>, returns: &BTreeMap<u64, Returns>) -> BTreeSet<u64> {
     let abi = cx.program.image.abi;
     // On x86 parameters are on the stack, and the x87 unit tells the results.
     if abi == Abi::X86 || abi.own().is_some() {
         return BTreeSet::new();
     }
-    let own = |a: &u64| cx.signatures.get(a).is_some_and(|s| s.prototype.is_none() && !s.variadic) && cx.told(*a).is_none();
+    let own = |a: &u64| cx.signatures.get(a).is_some_and(|s| s.prototype.is_none()) && cx.told(*a).is_none();
     let candidates: BTreeSet<u64> = facts.keys().copied().filter(own).collect();
-    let unread = unread(cx, facts, |a| candidates.contains(&a));
+    let unread = unread(cx, facts, returns, |a| candidates.contains(&a));
     for a in candidates {
         let Some(s) = cx.signatures.get_mut(&a) else { continue };
+        // The place of the last one tells where the others start.
+        if s.variadic {
+            continue;
+        }
         drop_last(&mut s.params, abi, |p| unread.contains(&(a, p.place)));
     }
     unread.into_iter().filter(|v| v.1 == RESULT).map(|v| v.0).collect()
@@ -217,10 +226,14 @@ fn drop_last(params: &mut Vec<Param>, abi: Abi, unread: impl Fn(&Param) -> bool)
         params.pop();
     }
     // Numbers and addresses have their own registers, except on Windows.
-    if abi == Abi::Win64 || params.iter().any(|p| matches!(p.place, Place::Stack(_))) {
+    if abi == Abi::Win64 {
         return;
     }
     for float in [false, true] {
+        // The stack only has what the registers of its kind had no place for.
+        if params.iter().any(|p| matches!(p.place, Place::Stack(_)) && p.float == float) {
+            continue;
+        }
         while let Some(i) = params.iter().rposition(|p| p.float == float).filter(|i| unread(&params[*i])) {
             params.remove(i);
         }
