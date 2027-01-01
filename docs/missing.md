@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 1 January 2027, with very large programs: faster, with less memory, and a percentage while they are read. Before it, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 1 January 2027, with the libraries inside a program, now apart from its own code in the map of features. Before it, very large programs: faster, with less memory, and a percentage while they are read, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -77,8 +77,8 @@ Priorities:
 
 ### Finding features
 
-- [ ] **P1** Map of features: a library built into the program without being recognised looks like its own code
 - [ ] **P1** Behaviours: never tried on real malware, only on small programs made for the test and on ordinary programs
+- [ ] **P2** Map of features: a library inside the program is found by its texts, for 107 C and C++ libraries. One with few texts, such as Zstandard, or that is not in the list, still looks like the code of the program, and a few functions at its edge can be given to the wrong side
 - [ ] **P2** Map of features: functions called through a pointer kept in a table are not linked to those that call them
 - [ ] **P2** Triggers: menus and windows that a program builds without resources (those of .NET and VB6 are found), those of Qt, network messages, and options of command line programs
 - [ ] **P2** Export of one feature: the C does not always compile when the program uses system functions or structures that are not declared yet

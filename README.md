@@ -109,6 +109,8 @@ bgh decompile app.exe --project app.bgh --out ./app-src
 
 Declarations are written in C, and the whole program follows them. A comment can have the address of any instruction, and appears above its line. The file can also be changed with any editor, and works the same on Windows and Linux.
 
+`features` also puts the C and C++ libraries built into the program apart, such as SQLite, OpenSSL or zlib, when it knows some of their texts. Their functions are then not mixed with those of the program.
+
 `export` also takes `--feature network`, from the list of `bgh features`, or `--function NAME`. It writes `feature.c`, what was asked for, and `needed.c`, what that needs. `--depth 2` stops after two calls. In the window, a right click on a menu item, a feature or a function does the same.
 
 .NET programs work the same way, with the same commands and the same window. A project can rename their types, methods, fields, properties, parameters and variables (`type 0xADDRESS NewName`, `function`, `variable`, `local`), and the source stays correct. `bgh identify` lists the libraries inside a program published as a single file. The main one is opened; `--inside NAME` opens another.

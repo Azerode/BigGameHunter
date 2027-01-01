@@ -3,6 +3,7 @@
 
 pub mod behaviours;
 pub mod forms;
+pub mod included;
 pub mod subject;
 pub mod traces;
 pub mod triggers;
@@ -172,6 +173,10 @@ type Direct = BTreeMap<(u64, usize), Shown>;
 
 struct Map<'a> {
     subject: &'a Subject<'a>,
+    /// The functions of the program, without those of the libraries inside.
+    own: BTreeSet<u64>,
+    /// The library of each function that belongs to one.
+    included: BTreeMap<u64, &'static included::Library>,
     /// Own functions that each own function calls, or gives the address of.
     down: BTreeMap<u64, BTreeSet<u64>>,
     up: BTreeMap<u64, BTreeSet<u64>>,
@@ -182,7 +187,12 @@ impl Map<'_> {
         let mut known: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
         let mut places: BTreeMap<(u64, usize, &str), Vec<String>> = BTreeMap::new();
         // A function of the program can have the name of one of a library.
-        for c in self.subject.outside() {
+        let outside = |c: &&crate::decompile::Called| self.own.contains(&c.from) && c.to.is_none_or(|t| !self.own.contains(&t));
+        for c in self.subject.calls.iter().filter(outside) {
+            if let Some(l) = c.to.and_then(|t| self.included.get(&t)) {
+                let features = rules().iter().position(|r| r.id == l.feature);
+                features.into_iter().for_each(|f| places.entry((c.from, f, l.title)).or_default().push(format!("0x{:x}", c.site)));
+            }
             let features = known.entry((&c.name, &c.takes)).or_insert_with(|| {
                 let full = c.full_name();
                 let mut names = variants(&c.name);
@@ -251,7 +261,7 @@ impl Map<'_> {
         // Up: it is mostly made of functions of one feature. Something must
         // call it, or the start of the program would belong to one.
         let mut found = Vec::new();
-        for f in self.subject.own.iter().filter(|f| !features.contains_key(f) && self.up.contains_key(f)) {
+        for f in self.own.iter().filter(|f| !features.contains_key(f) && self.up.contains_key(f)) {
             let below = self.down.get(f).unwrap_or(&nothing);
             let mut count: BTreeMap<usize, usize> = BTreeMap::new();
             below.iter().filter_map(|b| features.get(b)).flatten().for_each(|i| *count.entry(*i).or_default() += 1);
@@ -273,7 +283,7 @@ impl Map<'_> {
             let shown = direct.get(&(*f, *i)).map_or(1, |s| s.evidence.len());
             self.down.get(f).map_or(0, BTreeSet::len) <= 2 * shown + 2
         };
-        let mut left: Vec<u64> = self.subject.own.iter().filter(|f| !features.contains_key(f)).copied().collect();
+        let mut left: Vec<u64> = self.own.iter().filter(|f| !features.contains_key(f)).copied().collect();
         loop {
             let mut changed = false;
             left.retain(|f| {
@@ -321,18 +331,25 @@ fn find<'a>(bytes: &'a [u8], wanted: &'a [u8]) -> impl Iterator<Item = usize> + 
 /// Groups the functions of a program that has been decompiled whole.
 pub fn features(subject: &Subject) -> Vec<Feature> {
     let own = &subject.own;
-    let mut map = Map { subject, down: BTreeMap::new(), up: BTreeMap::new() };
+    let mut map = Map { subject, own: own.clone(), included: BTreeMap::new(), down: BTreeMap::new(), up: BTreeMap::new() };
     let calls = subject.calls.iter().filter_map(|c| Some((c.from, c.to?)));
     let given = subject.uses.iter().map(|(to, from)| (*from, *to));
     for (from, to) in calls.chain(given).filter(|(a, b)| a != b && own.contains(a) && own.contains(b)).collect::<Vec<_>>() {
         map.down.entry(from).or_default().insert(to);
         map.up.entry(to).or_default().insert(from);
     }
+    let inside = included::find(subject, &map.up, &map.down);
+    // A library alone is its own code, and so is the program around one.
+    let all: usize = inside.iter().map(|i| i.members.len()).sum();
+    if all < own.len() && (!subject.library || all * 2 < own.len()) {
+        map.included.extend(inside.iter().flat_map(|i| i.members.keys().map(|a| (*a, i.library))));
+    }
+    map.own.retain(|a| !map.included.contains_key(a));
     let mut direct = Direct::new();
     map.calls(&mut direct);
     map.data(&mut direct);
     map.numbers(&mut direct);
-    direct.retain(|(f, _), _| own.contains(f));
+    direct.retain(|(f, _), _| map.own.contains(f));
     // One string is enough only when something else shows the feature.
     let certain: BTreeSet<usize> = direct.iter().filter(|d| d.1.weight >= ENOUGH).map(|d| d.0 .1).collect();
     direct.retain(|(_, i), s| s.weight >= ENOUGH || certain.contains(i));
@@ -347,6 +364,11 @@ pub fn features(subject: &Subject) -> Vec<Feature> {
     for ((addr, i), evidence, deduced) in direct.chain(deduced.into_iter().map(|(k, e)| (k, vec![e], true))) {
         groups[i].members.push(Member { addr, evidence, deduced });
     }
+    groups.extend(inside.into_iter().map(|i| Feature {
+        id: format!("inside-{}", i.library.id),
+        title: format!("Library inside: {}", i.library.title),
+        members: i.members.into_iter().map(|(addr, e)| Member { addr, evidence: vec![e.text], deduced: e.deduced }).collect(),
+    }));
     corrected(subject, &mut groups);
     for g in &mut groups {
         g.members.sort_by_key(|m| (m.deduced, m.addr));

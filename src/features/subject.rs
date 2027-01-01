@@ -21,6 +21,10 @@ pub struct Text {
 }
 
 pub struct Subject<'a> {
+    /// It is a library, not a program.
+    pub library: bool,
+    /// Where it starts.
+    pub entry: u64,
     /// The functions that the search is about, without those of libraries.
     pub own: BTreeSet<u64>,
     pub names: BTreeMap<u64, String>,
@@ -63,6 +67,8 @@ impl<'a> Subject<'a> {
             (s.addr, Cow::Borrowed(&bytes[..bytes.len().min(usize::try_from(s.size).unwrap_or(usize::MAX))]))
         });
         Subject {
+            library: program.image.library,
+            entry: program.image.entry.unwrap_or(0),
             names: program.functions.values().map(|f| (f.addr, f.name.clone())).collect(),
             project: &program.project,
             calls: Cow::Borrowed(&output.calls),

@@ -66,6 +66,8 @@ impl Whole {
         }
         let (calls, libraries) = self.calls(a);
         Subject {
+            library: false,
+            entry: 0,
             names: self.methods.iter().map(|m| (m.addr, m.name.clone())).collect(),
             project,
             calls: Cow::Owned(calls),
