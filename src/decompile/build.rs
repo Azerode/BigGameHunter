@@ -611,7 +611,7 @@ struct PendingCall {
 }
 
 /// Whether execution continues after a call.
-fn returns(cx: &Context, insn: &Insn, target: Option<u64>) -> bool {
+pub(super) fn returns(cx: &Context, insn: &Insn, target: Option<u64>) -> bool {
     let function = target.and_then(|t| cx.program.functions.get(&t));
     let import = match function {
         Some(f) if f.forwards.is_none() => return f.returns && !cx.program.pack.never_returns(&f.name),
@@ -813,9 +813,10 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         Returns::Float(_) => r == VECTOR && !on_x87,
                         Returns::Int(_) => r == RAX as usize,
                         Returns::Nothing if certain => false,
-                        // GCC knows when its own functions leave `eax` alone.
-                        _ if abi == Abi::X86 && changes & 1 << RAX == 0 => r == VECTOR,
-                        _ => r == RAX as usize || r == VECTOR,
+                        // GCC knows which registers its own functions leave alone, and
+                        // goes on using what they hold.
+                        _ if r == VECTOR || abi == Abi::X86 && r == RAX as usize => changes & 1 << r != 0,
+                        _ => r == RAX as usize,
                     };
                     // The call itself changes the register of the return address.
                     let link = abi.is_arm64() && r == usize::from(arm64::LINK);

@@ -151,7 +151,9 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     if let Some(name) = import {
         let library = image.imports.values().find(|i| i.name == name).map(|i| i.library.to_lowercase());
         let runtime = ["msvc", "ucrt", "vcruntime", "api-ms-win-crt", "crtdll", "libgcc", "libstdc"];
-        if library.is_some_and(|l| runtime.iter().any(|r| l.starts_with(r))) {
+        // The code of a function of the C library can also be in the program.
+        let inside = library.is_none() && target.is_some() && windows_function(name).is_none();
+        if inside || library.is_some_and(|l| runtime.iter().any(|r| l.starts_with(r))) {
             return caller;
         }
         if let Some(removed) = windows_function(name) {

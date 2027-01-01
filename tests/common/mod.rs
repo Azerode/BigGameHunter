@@ -128,7 +128,7 @@ pub const WINDOWS_ARM64: [&str; 3] = ["aarch64", "arm64", "arm64pe"];
 /// from a DLL that is only described here. With `-gcodeview` in the options,
 /// its symbols go to a PDB file next to it.
 pub fn compile_windows([cpu, machine, emulation]: [&str; 3], flags: &[&str], source: &Path, out: &Path) -> Result<(), String> {
-    const FUNCTIONS: &str = "calloc exit fprintf free malloc memcpy memmove memset printf putchar puts qsort sprintf sqrt sscanf strcat strchr strcmp strcpy strlen";
+    const FUNCTIONS: &str = "calloc ceil exit floor fmod fprintf free malloc memcpy memmove memset printf putchar puts qsort sprintf sqrt sscanf strcat strchr strcmp strcpy strlen";
     let target = &format!("--target={cpu}-w64-windows-gnu");
     let file = |extension| out.with_extension(extension);
     let write = |path: &Path, text: String| std::fs::write(path, text).map_err(|e| e.to_string());

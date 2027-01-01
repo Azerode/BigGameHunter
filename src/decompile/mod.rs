@@ -342,7 +342,8 @@ impl Body {
     /// structure can be the start of a larger one that nothing describes.
     fn local_object(&self, i: usize) -> Option<&NamedSlot> {
         let o = &self.objects[i];
-        let more = |l: &&NamedSlot| l.end < o.end && matches!(l.t, CType::Record(_)) && !self.locals.iter().any(|m| m.start >= l.end && m.start < o.end && !matches!(m.t, CType::Record(_)));
+        // Several structures in a row are an array.
+        let more = |l: &&NamedSlot| l.end < o.end && o.end - o.start < 2 * (l.end - l.start) && matches!(l.t, CType::Record(_)) && !self.locals.iter().any(|m| m.start >= l.end && m.start < o.end && !matches!(m.t, CType::Record(_)));
         self.local_at(o.start).filter(|l| l.end == o.end || more(l))
     }
 }
@@ -909,13 +910,14 @@ fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, retu
     let mut func = built.func;
     let entries = ssa::construct(&mut func);
     ssa::split_flags(&mut func);
-    let int_result = result_leaves(cx, &func, 0, cx.program.image.got);
+    let mut int_result = result_leaves(cx, &func, 0, cx.program.image.got);
     let mut float_result = result_leaves(cx, &func, 1, None);
     if abi.is_arm64() && returns_copy(&func) {
         float_result.size = None;
     }
     if cx.x87_results.get(&source.addr) == Some(&true) {
-        float_result.size = Some(8);
+        float_result = Leaves { size: Some(8), sure: true, calls: float_result.calls, ..Leaves::default() };
+        int_result.sure = false;
     }
     let prepared = several::prepared(cx, &func, &entries);
     let more = cx.signatures.get(&source.addr).and_then(|s| s.more.clone()).unwrap_or_default();
@@ -1279,7 +1281,8 @@ fn is_upper_half(value: &Expr, definition: &BTreeMap<VarId, &Stmt>) -> bool {
 /// Whether both registers of results hold something at the end. What the callers
 /// read says which one is the result.
 fn in_doubt(f: &Facts) -> bool {
-    f.float_result.size.is_some() && (f.int_result.size.is_some() || f.float_result.lost)
+    let certain = f.float_result.sure && !f.int_result.sure;
+    !certain && f.float_result.size.is_some() && (f.int_result.size.is_some() || f.float_result.lost)
 }
 
 fn own_result(f: &Facts) -> Returns {

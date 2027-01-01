@@ -142,7 +142,7 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
             if matches!(i.name, "j" | "jmp") {
                 queue.extend(target.map(|t| (t, depth)));
             }
-            if i.stops() {
+            if i.stops() || i.name == "call" && !super::build::returns(cx, i, target) {
                 break;
             }
             at = i.end();
@@ -188,9 +188,8 @@ impl Lifter<'_> {
     fn memory_float(&mut self, m: &Mem) -> Expr {
         if m.size == 10 {
             // Extended values keep their place, with the precision of a `double`.
-            let constant = self.program.filter(|_| m.rip).and_then(|i| i.bytes_at(m.disp as u64).get(..10));
-            if let Some(bytes) = constant {
-                return Expr::Float(extended(bytes), 8);
+            if let Some(value) = self.extended_constant(m) {
+                return Expr::Float(value, 8);
             }
             let bits = self.read(&Operand::Mem(Mem { size: 8, ..*m }), 8);
             return Expr::cast(Cast::BitsToFloat, 8, 8, bits);
@@ -198,6 +197,21 @@ impl Lifter<'_> {
         let bits = self.read(&Operand::Mem(*m), m.size);
         let value = Expr::cast(Cast::BitsToFloat, m.size, m.size, bits);
         Expr::cast(Cast::FloatToFloat, m.size, 8, value)
+    }
+
+    /// The constant that an 80-bit operand names. Position independent x86 code
+    /// reaches it from the register that holds the address of its tables.
+    fn extended_constant(&self, m: &Mem) -> Option<f64> {
+        let image = self.program?;
+        let address = match image.got {
+            _ if m.index.is_some() => return None,
+            _ if m.rip || m.base.is_none() => m.disp as u64,
+            // Places near `ebp` are those of the function's own variables.
+            Some(got) if m.disp < if m.base == Some(5) { -0x1000 } else { 0 } => got.wrapping_add(m.disp as u64) & 0xffff_ffff,
+            _ => return None,
+        };
+        image.section_at(address).filter(|s| m.rip || !s.write && !s.exec)?;
+        image.bytes_at(address).get(..10).map(extended)
     }
 
     fn memory_int(&mut self, m: &Mem) -> Expr {
