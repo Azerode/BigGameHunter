@@ -76,7 +76,8 @@ pub fn simplify(a: &Assembly, body: &Body, returns: &Type, lifted: &mut Lifted) 
     }
     thread(body, lifted, &regions);
     s.drop_unreachable(lifted);
-    if super::texts::restore(body, lifted) {
+    let texts = super::texts::restore(body, lifted);
+    if super::values::restore(body, lifted) | texts {
         s.drop_unreachable(lifted);
         s.recount(lifted);
     }

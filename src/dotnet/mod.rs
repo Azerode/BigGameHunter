@@ -10,6 +10,7 @@ pub mod dynamic;
 pub mod flow;
 pub mod forms;
 pub mod given;
+pub mod jumps;
 pub mod lift;
 pub mod made;
 pub mod markup;
@@ -17,6 +18,8 @@ pub mod names;
 pub mod needs;
 pub mod packed;
 pub mod resources;
+#[cfg(test)]
+mod runs;
 mod scrambled;
 pub mod setup;
 pub mod shape;
@@ -27,6 +30,7 @@ pub mod texts;
 pub mod tree;
 pub mod triggers;
 mod unless;
+pub mod values;
 pub mod whole;
 
 use crate::image::{Arch, Image};

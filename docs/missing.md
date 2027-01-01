@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 1 January 2027, with shorter checks on GitHub for each pull request. Before it, the libraries inside a program, now apart from its own code in the map of features, very large programs: faster, with less memory, and a percentage while they are read, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 1 January 2027, with three times fewer `goto` in C#. Before it, shorter checks on GitHub for each pull request, the libraries inside a program, now apart from its own code in the map of features, very large programs: faster, with less memory, and a percentage while they are read, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -132,10 +132,10 @@ The names, the classes, their inheritance and their virtual methods are read. Ob
 
 ### C# programs
 
-- [ ] **P1** About 1 method in 135 of the libraries of .NET still uses `goto`, and 9 of 110,531 are not complete. They say so
 - [ ] **P2** Forms that stay longer than what was written: a `switch` on types comes back as several `if (x is Circle circle)`, `switch` expressions and patterns on properties or lists as plain tests, `x == y` between tuples as one test for each value
 - [ ] **P2** Queries with `from` and `select` come back as calls: `.Where(p => p.Age > 20).Select(…)`. They do the same
 - [ ] **P2** Text made from values of a generic type (`"" + value`) shows the test for `null` that the compiler adds
+- [ ] **P3** About 1 method in 380 of the libraries of .NET still uses `goto`, for example to start an outer loop again, which C# cannot write in another way. 9 of 110,531 are not complete. They say so
 - [ ] **P3** `switch` on more than 6 texts in programs built with Mono: a dictionary appears instead
 - [ ] **P3** Names of the elements of tuples: only declarations have them. A local variable that nothing named gives a value to keeps `Item1` and `Item2`
 - [ ] **P2** Windows: styles and other lists of resources of WPF that are in a file without a class, windows of Avalonia, MAUI and WinUI, and Windows Forms whose controls are made in a loop

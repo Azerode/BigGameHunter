@@ -108,6 +108,11 @@ impl Flow<'_> {
         if is_catch(clause) { same.filter(|i| is_catch(*i)).collect() } else { vec![clause] }
     }
 
+    /// Whether a block is in the answer to an exception of these clauses.
+    fn answers(&self, at: u32, group: &[usize]) -> bool {
+        self.regions[&at].iter().any(|p| p % 3 == 1 && group.contains(&(p / 3)))
+    }
+
     fn look(&self, inside: &[usize]) -> Level {
         let mut node: BTreeMap<u32, u32> = BTreeMap::new();
         let mut tries = BTreeMap::new();
@@ -126,11 +131,11 @@ impl Flow<'_> {
         let mut exits: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for (at, n) in &node {
             let list = exits.entry(*n).or_default();
-            for t in self.blocks[at].end.exits() {
-                if let Some(t) = node.get(&t) {
-                    // A block always leads to itself in a loop, but a `try` does
-                    // not when the jump stays inside.
-                    if (t != n || !tries.contains_key(n)) && !list.contains(t) {
+            for to in self.blocks[at].end.exits() {
+                if let Some(t) = node.get(&to) {
+                    // A block always leads to itself in a loop, but a `try` only
+                    // does from the answer to an exception.
+                    if (t != n || !tries.contains_key(n) || to == *n && self.answers(*at, &tries[n])) && !list.contains(t) {
                         list.push(*t);
                     }
                 }
@@ -165,6 +170,11 @@ impl Flow<'_> {
             l.after.insert(e);
             after.retain(|a| *a != e);
             after.insert(0, e);
+            // What it leads to cannot stay inside the loop either.
+            let shared = l.shared(at, e, &body);
+            l.moved.extend(&shared);
+            after.extend(shared.into_iter().filter(|s| !after.contains(s)).collect::<Vec<_>>());
+            after[1..].sort_by_key(|a| l.order[a]);
         }
         l.after.extend(&after);
         let first = after.first().copied().or(around.next);
@@ -435,13 +445,18 @@ impl Level {
             }
         }
         self.find_parents(&order, &before, start);
+        let mut again = Vec::new();
         for n in &order {
             for t in self.exits[n].clone() {
                 if self.is_below(*n, t) {
                     self.add_loop(t, *n, &before);
-                    before.get_mut(&t).unwrap().remove(n);
+                    again.push((*n, t));
                 }
             }
+        }
+        // Only now: a loop inside another one is found by its own way back.
+        for (n, t) in again {
+            before.get_mut(&t).unwrap().remove(&n);
         }
         for (n, p) in &self.parents {
             self.children.entry(*p).or_default().push(*n);
@@ -522,6 +537,17 @@ impl Level {
             }
         }
         self.loops.insert(start, found);
+    }
+
+    /// Blocks outside of a loop that its exit and its inside both lead to.
+    fn shared(&self, start: u32, exit: u32, body: &BTreeSet<u32>) -> Vec<u32> {
+        let mut seen = BTreeSet::from([exit]);
+        let mut waiting = vec![exit];
+        while let Some(n) = waiting.pop() {
+            waiting.extend(self.exits[&n].iter().filter(|t| !body.contains(t) && self.is_below(**t, start)).filter(|t| seen.insert(**t)));
+        }
+        // Those that only the exit leads to are written with it.
+        seen.into_iter().filter(|n| !self.is_below(*n, exit) && self.parents.get(n).is_some_and(|p| body.contains(p))).collect()
     }
 
     /// The blocks to write after another one, in order.
