@@ -89,6 +89,60 @@ pub(crate) fn windows_function(name: &str) -> Option<i64> {
     table.get(name).or_else(both).copied()
 }
 
+/// Whether a function keeps the room of its arguments all along, as GCC does.
+/// It writes each argument at its place with `mov`, and the stack pointer only
+/// moves to take back what a called function removed. A `push` of any register
+/// is a short way to do that.
+pub fn keeps_room(cx: &Context, source: &Function) -> bool {
+    if cx.program.image.abi != Abi::X86 || cx.program.image.format != Format::Pe {
+        return false;
+    }
+    let (mut called, mut pushed) = (false, false);
+    let mut insns = source.instructions().peekable();
+    while let Some(i) = insns.next() {
+        match (i.name, &i.operands[..]) {
+            ("call", _) if called && pushed => return false,
+            ("call", _) => called = true,
+            ("push", [Operand::Reg(_)]) => pushed = called,
+            ("push", _) if called => return false,
+            ("mov", [Operand::Mem(m), _]) if m.base == Some(RSP) && m.index.is_none() && m.disp == 0 => pushed = false,
+            _ if stack_change(i).is_some_and(|n| n > 0) => {
+                // Only the end of the function gives the room back.
+                if called && !insns.peek().is_some_and(|i| matches!(i.name, "pop" | "ret" | "jmp")) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        pushed &= !i.stops();
+    }
+    called
+}
+
+/// What a function that keeps its room takes back after a call.
+fn room_restored(source: &Function, call: &Insn) -> i64 {
+    let mut at = source.code.get(&call.end());
+    if let Some(jump) = at.filter(|i| i.name == "jmp") {
+        // Several calls can share what follows them.
+        at = jump.target().and_then(|t| source.code.get(&t));
+    }
+    let mut bytes = 0;
+    while let Some(i) = at.filter(|i| !i.stops() && !matches!(i.name, "j" | "call" | "pop")) {
+        match (i.name, &i.operands[..]) {
+            ("push", [Operand::Reg(_)]) => bytes += 4,
+            ("push", _) => return 0,
+            (_, [Operand::Mem(m), ..]) if m.base == Some(RSP) => break,
+            _ => match stack_change(i) {
+                Some(n) if n > 0 => return 0,
+                Some(n) => bytes -= n,
+                None => {}
+            },
+        }
+        at = source.code.get(&i.end()).filter(|i| !source.leaders.contains(&i.addr));
+    }
+    if bytes <= 256 && bytes % 4 == 0 { bytes } else { 0 }
+}
+
 /// Bytes an unknown function removes, told by what the caller does next: it
 /// takes the room back, or removes nothing but the padding it added before the
 /// arguments. `exact` asks for a proof that the room was that of the arguments.
@@ -129,8 +183,41 @@ fn taken_back(source: &Function, call: &Insn, exact: bool) -> i64 {
     if !exact && pushed == 0 && stored > 0 && change < 0 { -change } else { 0 }
 }
 
-/// Finds what a call removes from the stack.
-pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>, import: Option<&str>) -> Cleanup {
+/// Slots pushed right before a call. The value above them is then one that the
+/// compiler keeps for later, because it does not write some arguments in
+/// another way.
+fn pushed(source: &Function, call: &Insn) -> Option<usize> {
+    let (mut bytes, mut stored, mut start) = (0, false, call.addr);
+    if source.leaders.contains(&start) {
+        return None;
+    }
+    for (&addr, i) in source.code.range(..call.addr).rev() {
+        if i.name == "call" && i.end() == start && bytes > 0 && stored {
+            // The place of an argument of that call serves again.
+            bytes += 4;
+        }
+        if i.end() != start || matches!(i.name, "call" | "j") || i.stops() {
+            break;
+        }
+        match (i.name, i.operands.first(), stack_change(i)) {
+            ("push", ..) => (bytes, stored) = (bytes + 4, false),
+            // Room for a number of the floating-point unit, written at once.
+            (_, _, Some(n)) if n < 0 && stored => (bytes, stored) = (bytes - n, false),
+            ("pop", ..) | (_, _, Some(_)) => break,
+            (_, Some(Operand::Mem(m)), _) => stored |= m.base == Some(RSP) && m.index.is_none() && m.disp == 0,
+            _ => {}
+        }
+        if source.leaders.contains(&addr) {
+            break;
+        }
+        start = addr;
+    }
+    (bytes > 0).then_some(bytes as usize / 4)
+}
+
+/// Finds what a call removes from the stack. `keeps` is what `keeps_room` says
+/// of the function that calls.
+pub fn cleanup(cx: &Context, source: &Function, keeps: bool, call: &Insn, target: Option<u64>, import: Option<&str>) -> Cleanup {
     let image = &cx.program.image;
     if image.abi != Abi::X86 {
         return Cleanup::default();
@@ -145,7 +232,7 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
     // What the code right after the call removes belongs to this call.
     let next = source.code.get(&call.end());
     let after = next.and_then(stack_change).filter(|n| (1..1 << 12).contains(n));
-    let caller = Cleanup { removed: 0, limit: after.map(|n| n as usize / 4) };
+    let caller = Cleanup { removed: 0, limit: after.map(|n| n as usize / 4).or_else(|| pushed(source, call)) };
     if let Some((name, removed)) = import.and_then(|n| Some((n, cx.program.pack.removed(n, image)?))) {
         let limit = cx.library(name).filter(|s| !s.variadic).map(|s| s.slots());
         return Cleanup { removed: removed.into(), limit };
@@ -175,7 +262,8 @@ pub fn cleanup(cx: &Context, source: &Function, call: &Insn, target: Option<u64>
         }
     }
     // GCC takes back the room the called function removed.
-    let removed = taken_back(source, call, false);
+    let restored = room_restored(source, call);
+    let removed = if restored > 0 && keeps { restored } else { taken_back(source, call, false) };
     if removed > 0 {
         return Cleanup { removed, limit: Some(removed as usize / 4) };
     }

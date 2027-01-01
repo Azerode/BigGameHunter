@@ -238,6 +238,30 @@ fn calls_through_pointers_keep_their_arguments() {
 }
 
 #[test]
+fn calls_through_pointers_take_their_arguments_from_the_stack() {
+    let run = |cc: &str, flags: &[&str], wanted: &[&str]| {
+        let program = common::scratch(&format!("values-methods-{cc}{}", flags.concat())).join("methods.exe");
+        common::compile(cc, flags, &source("methods.c"), &program).unwrap();
+        let (_, code) = decompile(&program);
+        assert!(!code.contains("// Incomplete"), "{cc} {flags:?}\n{code}");
+        assert!(!code.lines().any(|l| l.contains("func") && l.ends_with("();") && !l.contains("(*")), "{cc} {flags:?}\n{code}");
+        contains(&code, wanted);
+    };
+    if !cfg!(windows) && common::installed("i686-w64-mingw32-gcc") {
+        // The argument of two calls is ready before the code that chooses.
+        for level in ["-O1", "-O2", "-Os"] {
+            run("i686-w64-mingw32-gcc", &[level], &["func1(a1, a2)", "func2(a1);", "func3(a1);"]);
+        }
+    } else {
+        eprintln!("skipped: no compiler for 32-bit Windows here");
+    }
+    if !cfg!(windows) && common::makes_x86("gcc") {
+        // The other parameters are still in the memory of the arguments.
+        run("gcc", &["-m32", "-O2"], &["    func1(ptr1);"]);
+    }
+}
+
+#[test]
 fn projects_use_the_lists_of_the_symbols() {
     let Some(cc) = common::compiler() else { return };
     let program = common::scratch("values-project").join("doors.exe");

@@ -61,7 +61,7 @@ fn declarations(text: &'static str) -> Declarations {
 
 const NEVER_RETURN: &[&str] = &[
     "exit", "_exit", "_Exit", "abort", "quick_exit", "__assert_fail", "_assert", "__stack_chk_fail", "__stack_chk_fail_local", "longjmp",
-    "ExitProcess", "__libc_start_main", "_cexit_and_exit", "err", "errx",
+    "ExitProcess", "RpcRaiseException", "RtlRaiseStatus", "__libc_start_main", "_cexit_and_exit", "err", "errx",
 ];
 
 /// Names added by GCC, Clang, glibc and MinGW start-up code.
