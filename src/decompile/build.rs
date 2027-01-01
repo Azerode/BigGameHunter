@@ -677,7 +677,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let apart = source.ways.values().flatten().any(|w| matches!(w.catch.place, Start::Apart { .. }));
     let kept = apart.then(|| Kept::new(func, cx, source));
     let listed = listed(cx, source);
-    let room = if abi == Abi::X86 { makes_room(source) } else { None };
+    let room = if abi == Abi::X86 { makes_room(source) } else { pushes_rax(source) };
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
         let mut lifter = Lifter::new(func).with_image(&cx.program.image);
@@ -709,7 +709,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
             let flow = match tail {
                 _ if listing.is_some() => Flow::Next,
                 _ if room == Some(at) => {
-                    lifter.move_stack(-4);
+                    lifter.move_stack(-i64::from(insn.size));
                     Flow::Next
                 }
                 Some(jump) => Flow::Jump(jump.target(), None),
@@ -1032,6 +1032,18 @@ fn makes_room(source: &Function) -> Option<u64> {
         }
     }
     None
+}
+
+/// Same for x64: functions start with a `push` of `rax`, which has nothing yet.
+fn pushes_rax(source: &Function) -> Option<u64> {
+    let mut start = source.instructions().skip_while(|i| i.addr < source.addr);
+    let pushed = |i: &Insn, which: fn(u8) -> bool| i.name == "push" && matches!(i.operands[..], [Operand::Reg(r)] if r.class == RegClass::Gp && which(r.num));
+    start.find(|i| !pushed(i, |r| r != RAX) && i.name != "endbr64" && !is_frame(i)).filter(|i| pushed(i, |r| r == RAX)).map(|i| i.addr)
+}
+
+/// `mov rbp, rsp`.
+fn is_frame(i: &Insn) -> bool {
+    i.name == "mov" && matches!(i.operands[..], [Operand::Reg(to), Operand::Reg(from)] if to.num == RBP && from.num == RSP)
 }
 
 /// Whether an instruction only puts the function in the list of those that

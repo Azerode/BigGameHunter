@@ -3,12 +3,12 @@
 //! The file holds numbered streams, cut into blocks. One describes the types,
 //! one lists the modules, and each module has a stream for its functions.
 
-use super::{Cursor, Field, FrameBase, FunctionSymbols, Local, Names, Record, Symbols, Variable};
+use super::{Cursor, Field, FrameBase, FunctionSymbols, Local, NamedValues, Names, Record, Symbols, Variable};
 use crate::ctype::CType;
 use crate::image::{Arch, Image, Reader};
 use crate::model::identifier;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
 const MAGIC: &[u8] = b"Microsoft C/C\x2b\x2b MSF 7.00\r\n\x1aDS\0\0\0";
@@ -154,6 +154,7 @@ pub fn load(image: &Image, bytes: &[u8], out: &mut Symbols) {
     let mut pdb = Pdb::new(&types, image);
     let _ = pdb.read(&streams, out);
     pdb.read_records(out);
+    out.lists.append(&mut pdb.lists);
 }
 
 /// The stream of each module, and how many of its bytes are symbols.
@@ -303,6 +304,7 @@ struct Pdb<'a> {
     typedefs: HashMap<u32, String>,
     known: HashMap<u32, CType>,
     names: Names,
+    lists: BTreeMap<String, NamedValues>,
     waiting: Vec<(String, u32)>,
     sizes: HashMap<String, u64>,
 }
@@ -318,6 +320,36 @@ struct Shape {
     unique: String,
 }
 
+/// A type whose values have names.
+struct Enumeration {
+    announced: bool,
+    /// What its values are.
+    number: u32,
+    fields: u32,
+    name: String,
+    unique: String,
+}
+
+/// Reads one value of an enumeration, or the place of the next ones.
+fn named_value(c: &mut Cursor, out: &mut Vec<(String, u64)>, next: &mut Option<u32>) -> Option<()> {
+    while c.r.uint(c.at, 1).ok()? >= 0xf0 {
+        c.uint(1)?;
+    }
+    match c.uint(2)? as u16 {
+        leaf::ENUMERATE => {
+            c.uint(2)?;
+            let value = number(c)?;
+            out.push((identifier(&name(c)?), value));
+        }
+        leaf::CONTINUED => {
+            c.uint(2)?;
+            *next = Some(c.uint(4)? as u32);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 impl<'a> Pdb<'a> {
     fn new(types: &'a [u8], image: &Image) -> Pdb<'a> {
         let r = Reader(types);
@@ -331,6 +363,7 @@ impl<'a> Pdb<'a> {
             typedefs: HashMap::new(),
             known: HashMap::new(),
             names: Names::default(),
+            lists: BTreeMap::new(),
             waiting: Vec::new(),
             sizes: HashMap::new(),
         };
@@ -343,6 +376,9 @@ impl<'a> Pdb<'a> {
                     sizes.insert(s.unique.clone(), s.size);
                     out.complete.insert(s.unique, t);
                 }
+            }
+            if let Some(e) = out.enumeration(t).filter(|e| !e.announced && plain_name(&e.name).is_some()) {
+                out.complete.entry(e.unique).or_insert(t);
             }
         }
         out
@@ -380,7 +416,7 @@ impl<'a> Pdb<'a> {
             if *kind == kind::UDT {
                 let mut c = cursor(data);
                 let (Some(t), Some(name)) = (c.uint(4), name(&mut c)) else { continue };
-                let unnamed = self.shape(t as u32).is_some_and(|s| is_unnamed(&s.name));
+                let unnamed = self.shape(t as u32).map(|s| s.name).or_else(|| self.enumeration(t as u32).map(|e| e.name)).is_some_and(|n| is_unnamed(&n));
                 if unnamed {
                     self.typedefs.entry(t as u32).or_insert(name);
                 }
@@ -630,10 +666,7 @@ impl<'a> Pdb<'a> {
                 }
                 self.ctype(target, depth + 1).pointer()
             }
-            leaf::ENUM => {
-                c.uint(4)?;
-                self.ctype(c.uint(4)? as u32, depth + 1)
-            }
+            leaf::ENUM => self.listed(t, depth)?,
             leaf::ARRAY => {
                 let element = self.ctype(c.uint(4)? as u32, depth + 1);
                 c.uint(4)?;
@@ -661,6 +694,38 @@ impl<'a> Pdb<'a> {
                 self.structure(t, &shape, &name, typedef)
             }
         })
+    }
+
+    /// A number whose values have names.
+    fn listed(&mut self, t: u32, depth: usize) -> Option<CType> {
+        let mut e = self.enumeration(t)?;
+        if e.announced {
+            if let Some(whole) = self.complete.get(&e.unique).and_then(|t| self.enumeration(*t)) {
+                e = whole;
+            }
+        }
+        let number = self.ctype(e.number, depth + 1).plain();
+        let CType::Int(size, signed) = number else { return Some(number) };
+        let mut values = Vec::new();
+        let mut list = Some(e.fields);
+        for _ in 0..1000 {
+            let Some((leaf::FIELDS, mut c)) = list.take().and_then(|t| self.record(t)) else { break };
+            while named_value(&mut c, &mut values, &mut list).is_some() {}
+        }
+        let own = self.typedefs.get(&t).cloned();
+        let typedef = own.is_some();
+        let name = own.or_else(|| plain_name(&e.name));
+        Some(self.names.listed(name.as_deref(), typedef, values, (size, signed), &mut self.lists))
+    }
+
+    fn enumeration(&self, t: u32) -> Option<Enumeration> {
+        let Some((leaf::ENUM, mut c)) = self.record(t) else { return None };
+        c.uint(2)?;
+        let properties = c.uint(2)?;
+        let (number, fields) = (c.uint(4)? as u32, c.uint(4)? as u32);
+        let own = name(&mut c)?;
+        let unique = if properties & 0x200 != 0 { name(&mut c) } else { None };
+        Some(Enumeration { announced: properties & 0x80 != 0, number, fields, unique: unique.unwrap_or_else(|| own.clone()), name: own })
     }
 
     fn structure(&mut self, t: u32, shape: &Shape, name: &str, typedef: bool) -> CType {

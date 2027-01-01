@@ -2,7 +2,7 @@
 
 What the [specification](specification.md) asks for and the application does not do yet, with what was asked for since. Every pull request that adds something removes it here, and adds the limits it leaves.
 
-Last update: 1 January 2027, with the names of the members of other makers' controls and libraries in VB6. Before it, the classes of Free Pascal and their virtual calls, three times fewer `goto` in C#, shorter checks on GitHub for each pull request, the libraries inside a program, now apart from its own code in the map of features, very large programs: faster, with less memory, and a percentage while they are read, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
+Last update: 1 January 2027, with the enumerations of the symbols and the constants of Windows and Linux by their name. Before it, the names of the members of other makers' controls and libraries in VB6, the classes of Free Pascal and their virtual calls, three times fewer `goto` in C#, shorter checks on GitHub for each pull request, the libraries inside a program, now apart from its own code in the map of features, very large programs: faster, with less memory, and a percentage while they are read, the functions that had a value or an instruction missing, now under 1%, the analysis process of Windows, cut off from files and the network, the changes made in the window, which no longer read the whole program again, the structures of programs without symbols, the lists and the texts of Rust, the code of the C++ library that compilers copy into programs, the variables of C++ that share a place of the stack, and the exceptions of 32-bit programs of Visual C++, `switch` on texts, `await` in `catch`, tuples and patterns of C#, the texts of Rust, and `go` and `defer`.
 
 - **[For all programs](#for-all-programs)**: reading, using the application, finding features
 - **[For one language](#for-one-language)**: C++, Go, Rust, Free Pascal, C#, VB6
@@ -23,10 +23,10 @@ Priorities:
 - [ ] **P3** Structures of programs without symbols: a field used with several types appears as `*(double *)&a->field_8`, and a pointer that starts at a field and then follows a list keeps the type of the field
 - [ ] **P2** Recognition of other versions of the C library than those included (GNU 2.27, 2.31, 2.35 and 2.39, musl, MinGW), and of libraries compiled with other options
 - [ ] **P2** Names of the local variables that an optimised program keeps in registers. Symbols give the others
-- [ ] **P2** Enumerations by name: symbols describe them, but they appear as integers
 - [ ] **P2** Parameters of functions called through a pointer: `func1(a, b)` works, but the pointer is declared without them
-- [ ] **P2** Named constants, such as `GENERIC_READ` instead of `0x80000000`
-- [ ] **P2** Functions of Windows: about 6,800 are declared, but their structures are `void *`, such as the `RECT` of `GetWindowRect`, and their constants are numbers. The 80 that receive a structure by value, and those that the headers of MinGW do not have, only show their name
+- [ ] **P3** Constants by name: about 400 functions of Windows and Linux have them. Some numbers stay: a handle compared with `-1` instead of `INVALID_HANDLE_VALUE`, the messages that dialog procedures receive, the keys of `WM_KEYDOWN`, and keys of the registry kept in variables
+- [ ] **P3** Enumerations by name: without symbols, a function that gives back a value of a list does not say so, two comparisons that the compiler made one (`a1 - 1 <= 1`) keep their numbers, and so do values that the source keeps in an `int`
+- [ ] **P2** Functions of Windows: about 6,800 are declared, but their structures are `void *`, such as the `RECT` of `GetWindowRect`. The 80 that receive a structure by value, and those that the headers of MinGW do not have, only show their name
 - [ ] **P3** Compiler: read from what the tools wrote in the file. Programs whose author removed it show nothing, the version of the linker of MinGW and of old compilers is not told, and nothing checks that the texts are true
 - [ ] **P3** Packed and scrambled files: UPX was tried with real files, the others only by the names that they are known to leave. Tools that hide their name are noticed when the code looks encrypted and the program imports 40 functions or fewer
 - [ ] **P3** Recognition of the static runtime of Microsoft compilers: its files are not public. Anybody with Visual Studio can make the signatures with `bgh signatures`
@@ -71,7 +71,7 @@ Priorities:
 - [ ] **P3** Window: the place on the screen is not remembered, only the size. Symbols given on the command line cannot be removed from the menu
 - [ ] **P3** Window to choose files: it is laid out as the one of Windows, but it is not the one of the system. It cannot make, rename or delete a folder, and does not show the network or the last files
 - [ ] **P3** Window: opened on one real Windows computer, but its tabs were only tried on virtual screens, and never with Wayland
-- [ ] **P3** Projects: enumerations, bit fields, structures passed by value or declared inside another one
+- [ ] **P3** Projects: new enumerations (those of the symbols can be used), bit fields, structures passed by value or declared inside another one
 - [ ] **P3** Projects: a local variable is known by the name that this version gives it, such as `v1`, and another version can number them differently
 - [ ] **P3** Downloads for ARM64, and a check for new versions
 

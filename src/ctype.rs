@@ -23,6 +23,9 @@ pub enum CType {
     Method(Box<CType>),
     /// A structure or union described by the symbols of the program.
     Record(String),
+    /// A number of a list that gives names to its values: the name of the list,
+    /// the size in bytes, and whether it is signed.
+    Listed(String, u8, bool),
     /// Elements and their number, inside a structure or as a variable.
     Array(Box<CType>, u64),
 }
@@ -36,7 +39,7 @@ impl CType {
     pub fn size(&self, word: u8) -> u8 {
         match self {
             CType::Void => 0,
-            CType::Int(s, _) | CType::Float(s) | CType::Truth(s) => *s,
+            CType::Int(s, _) | CType::Float(s) | CType::Truth(s) | CType::Listed(_, s, _) => *s,
             CType::Char => 1,
             CType::Pointer(_) | CType::Function | CType::Method(_) | CType::Value(_) => word,
             // `Symbols::size` knows these.
@@ -53,7 +56,15 @@ impl CType {
     }
 
     pub fn is_signed(&self) -> bool {
-        matches!(self, CType::Int(_, true) | CType::Char)
+        matches!(self, CType::Int(_, true) | CType::Char | CType::Listed(_, _, true))
+    }
+
+    /// The same number without the names of its values.
+    pub fn plain(&self) -> CType {
+        match self {
+            CType::Listed(_, size, signed) => CType::Int(*size, *signed),
+            t => t.clone(),
+        }
     }
 
     /// Writes a declaration of `name`, or the bare type when `name` is empty.
@@ -102,6 +113,8 @@ impl CType {
             CType::Float(4) => simple("float"),
             CType::Float(_) => simple("double"),
             CType::Named(n) | CType::Value(n) | CType::Record(n) => simple(n),
+            // What comes after this sign tells which list of a library it is.
+            CType::Listed(n, ..) => simple(n.split(':').next().unwrap_or(n)),
             CType::Function | CType::Method(_) => ("void".to_string(), "*".to_string()),
             CType::Array(t, _) => t.clone().pointer().split(),
             CType::Pointer(inner) => {

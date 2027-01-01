@@ -112,6 +112,11 @@ impl<'a> Reader<'a> {
             let word = self.peek();
             match word {
                 "const" | "volatile" | "static" | "extern" | "register" | "restrict" => {}
+                "enum" if basic.is_empty() && other.is_none() => {
+                    self.at += 1;
+                    other = Some(CType::Named(format!("enum {}", self.name()?)));
+                    continue;
+                }
                 "struct" | "union" if basic.is_empty() && other.is_none() => {
                     self.at += 1;
                     let tag = self.name()?;
@@ -285,6 +290,11 @@ fn settle(t: &mut CType, symbols: &Symbols, known: &dyn Fn(&str) -> bool) -> Res
         CType::Pointer(t) | CType::Array(t, _) => settle(t, symbols, known),
         CType::Named(n) if symbols.records.contains_key(n) => {
             *t = CType::Record(n.clone());
+            Ok(())
+        }
+        CType::Named(n) if symbols.lists.contains_key(n) => {
+            let (size, signed) = symbols.lists[n].number;
+            *t = CType::Listed(n.clone(), size, signed);
             Ok(())
         }
         CType::Named(n) | CType::Record(n) if symbols.records.contains_key(n) || known(n) => Ok(()),

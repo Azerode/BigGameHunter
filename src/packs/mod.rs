@@ -20,7 +20,7 @@ use crate::image::Image;
 use crate::model::Program;
 use crate::objects::Meaning;
 use crate::outline::Outline;
-use crate::symbols::{LibraryType, Record};
+use crate::symbols::{LibraryType, NamedValues, Record};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Version of the `LanguagePack` contract.
@@ -168,6 +168,17 @@ pub trait LanguagePack: Sync {
     /// Declaration of a standard library function.
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
         c::CPack.prototype(name, image)
+    }
+
+    /// The values that have a name, for a type of the declarations above.
+    fn named_values(&self, list: &str) -> Option<&'static NamedValues> {
+        c::constants::list(list)
+    }
+
+    /// The name of a number that a library function receives as an address.
+    /// `parameter` counts from 0.
+    fn named_address(&self, function: &str, parameter: usize, value: u64, image: &Image) -> Option<&'static str> {
+        c::constants::address(function, parameter, value, image)
     }
 
     /// Fixed declaration of a function the program itself must define, such as
