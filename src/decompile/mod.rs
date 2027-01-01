@@ -24,6 +24,7 @@ mod imports;
 pub mod ir;
 mod joined;
 mod lifetimes;
+mod kinds;
 mod later;
 mod made;
 mod lift;
@@ -658,6 +659,7 @@ fn body(cx: &Context, addr: u64, values: &[(usize, u64)]) -> Body {
     }
     copied::find(cx, &mut body.objects, &mut body.func);
     shared::find(cx, &mut body.objects, &mut body.locals, &mut body.func);
+    kinds::find(cx, &body.objects, &mut body.locals, &body.func);
     zeroed::find(cx, &body.locals, &mut body.func);
     lists::find(cx, &body.locals, &body.params, &body.param_vars, &mut body.func);
     ssa::split_critical_edges(&mut body.func);

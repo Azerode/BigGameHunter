@@ -51,9 +51,15 @@ fn read() -> Table {
     out
 }
 
+fn system(format: Format) -> &'static str {
+    match format {
+        Format::Pe => "windows",
+        Format::Elf => "linux",
+    }
+}
+
 fn uses(name: &str, image: &Image) -> &'static [(usize, String)] {
-    let system = if image.format == Format::Pe { "windows" } else { "linux" };
-    table().uses.get(system).and_then(|u| u.get(name)).map_or(&[], |u| u)
+    table().uses.get(system(image.format)).and_then(|u| u.get(name)).map_or(&[], |u| u)
 }
 
 /// A list, from the name of a type: `unsigned int:windows.access`.
@@ -84,9 +90,9 @@ pub fn address(function: &str, parameter: usize, value: u64, image: &Image) -> O
 }
 
 /// A field of a structure, whose values have names.
-pub fn field(structure: &str, field: &str, size: u8, signed: bool) -> Option<CType> {
+pub fn field(structure: &str, field: &str, size: u8, signed: bool, format: Format) -> Option<CType> {
     let place = format!("{}.{field}", structure.replace(' ', "~"));
-    let (_, list) = table().uses["windows"].get(place.as_str())?.first()?;
+    let (_, list) = table().uses[system(format)].get(place.as_str())?.first()?;
     Some(CType::Listed(format!("{}:{list}", CType::Int(size, signed).name()), size, signed))
 }
 

@@ -450,6 +450,28 @@ struct~sockaddr_in.sin_family =family
 = limit RLIMIT_CPU=0 RLIMIT_FSIZE=1 RLIMIT_DATA=2 RLIMIT_STACK=3 RLIMIT_CORE=4 RLIMIT_RSS=5 RLIMIT_NPROC=6 RLIMIT_NOFILE=7 RLIMIT_MEMLOCK=8 RLIMIT_AS=9
 = trace PTRACE_TRACEME=0 PTRACE_PEEKTEXT=1 PTRACE_PEEKDATA=2 PTRACE_POKETEXT=4 PTRACE_POKEDATA=5 PTRACE_CONT=7 PTRACE_KILL=8 PTRACE_SINGLESTEP=9 PTRACE_ATTACH=10 PTRACE_DETACH=11 PTRACE_SYSCALL=18
 = process PR_SET_PDEATHSIG=1 PR_SET_DUMPABLE=4 PR_SET_KEEPCAPS=8 PR_SET_NAME=f PR_GET_NAME=10 PR_SET_SECCOMP=16 PR_SET_NO_NEW_PRIVS=26
+= file| S_IFMT=f000 S_IFSOCK=c000 S_IFLNK=a000 S_IFREG=8000 S_IFBLK=6000 S_IFDIR=4000 S_IFCHR=2000 S_IFIFO=1000 S_ISUID=800 S_ISGID=400 S_ISVTX=200 S_IRWXU=1c0 S_IRWXG=38 S_IRWXO=7 S_IRUSR=100 S_IWUSR=80 S_IXUSR=40 S_IRGRP=20 S_IWGRP=10 S_IXGRP=8 S_IROTH=4 S_IWOTH=2 S_IXOTH=1
+= entry DT_UNKNOWN=0 DT_FIFO=1 DT_CHR=2 DT_DIR=4 DT_BLK=6 DT_REG=8 DT_LNK=a DT_SOCK=c DT_WHT=e
+= ready| POLLIN=1 POLLPRI=2 POLLOUT=4 POLLERR=8 POLLHUP=10 POLLNVAL=20
+= watched| EPOLLIN=1 EPOLLPRI=2 EPOLLOUT=4 EPOLLERR=8 EPOLLHUP=10 EPOLLRDHUP=2000 EPOLLONESHOT=40000000 EPOLLET=80000000
+= action| SA_NOCLDSTOP=1 SA_NOCLDWAIT=2 SA_SIGINFO=4 SA_ONSTACK=8000000 SA_RESTART=10000000 SA_NODEFER=40000000 SA_RESETHAND=80000000
+= lookup| AI_PASSIVE=1 AI_CANONNAME=2 AI_NUMERICHOST=4 AI_V4MAPPED=8 AI_ALL=10 AI_ADDRCONFIG=20 AI_NUMERICSERV=400
+= name| NI_NUMERICHOST=1 NI_NUMERICSERV=2 NI_NOFQDN=4 NI_NAMEREQD=8 NI_DGRAM=10
+= input| IGNBRK=1 BRKINT=2 IGNPAR=4 PARMRK=8 INPCK=10 ISTRIP=20 INLCR=40 IGNCR=80 ICRNL=100 IXON=400 IXANY=800 IXOFF=1000 IMAXBEL=2000 IUTF8=4000
+= output| OPOST=1 OLCUC=2 ONLCR=4 OCRNL=8 ONOCR=10 ONLRET=20
+= local| ISIG=1 ICANON=2 ECHO=8 ECHOE=10 ECHOK=20 ECHONL=40 NOFLSH=80 TOSTOP=100 ECHOCTL=200 ECHOKE=800 IEXTEN=8000
+= terminal TCSANOW=0 TCSADRAIN=1 TCSAFLUSH=2
+= flush TCIFLUSH=0 TCOFLUSH=1 TCIOFLUSH=2
+= here AT_FDCWD=ffffff9c
+= at| AT_SYMLINK_NOFOLLOW=100 AT_SYMLINK_FOLLOW=400 AT_EMPTY_PATH=1000
+= remove AT_REMOVEDIR=200
+= regex| REG_EXTENDED=1 REG_ICASE=2 REG_NEWLINE=4 REG_NOSUB=8
+= search| REG_NOTBOL=1 REG_NOTEOL=2
+= glob| GLOB_ERR=1 GLOB_MARK=2 GLOB_NOSORT=4 GLOB_DOOFFS=8 GLOB_NOCHECK=10 GLOB_APPEND=20 GLOB_NOESCAPE=40 GLOB_BRACE=400 GLOB_TILDE=1000
+= match| FNM_NOESCAPE=2 FNM_PATHNAME=1 FNM_PERIOD=4 FNM_LEADING_DIR=8 FNM_CASEFOLD=10
+= usage RUSAGE_SELF=0 RUSAGE_CHILDREN=ffffffff
+= timer ITIMER_REAL=0 ITIMER_VIRTUAL=1 ITIMER_PROF=2
+= changes| IN_ACCESS=1 IN_MODIFY=2 IN_ATTRIB=4 IN_CLOSE_WRITE=8 IN_CLOSE_NOWRITE=10 IN_OPEN=20 IN_MOVED_FROM=40 IN_MOVED_TO=80 IN_CREATE=100 IN_DELETE=200 IN_DELETE_SELF=400 IN_MOVE_SELF=800
 access 2:mode
 clock_getres 1:clock
 clock_gettime 1:clock
@@ -459,41 +481,64 @@ dcgettext 3:locale
 dlopen 2:load
 epoll_create1 1:events
 epoll_ctl 2:epoll
-faccessat 3:mode
+faccessat 1:here 3:mode 4:at
+fchmodat 1:here 4:at
+fchownat 1:here 5:at
 fcntl 2:control
 fcntl64 2:control
 flock 2:lock
+fnmatch 3:match
 fseek 3:move
 fseeko 3:move
 fseeko64 3:move
+fstatat 1:here 4:at
+fstatat64 1:here 4:at
+futimesat 1:here
 gethostbyaddr 3:family
+getitimer 1:timer
+getnameinfo 7:name
 getrlimit 1:limit
 getrlimit64 1:limit
+getrusage 1:usage
 getsockopt 2:layer
+glob 2:glob
+glob64 2:glob
 inet_ntop 1:family
 inet_pton 1:family
+inotify_add_watch 3:changes
 kill 2:signal
+linkat 1:here 3:here 5:at
 lseek 3:move
 lseek64 3:move
+mkdirat 1:here
+mkfifoat 1:here
+mknodat 1:here
 mmap 3:protection 4:map
 mmap64 3:protection 4:map
 mprotect 3:protection
+name_to_handle_at 1:here
 open 2:open
 open64 2:open
-openat 3:open
-openat64 3:open
+openat 1:here 3:open
+openat64 1:here 3:open
 pipe2 2:open
 prctl 1:process
 pthread_kill 2:signal
 pthread_sigmask 1:mask
 ptrace 1:trace
 raise 1:signal
+readlinkat 1:here
 recv 4:send
 recvfrom 4:send
 recvmsg 3:send
+regcomp 3:regex
+regexec 5:search
+renameat 1:here 3:here
+renameat2 1:here 3:here
 send 4:send
 sendmsg 3:send
 sendto 4:send
+setitimer 1:timer
 setlocale 1:locale
 setrlimit 1:limit
 setrlimit64 1:limit
@@ -508,9 +553,36 @@ signal 1:signal 2:handler
 sigprocmask 1:mask
 socket 1:family 2:socket 3:transport
 socketpair 1:family 2:socket
+statx 1:here 3:at
+struct~addrinfo.ai_family =family
+struct~addrinfo.ai_flags =lookup
+struct~addrinfo.ai_protocol =transport
+struct~addrinfo.ai_socktype =socket
+struct~dirent.d_type =entry
+struct~dirent64.d_type =entry
+struct~epoll_event.events =watched
+struct~hostent.h_addrtype =family
+struct~pollfd.events =ready
+struct~pollfd.revents =ready
+struct~sigaction.sa_flags =action
+struct~sockaddr.sa_family =family
+struct~sockaddr_in.sin_family =family
+struct~sockaddr_in6.sin6_family =family
+struct~sockaddr_storage.ss_family =family
+struct~stat.st_mode =file
+struct~stat64.st_mode =file
+struct~statx.stx_mode =file
+struct~termios.c_iflag =input
+struct~termios.c_lflag =local
+struct~termios.c_oflag =output
+symlinkat 2:here
 sysconf 1:configuration
 syslog 1:log
+tcflush 2:flush
+tcsetattr 2:terminal
 timerfd_create 1:clock
+unlinkat 1:here 3:remove
+utimensat 1:here 4:at
 wait3 2:wait
 wait4 3:wait
 waitpid 3:wait

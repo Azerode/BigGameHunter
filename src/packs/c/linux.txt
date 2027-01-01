@@ -1,0 +1,2144 @@
+The functions of the GNU C library and their structures, written by tools/linux.py.
+= Dl_info 32/16/32; dli_fname 0 char *; dli_fbase 8/4/8 void *; dli_sname 16/8/16 char *; dli_saddr 24/12/24 void *
+= ENTRY=entry 16/8/16; key 0 char *; data 8/4/8 void *
+=32 Elf32_Dyn 8; d_tag 0 int; d_un 4 Elf32_Dyn.1
+|32 Elf32_Dyn.1 4; d_val 0 unsigned int; d_ptr 0 unsigned int
+=64 Elf64_Dyn 16; d_tag 0 long long; d_un 8 Elf64_Dyn.1
+=a64 Elf64_Dyn 16; d_tag 0 long long; d_un 8 Elf64_Dyn.1
+|64 Elf64_Dyn.1 8; d_val 0 unsigned long long; d_ptr 0 unsigned long long
+|a64 Elf64_Dyn.1 8; d_val 0 unsigned long long; d_ptr 0 unsigned long long
+| __atomic_wide_counter 8; __value64 0 unsigned long long; __value32 0 __atomic_wide_counter.1
+= __atomic_wide_counter.1 8; __low 0 unsigned int; __high 4 unsigned int
+=64 __pthread_list_t=__pthread_internal_list 16; __prev 0 __pthread_list_t *; __next 8 __pthread_list_t *
+=a64 __pthread_list_t=__pthread_internal_list 16; __prev 0 __pthread_list_t *; __next 8 __pthread_list_t *
+=32 __pthread_slist_t=__pthread_internal_slist 4; __next 0 __pthread_slist_t *
+= __pthread_unwind_buf_t 104/44/216; __cancel_jmp_buf 0 struct __cancel_jmp_buf_tag[1]; __pad 72/28/184 void *[4]
+| cnd_t 48; __size 0 char[48]; __align 0 long long
+=64 cpu_set_t 128; __bits 0 unsigned long long[16]
+=32 cpu_set_t 128; __bits 0 unsigned int[32]
+=a64 cpu_set_t 128; __bits 0 unsigned long long[16]
+| epoll_data_t=epoll_data 8; ptr 0 void *; fd 0 int; u32 0 unsigned int; u64 0 unsigned long long
+=64 fd_set 128; fds_bits 0 long long[16]
+=32 fd_set 128; fds_bits 0 int[32]
+=a64 fd_set 128; fds_bits 0 long long[16]
+=64 femode_t 8; __control_word 0 unsigned short; __glibc_reserved 2 unsigned short; __mxcsr 4 unsigned int
+=32 femode_t 8; __control_word 0 unsigned short; __glibc_reserved 2 unsigned short; __mxcsr 4 unsigned int
+=64 fenv_t 32; __control_word 0 unsigned short; __glibc_reserved1 2 unsigned short; __status_word 4 unsigned short; __glibc_reserved2 6 unsigned short; __tags 8 unsigned short; __glibc_reserved3 10 unsigned short; __eip 12 unsigned int; __cs_selector 16 unsigned short; __opcode 16:16:11 unsigned int; __glibc_reserved4 16:27:5 unsigned int; __data_offset 20 unsigned int; __data_selector 24 unsigned short; __glibc_reserved5 26 unsigned short; __mxcsr 28 unsigned int
+=32 fenv_t 28; __control_word 0 unsigned short; __glibc_reserved1 2 unsigned short; __status_word 4 unsigned short; __glibc_reserved2 6 unsigned short; __tags 8 unsigned short; __glibc_reserved3 10 unsigned short; __eip 12 unsigned int; __cs_selector 16 unsigned short; __opcode 16:16:11 unsigned int; __glibc_reserved4 16:27:5 unsigned int; __data_offset 20 unsigned int; __data_selector 24 unsigned short; __glibc_reserved5 26 unsigned short
+=a64 fenv_t 8; __fpcr 0 unsigned int; __fpsr 4 unsigned int
+= fpos64_t=_G_fpos64_t 16; __pos 0 off64_t; __state 8 mbstate_t
+= fpos_t=_G_fpos_t 16/12/16; __pos 0 off_t; __state 8/4/8 mbstate_t
+= fsid_t 8; __val 0 int[2]
+= glob64_t 72/36/72; gl_pathc 0 size_t; gl_pathv 8/4/8 char **; gl_offs 16/8/16 size_t; gl_flags 24/12/24 int; gl_closedir 32/16/32 callback; gl_readdir 40/20/40 callback; gl_opendir 48/24/48 callback; gl_lstat 56/28/56 callback; gl_stat 64/32/64 callback
+= glob_t 72/36/72; gl_pathc 0 size_t; gl_pathv 8/4/8 char **; gl_offs 16/8/16 size_t; gl_flags 24/12/24 int; gl_closedir 32/16/32 callback; gl_readdir 40/20/40 callback; gl_opendir 48/24/48 callback; gl_lstat 56/28/56 callback; gl_stat 64/32/64 callback
+= mbstate_t 8; __count 0 int; __value 4 mbstate_t.1
+| mbstate_t.1 4; __wch 0 unsigned int; __wchb 0 char[4]
+=64 mcontext_t 256; gregs 0 long long[23]; fpregs 184 struct _libc_fpstate *; __reserved1 192 unsigned long long[8]
+=32 mcontext_t 88; gregs 0 int[19]; fpregs 76 struct _libc_fpstate *; oldmask 80 unsigned int; cr2 84 unsigned int
+=a64 mcontext_t 4384; fault_address 0 unsigned long long; regs 8 unsigned long long[31]; sp 256 unsigned long long; pc 264 unsigned long long; pstate 272 unsigned long long; __reserved 288 unsigned char[4096]
+|64 mtx_t 40; __size 0 char[40]; __align 0 long long
+|32 mtx_t 24; __size 0 char[24]; __align 0 int
+|a64 mtx_t 48; __size 0 char[48]; __align 0 long long
+= ns_msg=__ns_msg 80/48/80; _msg 0 void *; _eom 8/4/8 void *; _id 16/8/16 unsigned short; _flags 18/10/18 unsigned short; _counts 20/12/20 unsigned short[4]; _sections 32/20/32 void *[4]; _sect 64/36/64 int; _rrnum 68/40/68 int; _msg_ptr 72/44/72 void *
+= ns_rr=__ns_rr 1048/1044/1048; name 0 char[1025]; type 1026 unsigned short; rr_class 1028 unsigned short; ttl 1032 unsigned int; rdlength 1036 unsigned short; rdata 1040 void *
+= once_flag 4; __data 0 int
+= posix_spawn_file_actions_t 80/76/80; __allocated 0 int; __used 4 int; __actions 8 void *; __pad 16/12/16 int[16]
+= posix_spawnattr_t 336; __flags 0 short; __pgrp 4 pid_t; __sd 8 sigset_t; __ss 136 sigset_t; __sp 264 struct sched_param; __policy 268 int; __cgroup 272 int; __pad 276 int[15]
+|64 pthread_attr_t 56; __size 0 char[56]; __align 0 long long
+|32 pthread_attr_t 36; __size 0 char[36]; __align 0 int
+|a64 pthread_attr_t 64; __size 0 char[64]; __align 0 long long
+|64 pthread_barrier_t 32; __size 0 char[32]; __align 0 long long
+|32 pthread_barrier_t 20; __size 0 char[20]; __align 0 int
+|a64 pthread_barrier_t 32; __size 0 char[32]; __align 0 long long
+|64 pthread_barrierattr_t 4; __size 0 char[4]; __align 0 int
+|32 pthread_barrierattr_t 4; __size 0 char[4]; __align 0 int
+|a64 pthread_barrierattr_t 8; __size 0 char[8]; __align 0 int
+| pthread_cond_t 48; __data 0 struct __pthread_cond_s; __size 0 char[48]; __align 0 long long
+|64 pthread_condattr_t 4; __size 0 char[4]; __align 0 int
+|32 pthread_condattr_t 4; __size 0 char[4]; __align 0 int
+|a64 pthread_condattr_t 8; __size 0 char[8]; __align 0 int
+|64 pthread_mutex_t 40; __data 0 struct __pthread_mutex_s; __size 0 char[40]; __align 0 long long
+|32 pthread_mutex_t 24; __data 0 struct __pthread_mutex_s; __size 0 char[24]; __align 0 int
+|a64 pthread_mutex_t 48; __data 0 struct __pthread_mutex_s; __size 0 char[48]; __align 0 long long
+|64 pthread_mutexattr_t 4; __size 0 char[4]; __align 0 int
+|32 pthread_mutexattr_t 4; __size 0 char[4]; __align 0 int
+|a64 pthread_mutexattr_t 8; __size 0 char[8]; __align 0 int
+|64 pthread_rwlock_t 56; __data 0 struct __pthread_rwlock_arch_t; __size 0 char[56]; __align 0 long long
+|32 pthread_rwlock_t 32; __data 0 struct __pthread_rwlock_arch_t; __size 0 char[32]; __align 0 int
+|a64 pthread_rwlock_t 56; __data 0 struct __pthread_rwlock_arch_t; __size 0 char[56]; __align 0 long long
+| pthread_rwlockattr_t 8; __size 0 char[8]; __align 0 long
+= regex_t=re_pattern_buffer 64/32/64; buffer 0 void *; allocated 8/4/8 unsigned long; used 16/8/16 unsigned long; syntax 24/12/24 unsigned long; fastmap 32/16/32 char *; translate 40/20/40 void *; re_nsub 48/24/48 size_t; can_be_null 56/28/56:0:1 unsigned int; regs_allocated 56/28/56:1:2 unsigned int; fastmap_accurate 56/28/56:3:1 unsigned int; no_sub 56/28/56:4:1 unsigned int; not_bol 56/28/56:5:1 unsigned int; not_eol 56/28/56:6:1 unsigned int; newline_anchor 56/28/56:7:1 unsigned int
+= regmatch_t 8; rm_so 0 int; rm_eo 4 int
+|64 sem_t 32; __size 0 char[32]; __align 0 long long
+|32 sem_t 16; __size 0 char[16]; __align 0 int
+|a64 sem_t 32; __size 0 char[32]; __align 0 long long
+= sigevent_t=sigevent 64; sigev_value 0 sigval_t; sigev_signo 8/4/8 int; sigev_notify 12/8/12 int;  16/12/16 sigevent_t.3
+|64 sigevent_t.3 48; _pad 0 int[12]; _tid 0 pid_t; _sigev_thread 0 sigevent_t.3.2
+|32 sigevent_t.3 52; _pad 0 int[13]; _tid 0 pid_t; _sigev_thread 0 sigevent_t.3.2
+|a64 sigevent_t.3 48; _pad 0 int[12]; _tid 0 pid_t; _sigev_thread 0 sigevent_t.3.2
+= sigevent_t.3.2 16/8/16; _function 0 callback; _attribute 8/4/8 pthread_attr_t *
+=64 siginfo_t 128; si_signo 0 int; si_errno 4 int; si_code 8 int; __pad0 12 int;  16 siginfo_t.4
+=32 siginfo_t 128; si_signo 0 int; si_errno 4 int; si_code 8 int;  12 siginfo_t.3
+=a64 siginfo_t 128; si_signo 0 int; si_errno 4 int; si_code 8 int; __pad0 12 int;  16 siginfo_t.4
+|32 siginfo_t.3 116; _pad 0 int[29];  0 siginfo_t.3.1;  0 siginfo_t.3.2;  0 siginfo_t.3.3;  0 siginfo_t.3.4;  0 siginfo_t.3.5;  0 siginfo_t.3.6;  0 siginfo_t.3.7
+=32 siginfo_t.3.1 8; si_pid 0 pid_t; si_uid 4 uid_t
+=32 siginfo_t.3.2 12; si_tid 0 int; si_overrun 4 int; si_sigval 8 sigval_t
+=32 siginfo_t.3.3 12; si_pid 0 pid_t; si_uid 4 uid_t; si_sigval 8 sigval_t
+=32 siginfo_t.3.4 20; si_pid 0 pid_t; si_uid 4 uid_t; si_status 8 int; si_utime 12 clock_t; si_stime 16 clock_t
+=32 siginfo_t.3.5 16; si_addr 0 void *; si_addr_lsb 4 short; _bounds 8 siginfo_t.3.5.2
+|32 siginfo_t.3.5.2 8; _addr_bnd 0 siginfo_t.3.5.2.0; _pkey 0 unsigned int
+=32 siginfo_t.3.5.2.0 8; _lower 0 void *; _upper 4 void *
+=32 siginfo_t.3.6 8; si_band 0 int; si_fd 4 int
+=32 siginfo_t.3.7 12; _call_addr 0 void *; _syscall 4 int; _arch 8 unsigned int
+|64 siginfo_t.4 112; _pad 0 int[28];  0 siginfo_t.4.1;  0 siginfo_t.4.2;  0 siginfo_t.4.3;  0 siginfo_t.4.4;  0 siginfo_t.4.5;  0 siginfo_t.4.6;  0 siginfo_t.4.7
+|a64 siginfo_t.4 112; _pad 0 int[28];  0 siginfo_t.4.1;  0 siginfo_t.4.2;  0 siginfo_t.4.3;  0 siginfo_t.4.4;  0 siginfo_t.4.5;  0 siginfo_t.4.6;  0 siginfo_t.4.7
+=64 siginfo_t.4.1 8; si_pid 0 pid_t; si_uid 4 uid_t
+=a64 siginfo_t.4.1 8; si_pid 0 pid_t; si_uid 4 uid_t
+=64 siginfo_t.4.2 16; si_tid 0 int; si_overrun 4 int; si_sigval 8 sigval_t
+=a64 siginfo_t.4.2 16; si_tid 0 int; si_overrun 4 int; si_sigval 8 sigval_t
+=64 siginfo_t.4.3 16; si_pid 0 pid_t; si_uid 4 uid_t; si_sigval 8 sigval_t
+=a64 siginfo_t.4.3 16; si_pid 0 pid_t; si_uid 4 uid_t; si_sigval 8 sigval_t
+=64 siginfo_t.4.4 32; si_pid 0 pid_t; si_uid 4 uid_t; si_status 8 int; si_utime 16 clock_t; si_stime 24 clock_t
+=a64 siginfo_t.4.4 32; si_pid 0 pid_t; si_uid 4 uid_t; si_status 8 int; si_utime 16 clock_t; si_stime 24 clock_t
+=64 siginfo_t.4.5 32; si_addr 0 void *; si_addr_lsb 8 short; _bounds 16 siginfo_t.4.5.2
+=a64 siginfo_t.4.5 32; si_addr 0 void *; si_addr_lsb 8 short; _bounds 16 siginfo_t.4.5.2
+|64 siginfo_t.4.5.2 16; _addr_bnd 0 siginfo_t.4.5.2.0; _pkey 0 unsigned int
+|a64 siginfo_t.4.5.2 16; _addr_bnd 0 siginfo_t.4.5.2.0; _pkey 0 unsigned int
+=64 siginfo_t.4.5.2.0 16; _lower 0 void *; _upper 8 void *
+=a64 siginfo_t.4.5.2.0 16; _lower 0 void *; _upper 8 void *
+=64 siginfo_t.4.6 16; si_band 0 long long; si_fd 8 int
+=a64 siginfo_t.4.6 16; si_band 0 long long; si_fd 8 int
+=64 siginfo_t.4.7 16; _call_addr 0 void *; _syscall 8 int; _arch 12 unsigned int
+=a64 siginfo_t.4.7 16; _call_addr 0 void *; _syscall 8 int; _arch 12 unsigned int
+=64 sigset_t 128; __val 0 unsigned long long[16]
+=32 sigset_t 128; __val 0 unsigned int[32]
+=a64 sigset_t 128; __val 0 unsigned long long[16]
+| sigval_t=sigval 8/4/8; sival_int 0 int; sival_ptr 0 void *
+= stack_t 24/12/24; ss_sp 0 void *; ss_flags 8/4/8 int; ss_size 16/8/16 size_t
+=64 struct~__cancel_jmp_buf_tag 72; __cancel_jmp_buf 0 long long[8]; __mask_was_saved 64 int
+=32 struct~__cancel_jmp_buf_tag 28; __cancel_jmp_buf 0 int[6]; __mask_was_saved 24 int
+=a64 struct~__cancel_jmp_buf_tag 184; __cancel_jmp_buf 0 unsigned long long[22]; __mask_was_saved 176 int
+= struct~__exit_status 4; e_termination 0 short; e_exit 2 short
+= struct~__pthread_cond_s 48; __wseq 0 __atomic_wide_counter; __g1_start 8 __atomic_wide_counter; __g_refs 16 unsigned int[2]; __g_size 24 unsigned int[2]; __g1_orig_size 32 unsigned int; __wrefs 36 unsigned int; __g_signals 40 unsigned int[2]
+=64 struct~__pthread_mutex_s 40; __lock 0 int; __count 4 unsigned int; __owner 8 int; __nusers 12 unsigned int; __kind 16 int; __spins 20 short; __elision 22 short; __list 24 __pthread_list_t
+=32 struct~__pthread_mutex_s 24; __lock 0 int; __count 4 unsigned int; __owner 8 int; __kind 12 int; __nusers 16 unsigned int;  20 struct __pthread_mutex_s.5
+=a64 struct~__pthread_mutex_s 40; __lock 0 int; __count 4 unsigned int; __owner 8 int; __nusers 12 unsigned int; __kind 16 int; __spins 20 int; __list 24 __pthread_list_t
+|32 struct~__pthread_mutex_s.5 4; __elision_data 0 struct __pthread_mutex_s.5.0; __list 0 __pthread_slist_t
+=32 struct~__pthread_mutex_s.5.0 4; __espins 0 short; __eelision 2 short
+=64 struct~__pthread_rwlock_arch_t 56; __readers 0 unsigned int; __writers 4 unsigned int; __wrphase_futex 8 unsigned int; __writers_futex 12 unsigned int; __pad3 16 unsigned int; __pad4 20 unsigned int; __cur_writer 24 int; __shared 28 int; __rwelision 32 char; __pad1 33 unsigned char[7]; __pad2 40 unsigned long long; __flags 48 unsigned int
+=32 struct~__pthread_rwlock_arch_t 32; __readers 0 unsigned int; __writers 4 unsigned int; __wrphase_futex 8 unsigned int; __writers_futex 12 unsigned int; __pad3 16 unsigned int; __pad4 20 unsigned int; __flags 24 unsigned char; __shared 25 unsigned char; __rwelision 26 char; __pad2 27 unsigned char; __cur_writer 28 int
+=a64 struct~__pthread_rwlock_arch_t 56; __readers 0 unsigned int; __writers 4 unsigned int; __wrphase_futex 8 unsigned int; __writers_futex 12 unsigned int; __pad3 16 unsigned int; __pad4 20 unsigned int; __cur_writer 24 int; __shared 28 int; __pad1 32 unsigned long long; __pad2 40 unsigned long long; __flags 48 unsigned int
+= struct~__res_state 568/512/568; retrans 0 int; retry 4 int; options 8 unsigned long; nscount 16/12/16 int; nsaddr_list 20/16/20 struct sockaddr_in[3]; id 68/64/68 unsigned short; dnsrch 72/68/72 char *[7]; defdname 128/96/128 char[256]; pfcode 384/352/384 unsigned long; ndots 392/356/392:0:4 unsigned int; nsort 392/356/392:4:4 unsigned int; ipv6_unavail 392/356/392:8:1 unsigned int; unused 392/356/392:9:23 unsigned int; sort_list 396/360/396 struct __res_state.13[10]; __glibc_unused_qhook 480/440/480 void *; __glibc_unused_rhook 488/444/488 void *; res_h_errno 496/448/496 int; _vcsock 500/452/500 int; _flags 504/456/504 unsigned int; _u 512/460/512 struct __res_state.19
+= struct~__res_state.13 8; addr 0 struct in_addr; mask 4 unsigned int
+| struct~__res_state.19 56/52/56; pad 0 char[52]; _ext 0 struct __res_state.19.1
+= struct~__res_state.19.1 56/44/56; nscount 0 unsigned short; nsmap 2 unsigned short[3]; nssocks 8 int[3]; nscount6 20 unsigned short; nsinit 22 unsigned short; nsaddrs 24 struct sockaddr_in6 *[3]; __glibc_reserved 48/36/48 unsigned int[2]
+=32 struct~_fpreg 10; significand 0 unsigned short[4]; exponent 8 unsigned short
+=64 struct~_fpstate 512; cwd 0 unsigned short; swd 2 unsigned short; ftw 4 unsigned short; fop 6 unsigned short; rip 8 unsigned long long; rdp 16 unsigned long long; mxcsr 24 unsigned int; mxcr_mask 28 unsigned int; _st 32 struct _fpxreg[8]; _xmm 160 struct _xmmreg[16]; __glibc_reserved1 416 unsigned int[24]
+=32 struct~_fpstate 624; cw 0 unsigned int; sw 4 unsigned int; tag 8 unsigned int; ipoff 12 unsigned int; cssel 16 unsigned int; dataoff 20 unsigned int; datasel 24 unsigned int; _st 28 struct _fpreg[8]; status 108 unsigned short; magic 110 unsigned short; _fxsr_env 112 unsigned int[6]; mxcsr 136 unsigned int; __glibc_reserved1 140 unsigned int; _fxsr_st 144 struct _fpxreg[8]; _xmm 272 struct _xmmreg[8]; __glibc_reserved2 400 unsigned int[56]
+=64 struct~_fpxreg 16; significand 0 unsigned short[4]; exponent 8 unsigned short; __glibc_reserved1 10 unsigned short[3]
+=32 struct~_fpxreg 16; significand 0 unsigned short[4]; exponent 8 unsigned short; __glibc_reserved1 10 unsigned short[3]
+=32 struct~_libc_fpreg 10; significand 0 unsigned short[4]; exponent 8 unsigned short
+=64 struct~_libc_fpstate 512; cwd 0 unsigned short; swd 2 unsigned short; ftw 4 unsigned short; fop 6 unsigned short; rip 8 unsigned long long; rdp 16 unsigned long long; mxcsr 24 unsigned int; mxcr_mask 28 unsigned int; _st 32 struct _libc_fpxreg[8]; _xmm 160 struct _libc_xmmreg[16]; __glibc_reserved1 416 unsigned int[24]
+=32 struct~_libc_fpstate 112; cw 0 unsigned int; sw 4 unsigned int; tag 8 unsigned int; ipoff 12 unsigned int; cssel 16 unsigned int; dataoff 20 unsigned int; datasel 24 unsigned int; _st 28 struct _libc_fpreg[8]; status 108 unsigned int
+=64 struct~_libc_fpxreg 16; significand 0 unsigned short[4]; exponent 8 unsigned short; __glibc_reserved1 10 unsigned short[3]
+=64 struct~_libc_xmmreg 16; element 0 unsigned int[4]
+= struct~_obstack_chunk 24/12/24; limit 0 char *; prev 8/4/8 struct _obstack_chunk *; contents 16/8/16 char[4]
+=64 struct~_xmmreg 16; element 0 unsigned int[4]
+=32 struct~_xmmreg 16; element 0 unsigned int[4]
+= struct~addrinfo 48/32/48; ai_flags 0 int; ai_family 4 int; ai_socktype 8 int; ai_protocol 12 int; ai_addrlen 16 socklen_t; ai_addr 24/20/24 struct sockaddr *; ai_canonname 32/24/32 char *; ai_next 40/28/40 struct addrinfo *
+=64 struct~aiocb 168; aio_fildes 0 int; aio_lio_opcode 4 int; aio_reqprio 8 int; aio_buf 16 void *; aio_nbytes 24 size_t; aio_sigevent 32 sigevent_t; __next_prio 96 struct aiocb *; __abs_prio 104 int; __policy 108 int; __error_code 112 int; __return_value 120 ssize_t; aio_offset 128 off_t; __pad 136 char[0]; __glibc_reserved 136 char[32]
+=32 struct~aiocb 144; aio_fildes 0 int; aio_lio_opcode 4 int; aio_reqprio 8 int; aio_buf 12 void *; aio_nbytes 16 size_t; aio_sigevent 20 sigevent_t; __next_prio 84 struct aiocb *; __abs_prio 88 int; __policy 92 int; __error_code 96 int; __return_value 100 ssize_t; aio_offset 104 off_t; __pad 108 char[4]; __glibc_reserved 112 char[32]
+=a64 struct~aiocb 168; aio_fildes 0 int; aio_lio_opcode 4 int; aio_reqprio 8 int; aio_buf 16 void *; aio_nbytes 24 size_t; aio_sigevent 32 sigevent_t; __next_prio 96 struct aiocb *; __abs_prio 104 int; __policy 108 int; __error_code 112 int; __return_value 120 ssize_t; aio_offset 128 off_t; __pad 136 char[0]; __glibc_reserved 136 char[32]
+= struct~aiocb64 168/144/168; aio_fildes 0 int; aio_lio_opcode 4 int; aio_reqprio 8 int; aio_buf 16/12/16 void *; aio_nbytes 24/16/24 size_t; aio_sigevent 32/20/32 sigevent_t; __next_prio 96/84/96 struct aiocb *; __abs_prio 104/88/104 int; __policy 108/92/108 int; __error_code 112/96/112 int; __return_value 120/100/120 ssize_t; aio_offset 128/104/128 off64_t; __glibc_reserved 136/112/136 char[32]
+= struct~aioinit 32; aio_threads 0 int; aio_num 4 int; aio_locks 8 int; aio_usedba 12 int; aio_debug 16 int; aio_numusers 20 int; aio_idle_time 24 int; aio_reserved 28 int
+= struct~aliasent 32/16/32; alias_name 0 char *; alias_members_len 8/4/8 size_t; alias_members 16/8/16 char **; alias_local 24/12/24 int
+= struct~argp 56/28/56; options 0 struct argp_option *; parser 8/4/8 callback; args_doc 16/8/16 char *; doc 24/12/24 char *; children 32/16/32 struct argp_child *; help_filter 40/20/40 callback; argp_domain 48/24/48 char *
+= struct~argp_child 32/16/32; argp 0 struct argp *; flags 8/4/8 int; header 16/8/16 char *; group 24/12/24 int
+= struct~argp_option 48/24/48; name 0 char *; key 8/4/8 int; arg 16/8/16 char *; flags 24/12/24 int; doc 32/16/32 char *; group 40/20/40 int
+= struct~argp_state 96/56/96; root_argp 0 struct argp *; argc 8/4/8 int; argv 16/8/16 char **; next 24/12/24 int; flags 28/16/28 unsigned int; arg_num 32/20/32 unsigned int; quoted 36/24/36 int; input 40/28/40 void *; child_inputs 48/32/48 void **; hook 56/36/56 void *; name 64/40/64 char *; err_stream 72/44/72 FILE *; out_stream 80/48/80 FILE *; pstate 88/52/88 void *
+= struct~cmsghdr 16/12/16; cmsg_len 0 size_t; cmsg_level 8/4/8 int; cmsg_type 12/8/12 int; __cmsg_data 16/12/16 unsigned char[0]
+= struct~cpuid_feature 32; cpuid_array 0 unsigned int[4]; active_array 16 unsigned int[4]
+= struct~dirent 280/268/280; d_ino 0 unsigned long; d_off 8/4/8 off_t; d_reclen 16/8/16 unsigned short; d_type 18/10/18 unsigned char; d_name 19/11/19 char[256]
+= struct~dirent64 280/276/280; d_ino 0 unsigned long long; d_off 8 off64_t; d_reclen 16 unsigned short; d_type 18 unsigned char; d_name 19 char[256]
+=64 struct~dl_find_object 96; dlfo_flags 0 unsigned long long; dlfo_map_start 8 void *; dlfo_map_end 16 void *; dlfo_link_map 24 struct link_map *; dlfo_eh_frame 32 void *; __dflo_reserved 40 unsigned long long[7]
+=32 struct~dl_find_object 88; dlfo_flags 0 unsigned long long; dlfo_map_start 8 void *; dlfo_map_end 12 void *; dlfo_link_map 16 struct link_map *; dlfo_eh_frame 20 void *; dlfo_eh_dbase 24 void *; __dlfo_eh_dbase_pad 28 unsigned int; __dflo_reserved 32 unsigned long long[7]
+=a64 struct~dl_find_object 96; dlfo_flags 0 unsigned long long; dlfo_map_start 8 void *; dlfo_map_end 16 void *; dlfo_link_map 24 struct link_map *; dlfo_eh_frame 32 void *; __dflo_reserved 40 unsigned long long[7]
+= struct~drand48_data 24; __x 0 unsigned short[3]; __old_x 6 unsigned short[3]; __c 12 unsigned short; __init 14 unsigned short; __a 16 unsigned long long
+= struct~epoll_event 12/12/16; events 0 unsigned int; data 4/4/8 epoll_data_t
+= struct~ether_addr 6; ether_addr_octet 0 unsigned char[6]
+= struct~exit_status 4; e_termination 0 short; e_exit 2 short
+= struct~file_handle 8; handle_bytes 0 unsigned int; handle_type 4 int; f_handle 8 unsigned char[0]
+= struct~fstab 48/28/48; fs_spec 0 char *; fs_file 8/4/8 char *; fs_vfstype 16/8/16 char *; fs_mntops 24/12/24 char *; fs_type 32/16/32 char *; fs_freq 40/20/40 int; fs_passno 44/24/44 int
+= struct~gaicb 56/40/56; ar_name 0 char *; ar_service 8/4/8 char *; ar_request 16/8/16 struct addrinfo *; ar_result 24/12/24 struct addrinfo *; __return 32/16/32 int; __glibc_reserved 36/20/36 int[5]
+= struct~group 32/16/32; gr_name 0 char *; gr_passwd 8/4/8 char *; gr_gid 16/8/16 gid_t; gr_mem 24/12/24 char **
+= struct~hostent 32/20/32; h_name 0 char *; h_aliases 8/4/8 char **; h_addrtype 16/8/16 int; h_length 20/12/20 int; h_addr_list 24/16/24 char **
+= struct~hsearch_data 16/12/16; table 0 void *; size 8/4/8 unsigned int; filled 12/8/12 unsigned int
+= struct~if_nameindex 16/8/16; if_index 0 unsigned int; if_name 8/4/8 char *
+= struct~ifaddrs 56/28/56; ifa_next 0 struct ifaddrs *; ifa_name 8/4/8 char *; ifa_flags 16/8/16 unsigned int; ifa_addr 24/12/24 struct sockaddr *; ifa_netmask 32/16/32 struct sockaddr *; ifa_ifu 40/20/40 struct ifaddrs.5; ifa_data 48/24/48 void *
+| struct~ifaddrs.5 8/4/8; ifu_broadaddr 0 struct sockaddr *; ifu_dstaddr 0 struct sockaddr *
+= struct~in6_addr 16; __in6_u 0 struct in6_addr.0
+| struct~in6_addr.0 16; __u6_addr8 0 unsigned char[16]; __u6_addr16 0 unsigned short[8]; __u6_addr32 0 unsigned int[4]
+= struct~in_addr 4; s_addr 0 unsigned int
+= struct~iovec 16/8/16; iov_base 0 void *; iov_len 8/4/8 size_t
+= struct~ipc_perm 48/36/48; __key 0 int; uid 4 uid_t; gid 8 gid_t; cuid 12 uid_t; cgid 16 gid_t; mode 20 mode_t; __seq 24 unsigned short; __pad2 26 unsigned short; __glibc_reserved1 32/28/32 unsigned long; __glibc_reserved2 40/32/40 unsigned long
+= struct~itimerspec 32/16/32; it_interval 0 struct timespec; it_value 16/8/16 struct timespec
+= struct~itimerval 32/16/32; it_interval 0 struct timeval; it_value 16/8/16 struct timeval
+= struct~lconv 96/56/96; decimal_point 0 char *; thousands_sep 8/4/8 char *; grouping 16/8/16 char *; int_curr_symbol 24/12/24 char *; currency_symbol 32/16/32 char *; mon_decimal_point 40/20/40 char *; mon_thousands_sep 48/24/48 char *; mon_grouping 56/28/56 char *; positive_sign 64/32/64 char *; negative_sign 72/36/72 char *; int_frac_digits 80/40/80 char; frac_digits 81/41/81 char; p_cs_precedes 82/42/82 char; p_sep_by_space 83/43/83 char; n_cs_precedes 84/44/84 char; n_sep_by_space 85/45/85 char; p_sign_posn 86/46/86 char; n_sign_posn 87/47/87 char; int_p_cs_precedes 88/48/88 char; int_p_sep_by_space 89/49/89 char; int_n_cs_precedes 90/50/90 char; int_n_sep_by_space 91/51/91 char; int_p_sign_posn 92/52/92 char; int_n_sign_posn 93/53/93 char
+=64 struct~link_map 40; l_addr 0 unsigned long long; l_name 8 char *; l_ld 16 Elf64_Dyn *; l_next 24 struct link_map *; l_prev 32 struct link_map *
+=32 struct~link_map 20; l_addr 0 unsigned int; l_name 4 char *; l_ld 8 Elf32_Dyn *; l_next 12 struct link_map *; l_prev 16 struct link_map *
+=a64 struct~link_map 40; l_addr 0 unsigned long long; l_name 8 char *; l_ld 16 Elf64_Dyn *; l_next 24 struct link_map *; l_prev 32 struct link_map *
+= struct~mmsghdr 64/32/64; msg_hdr 0 struct msghdr; msg_len 56/28/56 unsigned int
+= struct~mntent 40/24/40; mnt_fsname 0 char *; mnt_dir 8/4/8 char *; mnt_type 16/8/16 char *; mnt_opts 24/12/24 char *; mnt_freq 32/16/32 int; mnt_passno 36/20/36 int
+= struct~mount_attr 32; attr_set 0 unsigned long long; attr_clr 8 unsigned long long; propagation 16 unsigned long long; userns_fd 24 unsigned long long
+= struct~mq_attr 64/32/64; mq_flags 0 long; mq_maxmsg 8/4/8 long; mq_msgsize 16/8/16 long; mq_curmsgs 24/12/24 long; __pad 32/16/32 long[4]
+= struct~msghdr 56/28/56; msg_name 0 void *; msg_namelen 8/4/8 socklen_t; msg_iov 16/8/16 struct iovec *; msg_iovlen 24/12/24 size_t; msg_control 32/16/32 void *; msg_controllen 40/20/40 size_t; msg_flags 48/24/48 int
+=64 struct~msqid_ds 120; msg_perm 0 struct ipc_perm; msg_stime 48 time_t; msg_rtime 56 time_t; msg_ctime 64 time_t; __msg_cbytes 72 unsigned long long; msg_qnum 80 unsigned long long; msg_qbytes 88 unsigned long long; msg_lspid 96 pid_t; msg_lrpid 100 pid_t; __glibc_reserved4 104 unsigned long long; __glibc_reserved5 112 unsigned long long
+=32 struct~msqid_ds 88; msg_perm 0 struct ipc_perm; msg_stime 36 time_t; __msg_stime_high 40 unsigned int; msg_rtime 44 time_t; __msg_rtime_high 48 unsigned int; msg_ctime 52 time_t; __msg_ctime_high 56 unsigned int; __msg_cbytes 60 unsigned int; msg_qnum 64 unsigned int; msg_qbytes 68 unsigned int; msg_lspid 72 pid_t; msg_lrpid 76 pid_t; __glibc_reserved4 80 unsigned int; __glibc_reserved5 84 unsigned int
+=a64 struct~msqid_ds 120; msg_perm 0 struct ipc_perm; msg_stime 48 time_t; msg_rtime 56 time_t; msg_ctime 64 time_t; __msg_cbytes 72 unsigned long long; msg_qnum 80 unsigned long long; msg_qbytes 88 unsigned long long; msg_lspid 96 pid_t; msg_lrpid 100 pid_t; __glibc_reserved4 104 unsigned long long; __glibc_reserved5 112 unsigned long long
+= struct~netent 24/16/24; n_name 0 char *; n_aliases 8/4/8 char **; n_addrtype 16/8/16 int; n_net 20/12/20 unsigned int
+= struct~ntptimeval 72/36/72; time 0 struct timeval; maxerror 16/8/16 long; esterror 24/12/24 long; tai 32/16/32 long; __glibc_reserved1 40/20/40 long; __glibc_reserved2 48/24/48 long; __glibc_reserved3 56/28/56 long; __glibc_reserved4 64/32/64 long
+= struct~obstack 88/44/88; chunk_size 0 long; chunk 8/4/8 struct _obstack_chunk *; object_base 16/8/16 char *; next_free 24/12/24 char *; chunk_limit 32/16/32 char *; temp 40/20/40 struct obstack.5; alignment_mask 48/24/48 int; chunkfun 56/28/56 callback; freefun 64/32/64 callback; extra_arg 72/36/72 void *; use_extra_arg 80/40/80:0:1 unsigned int; maybe_empty_object 80/40/80:1:1 unsigned int; alloc_failed 80/40/80:2:1 unsigned int
+| struct~obstack.5 8/4/8; tempint 0 long; tempptr 0 void *
+= struct~option 32/16/32; name 0 char *; has_arg 8/4/8 int; flag 16/8/16 int *; val 24/12/24 int
+= struct~passwd 48/28/48; pw_name 0 char *; pw_passwd 8/4/8 char *; pw_uid 16/8/16 uid_t; pw_gid 20/12/20 gid_t; pw_gecos 24/16/24 char *; pw_dir 32/20/32 char *; pw_shell 40/24/40 char *
+= struct~pollfd 8; fd 0 int; events 4 short; revents 6 short
+= struct~printf_info 20; prec 0 int; width 4 int; spec 8 wchar_t; is_long_double 12:0:1 unsigned int; is_short 12:1:1 unsigned int; is_long 12:2:1 unsigned int; alt 12:3:1 unsigned int; space 12:4:1 unsigned int; left 12:5:1 unsigned int; showsign 12:6:1 unsigned int; group 12:7:1 unsigned int; extra 12:8:1 unsigned int; is_char 12:9:1 unsigned int; wide 12:10:1 unsigned int; i18n 12:11:1 unsigned int; is_binary128 12:12:1 unsigned int; __pad 12:13:3 unsigned int; user 14 unsigned short; pad 16 wchar_t
+= struct~prof 32/16/32; pr_base 0 void *; pr_size 8/4/8 size_t; pr_off 16/8/16 size_t; pr_scale 24/12/24 unsigned long
+= struct~protoent 24/12/24; p_name 0 char *; p_aliases 8/4/8 char **; p_proto 16/8/16 int
+= struct~random_data 48/28/48; fptr 0 int *; rptr 8/4/8 int *; state 16/8/16 int *; rand_type 24/12/24 int; rand_deg 28/16/28 int; rand_sep 32/20/32 int; end_ptr 40/24/40 int *
+= struct~re_registers 24/12/24; num_regs 0 unsigned int; start 8/4/8 int *; end 16/8/16 int *
+= struct~res_sym 24/12/24; number 0 int; name 8/4/8 char *; humanname 16/8/16 char *
+= struct~rlimit 16/8/16; rlim_cur 0 unsigned long; rlim_max 8/4/8 unsigned long
+= struct~rlimit64 16; rlim_cur 0 unsigned long long; rlim_max 8 unsigned long long
+= struct~rpcent 24/12/24; r_name 0 char *; r_aliases 8/4/8 char **; r_number 16/8/16 int
+= struct~rusage 144/72/144; ru_utime 0 struct timeval; ru_stime 16/8/16 struct timeval;  32/16/32 struct rusage.2;  40/20/40 struct rusage.3;  48/24/48 struct rusage.4;  56/28/56 struct rusage.5;  64/32/64 struct rusage.6;  72/36/72 struct rusage.7;  80/40/80 struct rusage.8;  88/44/88 struct rusage.9;  96/48/96 struct rusage.10;  104/52/104 struct rusage.11;  112/56/112 struct rusage.12;  120/60/120 struct rusage.13;  128/64/128 struct rusage.14;  136/68/136 struct rusage.15
+| struct~rusage.10 8/4/8; ru_oublock 0 long; __ru_oublock_word 0 long
+| struct~rusage.11 8/4/8; ru_msgsnd 0 long; __ru_msgsnd_word 0 long
+| struct~rusage.12 8/4/8; ru_msgrcv 0 long; __ru_msgrcv_word 0 long
+| struct~rusage.13 8/4/8; ru_nsignals 0 long; __ru_nsignals_word 0 long
+| struct~rusage.14 8/4/8; ru_nvcsw 0 long; __ru_nvcsw_word 0 long
+| struct~rusage.15 8/4/8; ru_nivcsw 0 long; __ru_nivcsw_word 0 long
+| struct~rusage.2 8/4/8; ru_maxrss 0 long; __ru_maxrss_word 0 long
+| struct~rusage.3 8/4/8; ru_ixrss 0 long; __ru_ixrss_word 0 long
+| struct~rusage.4 8/4/8; ru_idrss 0 long; __ru_idrss_word 0 long
+| struct~rusage.5 8/4/8; ru_isrss 0 long; __ru_isrss_word 0 long
+| struct~rusage.6 8/4/8; ru_minflt 0 long; __ru_minflt_word 0 long
+| struct~rusage.7 8/4/8; ru_majflt 0 long; __ru_majflt_word 0 long
+| struct~rusage.8 8/4/8; ru_nswap 0 long; __ru_nswap_word 0 long
+| struct~rusage.9 8/4/8; ru_inblock 0 long; __ru_inblock_word 0 long
+= struct~sched_param 4; sched_priority 0 int
+= struct~sembuf 6; sem_num 0 unsigned short; sem_op 2 short; sem_flg 4 short
+= struct~servent 32/16/32; s_name 0 char *; s_aliases 8/4/8 char **; s_port 16/8/16 int; s_proto 24/12/24 char *
+= struct~sgrp 32/16/32; sg_namp 0 char *; sg_passwd 8/4/8 char *; sg_adm 16/8/16 char **; sg_mem 24/12/24 char **
+=64 struct~shmid_ds 112; shm_perm 0 struct ipc_perm; shm_segsz 48 size_t; shm_atime 56 time_t; shm_dtime 64 time_t; shm_ctime 72 time_t; shm_cpid 80 pid_t; shm_lpid 84 pid_t; shm_nattch 88 unsigned long long; __glibc_reserved5 96 unsigned long long; __glibc_reserved6 104 unsigned long long
+=32 struct~shmid_ds 84; shm_perm 0 struct ipc_perm; shm_segsz 36 size_t; shm_atime 40 time_t; __shm_atime_high 44 unsigned int; shm_dtime 48 time_t; __shm_dtime_high 52 unsigned int; shm_ctime 56 time_t; __shm_ctime_high 60 unsigned int; shm_cpid 64 pid_t; shm_lpid 68 pid_t; shm_nattch 72 unsigned int; __glibc_reserved5 76 unsigned int; __glibc_reserved6 80 unsigned int
+=a64 struct~shmid_ds 112; shm_perm 0 struct ipc_perm; shm_segsz 48 size_t; shm_atime 56 time_t; shm_dtime 64 time_t; shm_ctime 72 time_t; shm_cpid 80 pid_t; shm_lpid 84 pid_t; shm_nattch 88 unsigned long long; __glibc_reserved5 96 unsigned long long; __glibc_reserved6 104 unsigned long long
+= struct~sigaction 152/140/152;  0 struct sigaction.0; sa_mask 8/4/8 sigset_t; sa_flags 136/132/136 int; sa_restorer 144/136/144 callback
+| struct~sigaction.0 8/4/8; sa_handler 0 callback; sa_sigaction 0 callback
+=64 struct~sigcontext 256; r8 0 unsigned long long; r9 8 unsigned long long; r10 16 unsigned long long; r11 24 unsigned long long; r12 32 unsigned long long; r13 40 unsigned long long; r14 48 unsigned long long; r15 56 unsigned long long; rdi 64 unsigned long long; rsi 72 unsigned long long; rbp 80 unsigned long long; rbx 88 unsigned long long; rdx 96 unsigned long long; rax 104 unsigned long long; rcx 112 unsigned long long; rsp 120 unsigned long long; rip 128 unsigned long long; eflags 136 unsigned long long; cs 144 unsigned short; gs 146 unsigned short; fs 148 unsigned short; __pad0 150 unsigned short; err 152 unsigned long long; trapno 160 unsigned long long; oldmask 168 unsigned long long; cr2 176 unsigned long long;  184 struct sigcontext.26; __reserved1 192 unsigned long long[8]
+=32 struct~sigcontext 88; gs 0 unsigned short; __gsh 2 unsigned short; fs 4 unsigned short; __fsh 6 unsigned short; es 8 unsigned short; __esh 10 unsigned short; ds 12 unsigned short; __dsh 14 unsigned short; edi 16 unsigned int; esi 20 unsigned int; ebp 24 unsigned int; esp 28 unsigned int; ebx 32 unsigned int; edx 36 unsigned int; ecx 40 unsigned int; eax 44 unsigned int; trapno 48 unsigned int; err 52 unsigned int; eip 56 unsigned int; cs 60 unsigned short; __csh 62 unsigned short; eflags 64 unsigned int; esp_at_signal 68 unsigned int; ss 72 unsigned short; __ssh 74 unsigned short; fpstate 76 struct _fpstate *; oldmask 80 unsigned int; cr2 84 unsigned int
+=a64 struct~sigcontext 4384; fault_address 0 unsigned long long; regs 8 unsigned long long[31]; sp 256 unsigned long long; pc 264 unsigned long long; pstate 272 unsigned long long; __reserved 288 unsigned char[4096]
+|64 struct~sigcontext.26 8; fpstate 0 struct _fpstate *; __fpstate_word 0 unsigned long long
+= struct~sigstack 16/8/16; ss_sp 0 void *; ss_onstack 8/4/8 int
+= struct~sockaddr 16; sa_family 0 unsigned short; sa_data 2 char[14]
+= struct~sockaddr_in 16; sin_family 0 unsigned short; sin_port 2 unsigned short; sin_addr 4 struct in_addr; sin_zero 8 unsigned char[8]
+= struct~sockaddr_in6 28; sin6_family 0 unsigned short; sin6_port 2 unsigned short; sin6_flowinfo 4 unsigned int; sin6_addr 8 struct in6_addr; sin6_scope_id 24 unsigned int
+=64 struct~sockaddr_storage 128; ss_family 0 unsigned short; __ss_padding 2 char[118]; __ss_align 120 unsigned long long
+=32 struct~sockaddr_storage 128; ss_family 0 unsigned short; __ss_padding 2 char[122]; __ss_align 124 unsigned int
+=a64 struct~sockaddr_storage 128; ss_family 0 unsigned short; __ss_padding 2 char[118]; __ss_align 120 unsigned long long
+= struct~sockaddr_un 110; sun_family 0 unsigned short; sun_path 2 char[108]
+= struct~spwd 72/36/72; sp_namp 0 char *; sp_pwdp 8/4/8 char *; sp_lstchg 16/8/16 long; sp_min 24/12/24 long; sp_max 32/16/32 long; sp_warn 40/20/40 long; sp_inact 48/24/48 long; sp_expire 56/28/56 long; sp_flag 64/32/64 unsigned long
+=64 struct~stat 144; st_dev 0 unsigned long long; st_ino 8 unsigned long long; st_nlink 16 unsigned long long; st_mode 24 mode_t; st_uid 28 uid_t; st_gid 32 gid_t; __pad0 36 int; st_rdev 40 unsigned long long; st_size 48 off_t; st_blksize 56 long long; st_blocks 64 long long; st_atim 72 struct timespec; st_mtim 88 struct timespec; st_ctim 104 struct timespec; __glibc_reserved 120 long long[3]
+=32 struct~stat 88; st_dev 0 unsigned long long; __pad1 8 unsigned short; st_ino 12 unsigned int; st_mode 16 mode_t; st_nlink 20 unsigned int; st_uid 24 uid_t; st_gid 28 gid_t; st_rdev 32 unsigned long long; __pad2 40 unsigned short; st_size 44 off_t; st_blksize 48 int; st_blocks 52 int; st_atim 56 struct timespec; st_mtim 64 struct timespec; st_ctim 72 struct timespec; __glibc_reserved4 80 unsigned int; __glibc_reserved5 84 unsigned int
+=a64 struct~stat 128; st_dev 0 unsigned long long; st_ino 8 unsigned long long; st_mode 16 mode_t; st_nlink 20 unsigned int; st_uid 24 uid_t; st_gid 28 gid_t; st_rdev 32 unsigned long long; __pad1 40 unsigned long long; st_size 48 off_t; st_blksize 56 int; __pad2 60 int; st_blocks 64 long long; st_atim 72 struct timespec; st_mtim 88 struct timespec; st_ctim 104 struct timespec; __glibc_reserved 120 int[2]
+=64 struct~stat64 144; st_dev 0 unsigned long long; st_ino 8 unsigned long long; st_nlink 16 unsigned long long; st_mode 24 mode_t; st_uid 28 uid_t; st_gid 32 gid_t; __pad0 36 int; st_rdev 40 unsigned long long; st_size 48 off_t; st_blksize 56 long long; st_blocks 64 long long; st_atim 72 struct timespec; st_mtim 88 struct timespec; st_ctim 104 struct timespec; __glibc_reserved 120 long long[3]
+=32 struct~stat64 96; st_dev 0 unsigned long long; __pad1 8 unsigned int; __st_ino 12 unsigned int; st_mode 16 mode_t; st_nlink 20 unsigned int; st_uid 24 uid_t; st_gid 28 gid_t; st_rdev 32 unsigned long long; __pad2 40 unsigned int; st_size 44 off64_t; st_blksize 52 int; st_blocks 56 long long; st_atim 64 struct timespec; st_mtim 72 struct timespec; st_ctim 80 struct timespec; st_ino 88 unsigned long long
+=a64 struct~stat64 128; st_dev 0 unsigned long long; st_ino 8 unsigned long long; st_mode 16 mode_t; st_nlink 20 unsigned int; st_uid 24 uid_t; st_gid 28 gid_t; st_rdev 32 unsigned long long; __pad1 40 unsigned long long; st_size 48 off64_t; st_blksize 56 int; __pad2 60 int; st_blocks 64 long long; st_atim 72 struct timespec; st_mtim 88 struct timespec; st_ctim 104 struct timespec; __glibc_reserved 120 int[2]
+= struct~statfs 120/64/120; f_type 0 long; f_bsize 8/4/8 long; f_blocks 16/8/16 unsigned long; f_bfree 24/12/24 unsigned long; f_bavail 32/16/32 unsigned long; f_files 40/20/40 unsigned long; f_ffree 48/24/48 unsigned long; f_fsid 56/28/56 fsid_t; f_namelen 64/36/64 long; f_frsize 72/40/72 long; f_flags 80/44/80 long; f_spare 88/48/88 long[4]
+= struct~statfs64 120/84/120; f_type 0 long; f_bsize 8/4/8 long; f_blocks 16/8/16 unsigned long long; f_bfree 24/16/24 unsigned long long; f_bavail 32/24/32 unsigned long long; f_files 40/32/40 unsigned long long; f_ffree 48/40/48 unsigned long long; f_fsid 56/48/56 fsid_t; f_namelen 64/56/64 long; f_frsize 72/60/72 long; f_flags 80/64/80 long; f_spare 88/68/88 long[4]
+=64 struct~statvfs 112; f_bsize 0 unsigned long long; f_frsize 8 unsigned long long; f_blocks 16 unsigned long long; f_bfree 24 unsigned long long; f_bavail 32 unsigned long long; f_files 40 unsigned long long; f_ffree 48 unsigned long long; f_favail 56 unsigned long long; f_fsid 64 unsigned long long; f_flag 72 unsigned long long; f_namemax 80 unsigned long long; f_type 88 unsigned int; __f_spare 92 int[5]
+=32 struct~statvfs 72; f_bsize 0 unsigned int; f_frsize 4 unsigned int; f_blocks 8 unsigned int; f_bfree 12 unsigned int; f_bavail 16 unsigned int; f_files 20 unsigned int; f_ffree 24 unsigned int; f_favail 28 unsigned int; f_fsid 32 unsigned int; __f_unused 36 int; f_flag 40 unsigned int; f_namemax 44 unsigned int; f_type 48 unsigned int; __f_spare 52 int[5]
+=a64 struct~statvfs 112; f_bsize 0 unsigned long long; f_frsize 8 unsigned long long; f_blocks 16 unsigned long long; f_bfree 24 unsigned long long; f_bavail 32 unsigned long long; f_files 40 unsigned long long; f_ffree 48 unsigned long long; f_favail 56 unsigned long long; f_fsid 64 unsigned long long; f_flag 72 unsigned long long; f_namemax 80 unsigned long long; f_type 88 unsigned int; __f_spare 92 int[5]
+=64 struct~statvfs64 112; f_bsize 0 unsigned long long; f_frsize 8 unsigned long long; f_blocks 16 unsigned long long; f_bfree 24 unsigned long long; f_bavail 32 unsigned long long; f_files 40 unsigned long long; f_ffree 48 unsigned long long; f_favail 56 unsigned long long; f_fsid 64 unsigned long long; f_flag 72 unsigned long long; f_namemax 80 unsigned long long; f_type 88 unsigned int; __f_spare 92 int[5]
+=32 struct~statvfs64 96; f_bsize 0 unsigned int; f_frsize 4 unsigned int; f_blocks 8 unsigned long long; f_bfree 16 unsigned long long; f_bavail 24 unsigned long long; f_files 32 unsigned long long; f_ffree 40 unsigned long long; f_favail 48 unsigned long long; f_fsid 56 unsigned int; __f_unused 60 int; f_flag 64 unsigned int; f_namemax 68 unsigned int; f_type 72 unsigned int; __f_spare 76 int[5]
+=a64 struct~statvfs64 112; f_bsize 0 unsigned long long; f_frsize 8 unsigned long long; f_blocks 16 unsigned long long; f_bfree 24 unsigned long long; f_bavail 32 unsigned long long; f_files 40 unsigned long long; f_ffree 48 unsigned long long; f_favail 56 unsigned long long; f_fsid 64 unsigned long long; f_flag 72 unsigned long long; f_namemax 80 unsigned long long; f_type 88 unsigned int; __f_spare 92 int[5]
+= struct~statx 256; stx_mask 0 unsigned int; stx_blksize 4 unsigned int; stx_attributes 8 unsigned long long; stx_nlink 16 unsigned int; stx_uid 20 unsigned int; stx_gid 24 unsigned int; stx_mode 28 unsigned short; __spare0 30 unsigned short[1]; stx_ino 32 unsigned long long; stx_size 40 unsigned long long; stx_blocks 48 unsigned long long; stx_attributes_mask 56 unsigned long long; stx_atime 64 struct statx_timestamp; stx_btime 80 struct statx_timestamp; stx_ctime 96 struct statx_timestamp; stx_mtime 112 struct statx_timestamp; stx_rdev_major 128 unsigned int; stx_rdev_minor 132 unsigned int; stx_dev_major 136 unsigned int; stx_dev_minor 140 unsigned int; stx_mnt_id 144 unsigned long long; stx_dio_mem_align 152 unsigned int; stx_dio_offset_align 156 unsigned int; __spare3 160 unsigned long long[12]
+= struct~statx_timestamp 16; tv_sec 0 long long; tv_nsec 8 unsigned int; __reserved 12 int
+=64 struct~sysinfo 112; uptime 0 long long; loads 8 unsigned long long[3]; totalram 32 unsigned long long; freeram 40 unsigned long long; sharedram 48 unsigned long long; bufferram 56 unsigned long long; totalswap 64 unsigned long long; freeswap 72 unsigned long long; procs 80 unsigned short; pad 82 unsigned short; totalhigh 88 unsigned long long; freehigh 96 unsigned long long; mem_unit 104 unsigned int; _f 108 char[0]
+=32 struct~sysinfo 64; uptime 0 int; loads 4 unsigned int[3]; totalram 16 unsigned int; freeram 20 unsigned int; sharedram 24 unsigned int; bufferram 28 unsigned int; totalswap 32 unsigned int; freeswap 36 unsigned int; procs 40 unsigned short; pad 42 unsigned short; totalhigh 44 unsigned int; freehigh 48 unsigned int; mem_unit 52 unsigned int; _f 56 char[8]
+=a64 struct~sysinfo 112; uptime 0 long long; loads 8 unsigned long long[3]; totalram 32 unsigned long long; freeram 40 unsigned long long; sharedram 48 unsigned long long; bufferram 56 unsigned long long; totalswap 64 unsigned long long; freeswap 72 unsigned long long; procs 80 unsigned short; pad 82 unsigned short; totalhigh 88 unsigned long long; freehigh 96 unsigned long long; mem_unit 104 unsigned int; _f 108 char[0]
+= struct~termios 60; c_iflag 0 unsigned int; c_oflag 4 unsigned int; c_cflag 8 unsigned int; c_lflag 12 unsigned int; c_line 16 unsigned char; c_cc 17 unsigned char[32]; c_ispeed 52 unsigned int; c_ospeed 56 unsigned int
+= struct~timeb 16/12/16; time 0 time_t; millitm 8/4/8 unsigned short; timezone 10/6/10 short; dstflag 12/8/12 short
+= struct~timespec 16/8/16; tv_sec 0 time_t; tv_nsec 8/4/8 long
+= struct~timeval 16/8/16; tv_sec 0 time_t; tv_usec 8/4/8 long
+= struct~timex 208/128/208; modes 0 unsigned int; offset 8/4/8 long; freq 16/8/16 long; maxerror 24/12/24 long; esterror 32/16/32 long; status 40/20/40 int; constant 48/24/48 long; precision 56/28/56 long; tolerance 64/32/64 long; time 72/36/72 struct timeval; tick 88/44/88 long; ppsfreq 96/48/96 long; jitter 104/52/104 long; shift 112/56/112 int; stabil 120/60/120 long; jitcnt 128/64/128 long; calcnt 136/68/136 long; errcnt 144/72/144 long; stbcnt 152/76/152 long; tai 160/80/160 int
+= struct~timezone 8; tz_minuteswest 0 int; tz_dsttime 4 int
+= struct~tm 56/44/56; tm_sec 0 int; tm_min 4 int; tm_hour 8 int; tm_mday 12 int; tm_mon 16 int; tm_year 20 int; tm_wday 24 int; tm_yday 28 int; tm_isdst 32 int; tm_gmtoff 40/36/40 long; tm_zone 48/40/48 char *
+= struct~tms 32/16/32; tms_utime 0 clock_t; tms_stime 8/4/8 clock_t; tms_cutime 16/8/16 clock_t; tms_cstime 24/12/24 clock_t
+= struct~ttyent 48/24/48; ty_name 0 char *; ty_getty 8/4/8 char *; ty_type 16/8/16 char *; ty_status 24/12/24 int; ty_window 32/16/32 char *; ty_comment 40/20/40 char *
+= struct~utimbuf 16/8/16; actime 0 time_t; modtime 8/4/8 time_t
+=64 struct~utmp 384; ut_type 0 short; ut_pid 4 pid_t; ut_line 8 char[32]; ut_id 40 char[4]; ut_user 44 char[32]; ut_host 76 char[256]; ut_exit 332 struct exit_status; ut_session 336 int; ut_tv 340 struct utmp.8; ut_addr_v6 348 int[4]; __glibc_reserved 364 char[20]
+=32 struct~utmp 384; ut_type 0 short; ut_pid 4 pid_t; ut_line 8 char[32]; ut_id 40 char[4]; ut_user 44 char[32]; ut_host 76 char[256]; ut_exit 332 struct exit_status; ut_session 336 int; ut_tv 340 struct timeval; ut_addr_v6 348 int[4]; __glibc_reserved 364 char[20]
+=a64 struct~utmp 400; ut_type 0 short; ut_pid 4 pid_t; ut_line 8 char[32]; ut_id 40 char[4]; ut_user 44 char[32]; ut_host 76 char[256]; ut_exit 332 struct exit_status; ut_session 336 long long; ut_tv 344 struct timeval; ut_addr_v6 360 int[4]; __glibc_reserved 376 char[20]
+=64 struct~utmp.8 8; tv_sec 0 int; tv_usec 4 int
+=64 struct~utmpx 384; ut_type 0 short; ut_pid 4 pid_t; ut_line 8 char[32]; ut_id 40 char[4]; ut_user 44 char[32]; ut_host 76 char[256]; ut_exit 332 struct __exit_status; ut_session 336 int; ut_tv 340 struct utmpx.8; ut_addr_v6 348 int[4]; __glibc_reserved 364 char[20]
+=32 struct~utmpx 384; ut_type 0 short; ut_pid 4 pid_t; ut_line 8 char[32]; ut_id 40 char[4]; ut_user 44 char[32]; ut_host 76 char[256]; ut_exit 332 struct __exit_status; ut_session 336 int; ut_tv 340 struct timeval; ut_addr_v6 348 int[4]; __glibc_reserved 364 char[20]
+=a64 struct~utmpx 400; ut_type 0 short; ut_pid 4 pid_t; ut_line 8 char[32]; ut_id 40 char[4]; ut_user 44 char[32]; ut_host 76 char[256]; ut_exit 332 struct __exit_status; ut_session 336 long long; ut_tv 344 struct timeval; ut_addr_v6 360 int[4]; __glibc_reserved 376 char[20]
+=64 struct~utmpx.8 8; tv_sec 0 int; tv_usec 4 int
+= struct~utsname 390; sysname 0 char[65]; nodename 65 char[65]; release 130 char[65]; version 195 char[65]; machine 260 char[65]; domainname 325 char[65]
+= struct~winsize 8; ws_row 0 unsigned short; ws_col 2 unsigned short; ws_xpixel 4 unsigned short; ws_ypixel 6 unsigned short
+=64 ucontext_t 968; uc_flags 0 unsigned long long; uc_link 8 ucontext_t *; uc_stack 16 stack_t; uc_mcontext 40 mcontext_t; uc_sigmask 296 sigset_t; __fpregs_mem 424 struct _libc_fpstate; __ssp 936 unsigned long long[4]
+=32 ucontext_t 364; uc_flags 0 unsigned int; uc_link 4 ucontext_t *; uc_stack 8 stack_t; uc_mcontext 20 mcontext_t; uc_sigmask 108 sigset_t; __fpregs_mem 236 struct _libc_fpstate; __ssp 348 unsigned int[4]
+=a64 ucontext_t 4560; uc_flags 0 unsigned long long; uc_link 8 ucontext_t *; uc_stack 16 stack_t; uc_sigmask 40 sigset_t; uc_mcontext 176 mcontext_t
+= wordexp_t 24/12/24; we_wordc 0 size_t; we_wordv 8/4/8 char **; we_offs 16/8/16 size_t
+# aio.h
++ struct~aiocb struct~aiocb64 struct~aioinit
+int aio_cancel(int, struct aiocb *)
+int aio_cancel64(int, struct aiocb64 *)
+int aio_error(struct aiocb *)
+int aio_error64(struct aiocb64 *)
+int aio_fsync(int, struct aiocb *)
+int aio_fsync64(int, struct aiocb64 *)
+void aio_init(struct aioinit *)
+int aio_read(struct aiocb *)
+int aio_read64(struct aiocb64 *)
+ssize_t aio_return(struct aiocb *)
+ssize_t aio_return64(struct aiocb64 *)
+int aio_suspend(struct aiocb **, int, struct timespec *)
+int aio_suspend64(struct aiocb64 **, int, struct timespec *)
+int aio_write(struct aiocb *)
+int aio_write64(struct aiocb64 *)
+int lio_listio(int, struct aiocb **, int, sigevent_t *)
+int lio_listio64(int, struct aiocb64 **, int, sigevent_t *)
+# aliases.h
++ struct~aliasent
+void endaliasent(void)
+struct aliasent *getaliasbyname(char *)
+int getaliasbyname_r(char *, struct aliasent *, char *, size_t, struct aliasent **)
+struct aliasent *getaliasent(void)
+int getaliasent_r(struct aliasent *, char *, size_t, struct aliasent **)
+void setaliasent(void)
+# argp.h
++ struct~argp struct~argp_child struct~argp_option struct~argp_state
+void argp_error(struct argp_state *, char *, ...)
+void argp_failure(struct argp_state *, int, int, char *, ...)
+void argp_help(struct argp *, FILE *, unsigned int, char *)
+int argp_parse(struct argp *, int, char **, unsigned int, int *, void *)
+void argp_state_help(struct argp_state *, FILE *, unsigned int)
+void argp_usage(struct argp_state *)
+# argz.h
+size_t __argz_count(char *, size_t)
+char *__argz_next(char *, size_t, char *)
+void __argz_stringify(char *, size_t, int)
+int argz_add(char **, size_t *, char *)
+int argz_add_sep(char **, size_t *, char *, int)
+int argz_append(char **, size_t *, char *, size_t)
+size_t argz_count(char *, size_t)
+int argz_create(char **, char **, size_t *)
+int argz_create_sep(char *, int, char **, size_t *)
+void argz_delete(char **, size_t *, char *)
+void argz_extract(char *, size_t, char **)
+int argz_insert(char **, size_t *, char *, char *)
+char *argz_next(char *, size_t, char *)
+int argz_replace(char **, size_t *, char *, char *, unsigned int *)
+void argz_stringify(char *, size_t, int)
+# arpa/inet.h
+int inet_aton(char *, struct in_addr *)
+unsigned int inet_lnaof(unsigned int)
+char *inet_net_ntop(int, void *, int, char *, size_t)
+int inet_net_pton(int, char *, void *, size_t)
+char *inet_neta(unsigned int, char *, size_t)
+unsigned int inet_netof(unsigned int)
+unsigned int inet_network(char *)
+unsigned int inet_nsap_addr(char *, void *, int)
+char *inet_nsap_ntoa(int, void *, char *)
+char *inet_ntoa(unsigned int)
+# arpa/nameser.h
++ ns_msg ns_rr
+unsigned int ns_datetosecs(char *, int *)
+int ns_format_ttl(unsigned long, char *, size_t)
+unsigned int ns_get16(void *)
+unsigned long ns_get32(void *)
+int ns_initparse(void *, int, ns_msg *)
+int ns_makecanon(char *, char *, size_t)
+int ns_name_compress(char *, void *, size_t, void **, void **)
+int ns_name_ntol(void *, void *, size_t)
+int ns_name_ntop(void *, char *, size_t)
+int ns_name_pack(void *, void *, int, void **, void **)
+int ns_name_pton(char *, void *, size_t)
+void ns_name_rollback(void *, void **, void **)
+int ns_name_skip(void **, void *)
+int ns_name_uncompress(void *, void *, void *, char *, size_t)
+int ns_name_unpack(void *, void *, void *, void *, size_t)
+int ns_parse_ttl(char *, unsigned long *)
+int ns_parserr(ns_msg *, int, int, ns_rr *)
+void ns_put16(unsigned int, void *)
+void ns_put32(unsigned long, void *)
+int ns_samedomain(char *, char *)
+int ns_samename(char *, char *)
+int ns_skiprr(void *, void *, int, int)
+int ns_sprintrr(ns_msg *, ns_rr *, char *, char *, char *, size_t)
+int ns_sprintrrf(void *, size_t, char *, int, int, unsigned long, void *, size_t, char *, char *, char *, size_t)
+int ns_subdomain(char *, char *)
+# assert.h
+void __assert(char *, char *, int)
+void __assert_fail(char *, char *, unsigned int, char *)
+void __assert_perror_fail(int, char *, unsigned int, char *)
+# ctype.h
+int __tolower_l(int, void *)
+int __toupper_l(int, void *)
+int _tolower(int)
+int _toupper(int)
+int isalnum_l(int, void *)
+int isalpha_l(int, void *)
+int isascii(int)
+int isblank(int)
+int isblank_l(int, void *)
+int iscntrl_l(int, void *)
+int isctype(int, int)
+int isdigit_l(int, void *)
+int isgraph_l(int, void *)
+int islower_l(int, void *)
+int isprint_l(int, void *)
+int ispunct_l(int, void *)
+int isspace_l(int, void *)
+int isupper_l(int, void *)
+int isxdigit_l(int, void *)
+int toascii(int)
+int tolower_l(int, void *)
+int toupper_l(int, void *)
+# dirent.h
++ struct~dirent struct~dirent64
+int alphasort(struct dirent **, struct dirent **)
+int alphasort64(struct dirent64 **, struct dirent64 **)
+int dirfd(DIR *)
+ssize_t getdents64(int, void *, size_t)
+ssize_t getdirentries(int, char *, size_t, off_t *)
+ssize_t getdirentries64(int, char *, size_t, off64_t *)
+struct dirent64 *readdir64(DIR *)
+int readdir64_r(DIR *, struct dirent64 *, struct dirent64 **)
+int readdir_r(DIR *, struct dirent *, struct dirent **)
+void rewinddir(DIR *)
+int scandir(char *, struct dirent ***, callback, callback)
+int scandir64(char *, struct dirent64 ***, callback, callback)
+int scandirat(int, char *, struct dirent ***, callback, callback)
+int scandirat64(int, char *, struct dirent64 ***, callback, callback)
+void seekdir(DIR *, long)
+long telldir(DIR *)
+int versionsort(struct dirent **, struct dirent **)
+int versionsort64(struct dirent64 **, struct dirent64 **)
+# dlfcn.h
++ Dl_info Elf32_Dyn Elf32_Dyn.1 Elf64_Dyn Elf64_Dyn.1 struct~dl_find_object struct~link_map
+int _dl_find_object(void *, struct dl_find_object *)
+void _dl_mcount_wrapper_check(void *)
+int dladdr(void *, Dl_info *)
+int dladdr1(void *, Dl_info *, void **, int)
+int dlinfo(void *, int, void *)
+void *dlmopen(long, char *, int)
+void *dlvsym(void *, char *, char *)
+# envz.h
+int envz_add(char **, size_t *, char *, char *)
+char *envz_entry(char *, size_t, char *)
+char *envz_get(char *, size_t, char *)
+int envz_merge(char **, size_t *, char *, size_t, int)
+void envz_remove(char **, size_t *, char *)
+void envz_strip(char **, size_t *)
+# err.h
+void err(int, char *, ...)
+void errx(int, char *, ...)
+void verr(int, char *, void *)
+void verrx(int, char *, void *)
+void vwarn(char *, void *)
+void vwarnx(char *, void *)
+void warn(char *, ...)
+void warnx(char *, ...)
+# error.h
+void error(int, int, char *, ...)
+void error_at_line(int, int, char *, unsigned int, char *, ...)
+# execinfo.h
+int backtrace(void **, int)
+char **backtrace_symbols(void **, int)
+void backtrace_symbols_fd(void **, int, int)
+# fcntl.h
++ struct~file_handle
+int fallocate(int, int, off_t, off_t)
+int fallocate64(int, int, off64_t, off64_t)
+int name_to_handle_at(int, char *, struct file_handle *, int *, int)
+int open_by_handle_at(int, struct file_handle *, int)
+int posix_fadvise(int, off_t, off_t, int)
+int posix_fadvise64(int, off64_t, off64_t, int)
+int posix_fallocate(int, off_t, off_t)
+int posix_fallocate64(int, off64_t, off64_t)
+ssize_t readahead(int, off64_t, size_t)
+ssize_t splice(int, off64_t *, int, off64_t *, size_t, unsigned int)
+int sync_file_range(int, off64_t, off64_t, unsigned int)
+ssize_t tee(int, int, size_t, unsigned int)
+ssize_t vmsplice(int, struct iovec *, size_t, unsigned int)
+# fenv.h
++ fenv_t
+int feclearexcept(int)
+int fedisableexcept(int)
+int feenableexcept(int)
+int fegetenv(fenv_t *)
+int fegetexcept(void)
+int fegetround(void)
+int feholdexcept(fenv_t *)
+int feraiseexcept(int)
+int fesetenv(fenv_t *)
+int fesetexcept(int)
+int fesetround(int)
+int fetestexcept(int)
+int feupdateenv(fenv_t *)
+# fmtmsg.h
+int addseverity(int, char *)
+int fmtmsg(long, char *, int, char *, char *, char *)
+# fnmatch.h
+int fnmatch(char *, char *, int)
+# fstab.h
++ struct~fstab
+void endfsent(void)
+struct fstab *getfsent(void)
+struct fstab *getfsfile(char *)
+struct fstab *getfsspec(char *)
+int setfsent(void)
+# ftw.h
+int ftw(char *, callback, int)
+int ftw64(char *, callback, int)
+int nftw(char *, callback, int, int)
+int nftw64(char *, callback, int, int)
+# getopt.h
++ struct~option
+int getopt_long_only(int, char **, char *, struct option *, int *)
+# glob.h
++ glob64_t glob_t
+int glob(char *, int, callback, glob_t *)
+int glob64(char *, int, callback, glob64_t *)
+int glob_pattern_p(char *, int)
+void globfree(glob_t *)
+void globfree64(glob64_t *)
+# grp.h
++ struct~group
+void endgrent(void)
+struct group *fgetgrent(FILE *)
+int fgetgrent_r(FILE *, struct group *, char *, size_t, struct group **)
+struct group *getgrent(void)
+int getgrent_r(struct group *, char *, size_t, struct group **)
+struct group *getgrgid(gid_t)
+int getgrgid_r(gid_t, struct group *, char *, size_t, struct group **)
+struct group *getgrnam(char *)
+int getgrnam_r(char *, struct group *, char *, size_t, struct group **)
+int getgrouplist(char *, gid_t, gid_t *, int *)
+int initgroups(char *, gid_t)
+int putgrent(struct group *, FILE *)
+void setgrent(void)
+int setgroups(size_t, gid_t *)
+# gshadow.h
++ struct~sgrp
+void endsgent(void)
+struct sgrp *fgetsgent(FILE *)
+int fgetsgent_r(FILE *, struct sgrp *, char *, size_t, struct sgrp **)
+struct sgrp *getsgent(void)
+int getsgent_r(struct sgrp *, char *, size_t, struct sgrp **)
+struct sgrp *getsgnam(char *)
+int getsgnam_r(char *, struct sgrp *, char *, size_t, struct sgrp **)
+int putsgent(struct sgrp *, FILE *)
+void setsgent(void)
+struct sgrp *sgetsgent(char *)
+int sgetsgent_r(char *, struct sgrp *, char *, size_t, struct sgrp **)
+# iconv.h
+size_t iconv(void *, char **, size_t *, char **, size_t *)
+int iconv_close(void *)
+void *iconv_open(char *, char *)
+# ifaddrs.h
++ struct~ifaddrs struct~ifaddrs.5
+void freeifaddrs(struct ifaddrs *)
+int getifaddrs(struct ifaddrs **)
+# inttypes.h
+long long imaxabs(long long)
+# langinfo.h
+char *nl_langinfo(int)
+char *nl_langinfo_l(int, void *)
+# libgen.h
+char *__xpg_basename(char *)
+char *dirname(char *)
+# libintl.h
+char *__dcgettext(char *, char *, int)
+char *__dgettext(char *, char *)
+char *bind_textdomain_codeset(char *, char *)
+char *dcngettext(char *, char *, char *, unsigned long, int)
+char *dgettext(char *, char *)
+char *dngettext(char *, char *, char *, unsigned long)
+char *gettext(char *)
+char *ngettext(char *, char *, unsigned long)
+# limits.h
+long __sysconf(int)
+# link.h
+int dl_iterate_phdr(callback, void *)
+# locale.h
++ struct~lconv
+void *duplocale(void *)
+void freelocale(void *)
+struct lconv *localeconv(void)
+void *newlocale(int, char *, void *)
+void *uselocale(void *)
+# malloc.h
+int malloc_info(int, FILE *)
+void malloc_stats(void)
+int malloc_trim(size_t)
+size_t malloc_usable_size(void *)
+int mallopt(int, int)
+void *memalign(size_t, size_t)
+void *pvalloc(size_t)
+void *valloc(size_t)
+# math.h
+int __finite(double)
+int __finitef(float)
+int __fpclassify(double)
+int __fpclassifyf(float)
+int __iseqsig(double, double)
+int __iseqsigf(float, float)
+int __isinf(double)
+int __isinff(float)
+int __isnan(double)
+int __isnanf(float)
+int __issignaling(double)
+int __issignalingf(float)
+int __signbit(double)
+int __signbitf(float)
+float acosf(float)
+double acosh(double)
+float acoshf(float)
+float asinf(float)
+double asinh(double)
+float asinhf(float)
+float atan2f(float, float)
+float atanf(float)
+double atanh(double)
+float atanhf(float)
+int canonicalize(double *, double *)
+int canonicalizef(float *, float *)
+int canonicalizef128(void *, void *)
+int canonicalizef32(void *, void *)
+int canonicalizef32x(void *, void *)
+int canonicalizef64(void *, void *)
+int canonicalizef64x(void *, void *)
+int canonicalizel(long double *, long double *)
+float cbrtf(float)
+double copysign(double, double)
+float copysignf(float, float)
+float coshf(float)
+double drem(double, double)
+float dremf(float, float)
+double erf(double)
+double erfc(double)
+float erfcf(float)
+float erff(float)
+double exp10(double)
+float exp10f(float)
+double exp2(double)
+float exp2f(float)
+float expf(float)
+double expm1(double)
+float expm1f(float)
+float fadd(double, double)
+double fdim(double, double)
+float fdimf(float, float)
+float fdiv(double, double)
+float ffma(double, double, double)
+int finite(double)
+int finitef(float)
+double fma(double, double, double)
+float fmaf(float, float, float)
+double fmax(double, double)
+float fmaxf(float, float)
+double fmaximum(double, double)
+double fmaximum_mag(double, double)
+double fmaximum_mag_num(double, double)
+float fmaximum_mag_numf(float, float)
+float fmaximum_magf(float, float)
+double fmaximum_num(double, double)
+float fmaximum_numf(float, float)
+float fmaximumf(float, float)
+double fmaxmag(double, double)
+float fmaxmagf(float, float)
+double fmin(double, double)
+float fminf(float, float)
+double fminimum(double, double)
+double fminimum_mag(double, double)
+double fminimum_mag_num(double, double)
+float fminimum_mag_numf(float, float)
+float fminimum_magf(float, float)
+double fminimum_num(double, double)
+float fminimum_numf(float, float)
+float fminimumf(float, float)
+double fminmag(double, double)
+float fminmagf(float, float)
+float fmodf(float, float)
+float fmul(double, double)
+float frexpf(float, int *)
+long long fromfp(double, int, unsigned int)
+long long fromfpf(float, int, unsigned int)
+long long fromfpx(double, int, unsigned int)
+long long fromfpxf(float, int, unsigned int)
+float fsqrt(double)
+float fsub(double, double)
+double gamma(double)
+float gammaf(float)
+double getpayload(double *)
+float getpayloadf(float *)
+long double getpayloadl(long double *)
+float hypotf(float, float)
+int ilogb(double)
+int ilogbf(float)
+int isinf(double)
+int isinff(float)
+int isnan(double)
+int isnanf(float)
+double j0(double)
+float j0f(float)
+double j1(double)
+float j1f(float)
+double jn(int, double)
+float jnf(int, float)
+float ldexpf(float, int)
+double lgamma(double)
+double lgamma_r(double, int *)
+float lgammaf(float)
+float lgammaf_r(float, int *)
+long llogb(double)
+long llogbf(float)
+long long llrint(double)
+long long llrintf(float)
+long long llround(double)
+long long llroundf(float)
+float log10f(float)
+double log1p(double)
+float log1pf(float)
+float log2f(float)
+double logb(double)
+float logbf(float)
+float logf(float)
+long lrint(double)
+long lrintf(float)
+long lround(double)
+long lroundf(float)
+float modff(float, float *)
+double nan(char *)
+float nanf(char *)
+long double nanl(char *)
+double nearbyint(double)
+float nearbyintf(float)
+double nextafter(double, double)
+float nextafterf(float, float)
+double nextdown(double)
+float nextdownf(float)
+double nextup(double)
+float nextupf(float)
+double remainder(double, double)
+float remainderf(float, float)
+double remquo(double, double, int *)
+float remquof(float, float, int *)
+double rint(double)
+float rintf(float)
+double roundeven(double)
+float roundevenf(float)
+float roundf(float)
+double scalb(double, double)
+float scalbf(float, float)
+double scalbln(double, long)
+float scalblnf(float, long)
+double scalbn(double, int)
+float scalbnf(float, int)
+int setpayload(double *, double)
+int setpayloadf(float *, float)
+int setpayloadsig(double *, double)
+int setpayloadsigf(float *, float)
+double significand(double)
+float significandf(float)
+void sincos(double, double *, double *)
+void sincosf(float, float *, float *)
+float sinhf(float)
+float tanf(float)
+float tanhf(float)
+double tgamma(double)
+float tgammaf(float)
+int totalorder(double *, double *)
+int totalorderf(float *, float *)
+int totalorderf128(void *, void *)
+int totalorderf32(void *, void *)
+int totalorderf32x(void *, void *)
+int totalorderf64(void *, void *)
+int totalorderf64x(void *, void *)
+int totalorderl(long double *, long double *)
+int totalordermag(double *, double *)
+int totalordermagf(float *, float *)
+int totalordermagf128(void *, void *)
+int totalordermagf32(void *, void *)
+int totalordermagf32x(void *, void *)
+int totalordermagf64(void *, void *)
+int totalordermagf64x(void *, void *)
+int totalordermagl(long double *, long double *)
+float truncf(float)
+unsigned long long ufromfp(double, int, unsigned int)
+unsigned long long ufromfpf(float, int, unsigned int)
+unsigned long long ufromfpx(double, int, unsigned int)
+unsigned long long ufromfpxf(float, int, unsigned int)
+double y0(double)
+float y0f(float)
+double y1(double)
+float y1f(float)
+double yn(int, double)
+float ynf(int, float)
+# mcheck.h
+int mcheck(callback)
+void mcheck_check_all(void)
+int mcheck_pedantic(callback)
+int mprobe(void *)
+void mtrace(void)
+void muntrace(void)
+# mntent.h
++ struct~mntent
+int addmntent(FILE *, struct mntent *)
+int endmntent(FILE *)
+struct mntent *getmntent(FILE *)
+struct mntent *getmntent_r(FILE *, struct mntent *, char *, int)
+char *hasmntopt(struct mntent *, char *)
+FILE *setmntent(char *, char *)
+# monetary.h
+ssize_t strfmon(char *, size_t, char *, ...)
+ssize_t strfmon_l(char *, size_t, void *, char *, ...)
+# mqueue.h
++ struct~mq_attr
+int mq_close(int)
+int mq_getattr(int, struct mq_attr *)
+int mq_notify(int, sigevent_t *)
+int mq_open(char *, int, ...)
+ssize_t mq_receive(int, char *, size_t, unsigned int *)
+int mq_send(int, char *, size_t, unsigned int)
+int mq_setattr(int, struct mq_attr *, struct mq_attr *)
+ssize_t mq_timedreceive(int, char *, size_t, unsigned int *, struct timespec *)
+int mq_timedsend(int, char *, size_t, unsigned int, struct timespec *)
+int mq_unlink(char *)
+# net/if.h
++ struct~if_nameindex
+void if_freenameindex(struct if_nameindex *)
+char *if_indextoname(unsigned int, char *)
+struct if_nameindex *if_nameindex(void)
+unsigned int if_nametoindex(char *)
+# netdb.h
++ struct~addrinfo struct~gaicb struct~hostent struct~netent struct~protoent struct~rpcent struct~servent
+int *__h_errno_location(void)
+void endhostent(void)
+void endnetent(void)
+void endnetgrent(void)
+void endprotoent(void)
+void endrpcent(void)
+void endservent(void)
+int gai_cancel(struct gaicb *)
+int gai_error(struct gaicb *)
+int gai_suspend(struct gaicb **, int, struct timespec *)
+int getaddrinfo_a(int, struct gaicb **, int, sigevent_t *)
+struct hostent *gethostbyaddr(void *, socklen_t, int)
+int gethostbyaddr_r(void *, socklen_t, int, struct hostent *, char *, size_t, struct hostent **, int *)
+struct hostent *gethostbyname(char *)
+struct hostent *gethostbyname2(char *, int)
+int gethostbyname2_r(char *, int, struct hostent *, char *, size_t, struct hostent **, int *)
+int gethostbyname_r(char *, struct hostent *, char *, size_t, struct hostent **, int *)
+struct hostent *gethostent(void)
+int gethostent_r(struct hostent *, char *, size_t, struct hostent **, int *)
+int getnameinfo(struct sockaddr *, socklen_t, char *, socklen_t, char *, socklen_t, int)
+struct netent *getnetbyaddr(unsigned int, int)
+int getnetbyaddr_r(unsigned int, int, struct netent *, char *, size_t, struct netent **, int *)
+struct netent *getnetbyname(char *)
+int getnetbyname_r(char *, struct netent *, char *, size_t, struct netent **, int *)
+struct netent *getnetent(void)
+int getnetent_r(struct netent *, char *, size_t, struct netent **, int *)
+int getnetgrent(char **, char **, char **)
+int getnetgrent_r(char **, char **, char **, char *, size_t)
+struct protoent *getprotobyname(char *)
+int getprotobyname_r(char *, struct protoent *, char *, size_t, struct protoent **)
+struct protoent *getprotobynumber(int)
+int getprotobynumber_r(int, struct protoent *, char *, size_t, struct protoent **)
+struct protoent *getprotoent(void)
+int getprotoent_r(struct protoent *, char *, size_t, struct protoent **)
+struct rpcent *getrpcbyname(char *)
+int getrpcbyname_r(char *, struct rpcent *, char *, size_t, struct rpcent **)
+struct rpcent *getrpcbynumber(int)
+int getrpcbynumber_r(int, struct rpcent *, char *, size_t, struct rpcent **)
+struct rpcent *getrpcent(void)
+int getrpcent_r(struct rpcent *, char *, size_t, struct rpcent **)
+struct servent *getservbyname(char *, char *)
+int getservbyname_r(char *, char *, struct servent *, char *, size_t, struct servent **)
+struct servent *getservbyport(int, char *)
+int getservbyport_r(int, char *, struct servent *, char *, size_t, struct servent **)
+struct servent *getservent(void)
+int getservent_r(struct servent *, char *, size_t, struct servent **)
+void herror(char *)
+char *hstrerror(int)
+int innetgr(char *, char *, char *, char *)
+int iruserok(unsigned int, int, char *, char *)
+int iruserok_af(void *, int, char *, char *, unsigned short)
+int rcmd(char **, unsigned short, char *, char *, char *, int *)
+int rcmd_af(char **, unsigned short, char *, char *, char *, int *, unsigned short)
+int rexec(char **, int, char *, char *, char *, int *)
+int rexec_af(char **, int, char *, char *, char *, int *, unsigned short)
+int rresvport(int *)
+int rresvport_af(int *, unsigned short)
+int ruserok(char *, int, char *, char *)
+int ruserok_af(char *, int, char *, char *, unsigned short)
+void sethostent(int)
+void setnetent(int)
+int setnetgrent(char *)
+void setprotoent(int)
+void setrpcent(int)
+void setservent(int)
+# netinet/ether.h
++ struct~ether_addr
+struct ether_addr *ether_aton(char *)
+struct ether_addr *ether_aton_r(char *, struct ether_addr *)
+int ether_hostton(char *, struct ether_addr *)
+int ether_line(char *, struct ether_addr *, char *)
+char *ether_ntoa(struct ether_addr *)
+char *ether_ntoa_r(struct ether_addr *, char *)
+int ether_ntohost(char *, struct ether_addr *)
+# netinet/in.h
++ struct~in6_addr struct~in6_addr.0 struct~in_addr struct~sockaddr_in struct~sockaddr_in6
+int bindresvport(int, struct sockaddr_in *)
+int getipv4sourcefilter(int, unsigned int, unsigned int, unsigned int *, unsigned int *, struct in_addr *)
+int getsourcefilter(int, unsigned int, struct sockaddr *, socklen_t, unsigned int *, unsigned int *, struct sockaddr_storage *)
+int inet6_opt_append(void *, socklen_t, int, unsigned char, socklen_t, unsigned char, void **)
+int inet6_opt_find(void *, socklen_t, int, unsigned char, socklen_t *, void **)
+int inet6_opt_finish(void *, socklen_t, int)
+int inet6_opt_get_val(void *, int, void *, socklen_t)
+int inet6_opt_init(void *, socklen_t)
+int inet6_opt_next(void *, socklen_t, int, void *, socklen_t *, void **)
+int inet6_opt_set_val(void *, int, void *, socklen_t)
+void *inet6_option_alloc(struct cmsghdr *, int, int, int)
+int inet6_option_append(struct cmsghdr *, void *, int, int)
+int inet6_option_find(struct cmsghdr *, void **, int)
+int inet6_option_init(void *, struct cmsghdr **, int)
+int inet6_option_next(struct cmsghdr *, void **)
+int inet6_option_space(int)
+int inet6_rth_add(void *, struct in6_addr *)
+struct in6_addr *inet6_rth_getaddr(void *, int)
+void *inet6_rth_init(void *, socklen_t, int, int)
+int inet6_rth_reverse(void *, void *)
+int inet6_rth_segments(void *)
+socklen_t inet6_rth_space(int, int)
+int setipv4sourcefilter(int, unsigned int, unsigned int, unsigned int, unsigned int, struct in_addr *)
+int setsourcefilter(int, unsigned int, struct sockaddr *, socklen_t, unsigned int, unsigned int, struct sockaddr_storage *)
+# nl_types.h
+int catclose(void *)
+char *catgets(void *, int, int, char *)
+void *catopen(char *, int)
+# nss.h
+int __nss_configure_lookup(char *, char *)
+# obstack.h
++ struct~_obstack_chunk struct~obstack struct~obstack.5
+int _obstack_begin(struct obstack *, int, int, callback, callback)
+int _obstack_begin_1(struct obstack *, int, int, callback, callback, void *)
+int _obstack_memory_used(struct obstack *)
+void _obstack_newchunk(struct obstack *, int)
+void obstack_free(struct obstack *, void *)
+# poll.h
++ struct~pollfd
+int poll(struct pollfd *, unsigned long, int)
+int ppoll(struct pollfd *, unsigned long, struct timespec *, sigset_t *)
+# printf.h
++ struct~printf_info
+size_t parse_printf_format(char *, size_t, int *)
+int printf_size(FILE *, struct printf_info *, void **)
+int printf_size_info(struct printf_info *, size_t, int *)
+int register_printf_function(int, callback, callback)
+int register_printf_modifier(wchar_t *)
+int register_printf_specifier(int, callback, callback)
+int register_printf_type(callback)
+# pthread.h
++ __atomic_wide_counter __atomic_wide_counter.1 __pthread_list_t __pthread_slist_t __pthread_unwind_buf_t pthread_attr_t pthread_barrier_t pthread_barrierattr_t pthread_cond_t pthread_condattr_t pthread_mutex_t pthread_mutexattr_t pthread_rwlock_t pthread_rwlockattr_t struct~__cancel_jmp_buf_tag struct~__pthread_cond_s struct~__pthread_mutex_s struct~__pthread_mutex_s.5 struct~__pthread_mutex_s.5.0 struct~__pthread_rwlock_arch_t
+void __pthread_register_cancel(__pthread_unwind_buf_t *)
+void __pthread_register_cancel_defer(__pthread_unwind_buf_t *)
+void __pthread_unregister_cancel(__pthread_unwind_buf_t *)
+void __pthread_unregister_cancel_restore(__pthread_unwind_buf_t *)
+void __pthread_unwind_next(__pthread_unwind_buf_t *)
+int pthread_atfork(callback, callback, callback)
+int pthread_attr_destroy(pthread_attr_t *)
+int pthread_attr_getaffinity_np(pthread_attr_t *, size_t, cpu_set_t *)
+int pthread_attr_getdetachstate(pthread_attr_t *, int *)
+int pthread_attr_getguardsize(pthread_attr_t *, size_t *)
+int pthread_attr_getinheritsched(pthread_attr_t *, int *)
+int pthread_attr_getschedparam(pthread_attr_t *, struct sched_param *)
+int pthread_attr_getschedpolicy(pthread_attr_t *, int *)
+int pthread_attr_getscope(pthread_attr_t *, int *)
+int pthread_attr_getsigmask_np(pthread_attr_t *, sigset_t *)
+int pthread_attr_getstack(pthread_attr_t *, void **, size_t *)
+int pthread_attr_getstackaddr(pthread_attr_t *, void **)
+int pthread_attr_getstacksize(pthread_attr_t *, size_t *)
+int pthread_attr_init(pthread_attr_t *)
+int pthread_attr_setaffinity_np(pthread_attr_t *, size_t, cpu_set_t *)
+int pthread_attr_setdetachstate(pthread_attr_t *, int)
+int pthread_attr_setguardsize(pthread_attr_t *, size_t)
+int pthread_attr_setinheritsched(pthread_attr_t *, int)
+int pthread_attr_setschedparam(pthread_attr_t *, struct sched_param *)
+int pthread_attr_setschedpolicy(pthread_attr_t *, int)
+int pthread_attr_setscope(pthread_attr_t *, int)
+int pthread_attr_setsigmask_np(pthread_attr_t *, sigset_t *)
+int pthread_attr_setstack(pthread_attr_t *, void *, size_t)
+int pthread_attr_setstackaddr(pthread_attr_t *, void *)
+int pthread_attr_setstacksize(pthread_attr_t *, size_t)
+int pthread_barrier_destroy(pthread_barrier_t *)
+int pthread_barrier_init(pthread_barrier_t *, pthread_barrierattr_t *, unsigned int)
+int pthread_barrier_wait(pthread_barrier_t *)
+int pthread_barrierattr_destroy(pthread_barrierattr_t *)
+int pthread_barrierattr_getpshared(pthread_barrierattr_t *, int *)
+int pthread_barrierattr_init(pthread_barrierattr_t *)
+int pthread_barrierattr_setpshared(pthread_barrierattr_t *, int)
+int pthread_cancel(unsigned long)
+int pthread_clockjoin_np(unsigned long, void **, int, struct timespec *)
+int pthread_cond_broadcast(pthread_cond_t *)
+int pthread_cond_clockwait(pthread_cond_t *, pthread_mutex_t *, int, struct timespec *)
+int pthread_cond_destroy(pthread_cond_t *)
+int pthread_cond_init(pthread_cond_t *, pthread_condattr_t *)
+int pthread_cond_signal(pthread_cond_t *)
+int pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, struct timespec *)
+int pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *)
+int pthread_condattr_destroy(pthread_condattr_t *)
+int pthread_condattr_getclock(pthread_condattr_t *, int *)
+int pthread_condattr_getpshared(pthread_condattr_t *, int *)
+int pthread_condattr_init(pthread_condattr_t *)
+int pthread_condattr_setclock(pthread_condattr_t *, int)
+int pthread_condattr_setpshared(pthread_condattr_t *, int)
+int pthread_create(unsigned long *, pthread_attr_t *, callback, void *)
+int pthread_detach(unsigned long)
+int pthread_equal(unsigned long, unsigned long)
+void pthread_exit(void *)
+int pthread_getaffinity_np(unsigned long, size_t, cpu_set_t *)
+int pthread_getattr_default_np(pthread_attr_t *)
+int pthread_getattr_np(unsigned long, pthread_attr_t *)
+int pthread_getconcurrency(void)
+int pthread_getcpuclockid(unsigned long, int *)
+int pthread_getname_np(unsigned long, char *, size_t)
+int pthread_getschedparam(unsigned long, int *, struct sched_param *)
+void *pthread_getspecific(unsigned int)
+int pthread_join(unsigned long, void **)
+int pthread_key_create(unsigned int *, callback)
+int pthread_key_delete(unsigned int)
+int pthread_mutex_clocklock(pthread_mutex_t *, int, struct timespec *)
+int pthread_mutex_consistent(pthread_mutex_t *)
+int pthread_mutex_consistent_np(pthread_mutex_t *)
+int pthread_mutex_getprioceiling(pthread_mutex_t *, int *)
+int pthread_mutex_init(pthread_mutex_t *, pthread_mutexattr_t *)
+int pthread_mutex_setprioceiling(pthread_mutex_t *, int, int *)
+int pthread_mutex_timedlock(pthread_mutex_t *, struct timespec *)
+int pthread_mutex_trylock(pthread_mutex_t *)
+int pthread_mutexattr_destroy(pthread_mutexattr_t *)
+int pthread_mutexattr_getprioceiling(pthread_mutexattr_t *, int *)
+int pthread_mutexattr_getprotocol(pthread_mutexattr_t *, int *)
+int pthread_mutexattr_getpshared(pthread_mutexattr_t *, int *)
+int pthread_mutexattr_getrobust(pthread_mutexattr_t *, int *)
+int pthread_mutexattr_getrobust_np(pthread_mutexattr_t *, int *)
+int pthread_mutexattr_gettype(pthread_mutexattr_t *, int *)
+int pthread_mutexattr_init(pthread_mutexattr_t *)
+int pthread_mutexattr_setprioceiling(pthread_mutexattr_t *, int)
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t *, int)
+int pthread_mutexattr_setpshared(pthread_mutexattr_t *, int)
+int pthread_mutexattr_setrobust(pthread_mutexattr_t *, int)
+int pthread_mutexattr_setrobust_np(pthread_mutexattr_t *, int)
+int pthread_mutexattr_settype(pthread_mutexattr_t *, int)
+int pthread_once(int *, callback)
+int pthread_rwlock_clockrdlock(pthread_rwlock_t *, int, struct timespec *)
+int pthread_rwlock_clockwrlock(pthread_rwlock_t *, int, struct timespec *)
+int pthread_rwlock_destroy(pthread_rwlock_t *)
+int pthread_rwlock_init(pthread_rwlock_t *, pthread_rwlockattr_t *)
+int pthread_rwlock_rdlock(pthread_rwlock_t *)
+int pthread_rwlock_timedrdlock(pthread_rwlock_t *, struct timespec *)
+int pthread_rwlock_timedwrlock(pthread_rwlock_t *, struct timespec *)
+int pthread_rwlock_tryrdlock(pthread_rwlock_t *)
+int pthread_rwlock_trywrlock(pthread_rwlock_t *)
+int pthread_rwlock_unlock(pthread_rwlock_t *)
+int pthread_rwlock_wrlock(pthread_rwlock_t *)
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t *)
+int pthread_rwlockattr_getkind_np(pthread_rwlockattr_t *, int *)
+int pthread_rwlockattr_getpshared(pthread_rwlockattr_t *, int *)
+int pthread_rwlockattr_init(pthread_rwlockattr_t *)
+int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t *, int)
+int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *, int)
+unsigned long pthread_self(void)
+int pthread_setaffinity_np(unsigned long, size_t, cpu_set_t *)
+int pthread_setattr_default_np(pthread_attr_t *)
+int pthread_setcancelstate(int, int *)
+int pthread_setcanceltype(int, int *)
+int pthread_setconcurrency(int)
+int pthread_setname_np(unsigned long, char *)
+int pthread_setschedparam(unsigned long, int, struct sched_param *)
+int pthread_setschedprio(unsigned long, int)
+int pthread_setspecific(unsigned int, void *)
+int pthread_spin_destroy(int *)
+int pthread_spin_init(int *, int)
+int pthread_spin_lock(int *)
+int pthread_spin_trylock(int *)
+int pthread_spin_unlock(int *)
+void pthread_testcancel(void)
+int pthread_timedjoin_np(unsigned long, void **, struct timespec *)
+int pthread_tryjoin_np(unsigned long, void **)
+int pthread_yield(void)
+# pty.h
+int forkpty(int *, char *, struct termios *, struct winsize *)
+int openpty(int *, int *, char *, struct termios *, struct winsize *)
+# pwd.h
++ struct~passwd
+void endpwent(void)
+struct passwd *fgetpwent(FILE *)
+int fgetpwent_r(FILE *, struct passwd *, char *, size_t, struct passwd **)
+int getpw(uid_t, char *)
+struct passwd *getpwent(void)
+int getpwent_r(struct passwd *, char *, size_t, struct passwd **)
+int getpwnam_r(char *, struct passwd *, char *, size_t, struct passwd **)
+int getpwuid_r(uid_t, struct passwd *, char *, size_t, struct passwd **)
+int putpwent(struct passwd *, FILE *)
+void setpwent(void)
+# regex.h
++ regex_t regmatch_t struct~re_registers
+int re_compile_fastmap(regex_t *)
+char *re_compile_pattern(char *, size_t, regex_t *)
+int re_match(regex_t *, char *, int, int, struct re_registers *)
+int re_match_2(regex_t *, char *, int, char *, int, int, struct re_registers *, int)
+int re_search(regex_t *, char *, int, int, int, struct re_registers *)
+int re_search_2(regex_t *, char *, int, char *, int, int, int, struct re_registers *, int)
+void re_set_registers(regex_t *, struct re_registers *, unsigned int, int *, int *)
+unsigned long re_set_syntax(unsigned long)
+int regcomp(regex_t *, char *, int)
+size_t regerror(int, regex_t *, char *, size_t)
+int regexec(regex_t *, char *, size_t, regmatch_t *, int)
+void regfree(regex_t *)
+# resolv.h
++ struct~__res_state struct~__res_state.13 struct~__res_state.19 struct~__res_state.19.1 struct~res_sym
+int __b64_ntop(void *, size_t, char *, size_t)
+int __b64_pton(char *, void *, size_t)
+int __dn_count_labels(char *)
+void __fp_nquery(void *, int, FILE *)
+void __fp_query(void *, FILE *)
+void __fp_resstat(struct __res_state *, FILE *)
+char *__hostalias(char *)
+int __loc_aton(char *, void *)
+char *__loc_ntoa(void *, char *)
+void *__p_cdname(void *, void *, FILE *)
+void *__p_cdnname(void *, void *, int, FILE *)
+char *__p_class(int)
+void *__p_fqname(void *, void *, FILE *)
+void *__p_fqnname(void *, void *, int, char *, int)
+char *__p_option(unsigned long)
+void __p_query(void *)
+char *__p_rcode(int)
+char *__p_time(unsigned int)
+char *__p_type(int)
+void __putlong(unsigned int, void *)
+void __putshort(unsigned short, void *)
+void __res_close(void)
+char *__res_hostalias(struct __res_state *, char *, char *, size_t)
+int __res_init(void)
+int __res_isourserver(struct sockaddr_in *)
+int __res_nameinquery(char *, int, int, void *, void *)
+void __res_nclose(struct __res_state *)
+int __res_ninit(struct __res_state *)
+int __res_queriesmatch(void *, void *, void *, void *)
+unsigned int __res_randomid(void)
+struct __res_state *__res_state(void)
+char *__sym_ntop(struct res_sym *, int, int *)
+char *__sym_ntos(struct res_sym *, int, int *)
+int __sym_ston(struct res_sym *, char *, int *)
+int dn_comp(char *, void *, int, void **, void **)
+int dn_expand(void *, void *, void *, char *, int)
+int dn_skipname(void *, void *)
+int res_dnok(char *)
+int res_hnok(char *)
+int res_mailok(char *)
+int res_mkquery(int, char *, int, int, void *, int, void *, void *, int)
+int res_nmkquery(struct __res_state *, int, char *, int, int, void *, int, void *, void *, int)
+int res_nquery(struct __res_state *, char *, int, int, void *, int)
+int res_nquerydomain(struct __res_state *, char *, char *, int, int, void *, int)
+int res_nsearch(struct __res_state *, char *, int, int, void *, int)
+int res_nsend(struct __res_state *, void *, int, void *, int)
+int res_ownok(char *)
+int res_query(char *, int, int, void *, int)
+int res_querydomain(char *, char *, int, int, void *, int)
+int res_search(char *, int, int, void *, int)
+int res_send(void *, int, void *, int)
+# sched.h
++ cpu_set_t struct~sched_param
+cpu_set_t *__sched_cpualloc(size_t)
+int __sched_cpucount(size_t, cpu_set_t *)
+void __sched_cpufree(cpu_set_t *)
+int clone(callback, void *, int, void *, ...)
+int getcpu(unsigned int *, unsigned int *)
+int sched_get_priority_max(int)
+int sched_get_priority_min(int)
+int sched_getaffinity(pid_t, size_t, cpu_set_t *)
+int sched_getcpu(void)
+int sched_getparam(pid_t, struct sched_param *)
+int sched_getscheduler(pid_t)
+int sched_rr_get_interval(pid_t, struct timespec *)
+int sched_setaffinity(pid_t, size_t, cpu_set_t *)
+int sched_setparam(pid_t, struct sched_param *)
+int sched_setscheduler(pid_t, int, struct sched_param *)
+int sched_yield(void)
+int setns(int, int)
+int unshare(int)
+# search.h
++ struct~hsearch_data
+int hcreate(size_t)
+int hcreate_r(size_t, struct hsearch_data *)
+void hdestroy(void)
+void hdestroy_r(struct hsearch_data *)
+void insque(void *, void *)
+void *lfind(void *, void *, size_t *, size_t, callback)
+void *lsearch(void *, void *, size_t *, size_t, callback)
+void remque(void *)
+void *tdelete(void *, void **, callback)
+void tdestroy(void *, callback)
+void *tfind(void *, void **, callback)
+void *tsearch(void *, void **, callback)
+void twalk(void *, callback)
+void twalk_r(void *, callback, void *)
+# semaphore.h
++ sem_t
+int sem_clockwait(sem_t *, int, struct timespec *)
+int sem_close(sem_t *)
+int sem_destroy(sem_t *)
+int sem_getvalue(sem_t *, int *)
+int sem_init(sem_t *, int, unsigned int)
+sem_t *sem_open(char *, int, ...)
+int sem_post(sem_t *)
+int sem_timedwait(sem_t *, struct timespec *)
+int sem_trywait(sem_t *)
+int sem_unlink(char *)
+int sem_wait(sem_t *)
+# setjmp.h
+int __sigsetjmp(void *, int)
+void _longjmp(void *, int)
+int _setjmp(void *)
+void longjmp(void *, int)
+int setjmp(void *)
+void siglongjmp(void *, int)
+# sgtty.h
+int gtty(int, void *)
+int stty(int, void *)
+# shadow.h
++ struct~spwd
+void endspent(void)
+struct spwd *fgetspent(FILE *)
+int fgetspent_r(FILE *, struct spwd *, char *, size_t, struct spwd **)
+struct spwd *getspent(void)
+int getspent_r(struct spwd *, char *, size_t, struct spwd **)
+struct spwd *getspnam(char *)
+int getspnam_r(char *, struct spwd *, char *, size_t, struct spwd **)
+int lckpwdf(void)
+int putspent(struct spwd *, FILE *)
+void setspent(void)
+struct spwd *sgetspent(char *)
+int sgetspent_r(char *, struct spwd *, char *, size_t, struct spwd **)
+int ulckpwdf(void)
+# signal.h
++ sigevent_t sigevent_t.3 sigevent_t.3.2 siginfo_t siginfo_t.3 siginfo_t.3.1 siginfo_t.3.2 siginfo_t.3.3 siginfo_t.3.4 siginfo_t.3.5 siginfo_t.3.5.2 siginfo_t.3.5.2.0 siginfo_t.3.6 siginfo_t.3.7 siginfo_t.4 siginfo_t.4.1 siginfo_t.4.2 siginfo_t.4.3 siginfo_t.4.4 siginfo_t.4.5 siginfo_t.4.5.2 siginfo_t.4.5.2.0 siginfo_t.4.6 siginfo_t.4.7 sigset_t sigval_t stack_t struct~_fpreg struct~_fpstate struct~_fpxreg struct~_xmmreg struct~sigaction struct~sigaction.0 struct~sigcontext struct~sigcontext.26 struct~sigstack
+int __libc_current_sigrtmax(void)
+int __libc_current_sigrtmin(void)
+callback __sysv_signal(int, callback)
+int gsignal(int)
+int killpg(pid_t, int)
+void psiginfo(siginfo_t *, char *)
+void psignal(int, char *)
+int pthread_kill(unsigned long, int)
+int pthread_sigmask(int, sigset_t *, sigset_t *)
+int sigaltstack(stack_t *, stack_t *)
+int sigandset(sigset_t *, sigset_t *, sigset_t *)
+int sigblock(int)
+int siggetmask(void)
+int sighold(int)
+int sigignore(int)
+int siginterrupt(int, int)
+int sigisemptyset(sigset_t *)
+int sigorset(sigset_t *, sigset_t *, sigset_t *)
+int sigpause(int)
+int sigpending(sigset_t *)
+int sigrelse(int)
+int sigreturn(struct sigcontext *)
+callback sigset(int, callback)
+int sigsetmask(int)
+int sigstack(struct sigstack *, struct sigstack *)
+int sigsuspend(sigset_t *)
+int sigtimedwait(sigset_t *, siginfo_t *, struct timespec *)
+int sigwait(sigset_t *, int *)
+int sigwaitinfo(sigset_t *, siginfo_t *)
+callback ssignal(int, callback)
+callback sysv_signal(int, callback)
+int tgkill(pid_t, pid_t, int)
+# spawn.h
++ posix_spawn_file_actions_t posix_spawnattr_t
+int pidfd_spawn(int *, char *, posix_spawn_file_actions_t *, posix_spawnattr_t *, char **, char **)
+int pidfd_spawnp(int *, char *, posix_spawn_file_actions_t *, posix_spawnattr_t *, char **, char **)
+int posix_spawn(pid_t *, char *, posix_spawn_file_actions_t *, posix_spawnattr_t *, char **, char **)
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *, char *)
+int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *, int)
+int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *, int)
+int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *, int, int)
+int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *, int)
+int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *, int, char *, int, mode_t)
+int posix_spawn_file_actions_addtcsetpgrp_np(posix_spawn_file_actions_t *, int)
+int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *)
+int posix_spawn_file_actions_init(posix_spawn_file_actions_t *)
+int posix_spawnattr_destroy(posix_spawnattr_t *)
+int posix_spawnattr_getcgroup_np(posix_spawnattr_t *, int *)
+int posix_spawnattr_getflags(posix_spawnattr_t *, short *)
+int posix_spawnattr_getpgroup(posix_spawnattr_t *, pid_t *)
+int posix_spawnattr_getschedparam(posix_spawnattr_t *, struct sched_param *)
+int posix_spawnattr_getschedpolicy(posix_spawnattr_t *, int *)
+int posix_spawnattr_getsigdefault(posix_spawnattr_t *, sigset_t *)
+int posix_spawnattr_getsigmask(posix_spawnattr_t *, sigset_t *)
+int posix_spawnattr_init(posix_spawnattr_t *)
+int posix_spawnattr_setcgroup_np(posix_spawnattr_t *, int)
+int posix_spawnattr_setflags(posix_spawnattr_t *, short)
+int posix_spawnattr_setpgroup(posix_spawnattr_t *, pid_t)
+int posix_spawnattr_setschedparam(posix_spawnattr_t *, struct sched_param *)
+int posix_spawnattr_setschedpolicy(posix_spawnattr_t *, int)
+int posix_spawnattr_setsigdefault(posix_spawnattr_t *, sigset_t *)
+int posix_spawnattr_setsigmask(posix_spawnattr_t *, sigset_t *)
+int posix_spawnp(pid_t *, char *, posix_spawn_file_actions_t *, posix_spawnattr_t *, char **, char **)
+# stdbit.h
+unsigned char stdc_bit_ceil_uc(unsigned char)
+unsigned int stdc_bit_ceil_ui(unsigned int)
+unsigned long stdc_bit_ceil_ul(unsigned long)
+unsigned long long stdc_bit_ceil_ull(unsigned long long)
+unsigned short stdc_bit_ceil_us(unsigned short)
+unsigned char stdc_bit_floor_uc(unsigned char)
+unsigned int stdc_bit_floor_ui(unsigned int)
+unsigned long stdc_bit_floor_ul(unsigned long)
+unsigned long long stdc_bit_floor_ull(unsigned long long)
+unsigned short stdc_bit_floor_us(unsigned short)
+unsigned int stdc_bit_width_uc(unsigned char)
+unsigned int stdc_bit_width_ui(unsigned int)
+unsigned int stdc_bit_width_ul(unsigned long)
+unsigned int stdc_bit_width_ull(unsigned long long)
+unsigned int stdc_bit_width_us(unsigned short)
+unsigned int stdc_count_ones_uc(unsigned char)
+unsigned int stdc_count_ones_ui(unsigned int)
+unsigned int stdc_count_ones_ul(unsigned long)
+unsigned int stdc_count_ones_ull(unsigned long long)
+unsigned int stdc_count_ones_us(unsigned short)
+unsigned int stdc_count_zeros_uc(unsigned char)
+unsigned int stdc_count_zeros_ui(unsigned int)
+unsigned int stdc_count_zeros_ul(unsigned long)
+unsigned int stdc_count_zeros_ull(unsigned long long)
+unsigned int stdc_count_zeros_us(unsigned short)
+unsigned int stdc_first_leading_one_uc(unsigned char)
+unsigned int stdc_first_leading_one_ui(unsigned int)
+unsigned int stdc_first_leading_one_ul(unsigned long)
+unsigned int stdc_first_leading_one_ull(unsigned long long)
+unsigned int stdc_first_leading_one_us(unsigned short)
+unsigned int stdc_first_leading_zero_uc(unsigned char)
+unsigned int stdc_first_leading_zero_ui(unsigned int)
+unsigned int stdc_first_leading_zero_ul(unsigned long)
+unsigned int stdc_first_leading_zero_ull(unsigned long long)
+unsigned int stdc_first_leading_zero_us(unsigned short)
+unsigned int stdc_first_trailing_one_uc(unsigned char)
+unsigned int stdc_first_trailing_one_ui(unsigned int)
+unsigned int stdc_first_trailing_one_ul(unsigned long)
+unsigned int stdc_first_trailing_one_ull(unsigned long long)
+unsigned int stdc_first_trailing_one_us(unsigned short)
+unsigned int stdc_first_trailing_zero_uc(unsigned char)
+unsigned int stdc_first_trailing_zero_ui(unsigned int)
+unsigned int stdc_first_trailing_zero_ul(unsigned long)
+unsigned int stdc_first_trailing_zero_ull(unsigned long long)
+unsigned int stdc_first_trailing_zero_us(unsigned short)
+unsigned char stdc_has_single_bit_uc(unsigned char)
+unsigned char stdc_has_single_bit_ui(unsigned int)
+unsigned char stdc_has_single_bit_ul(unsigned long)
+unsigned char stdc_has_single_bit_ull(unsigned long long)
+unsigned char stdc_has_single_bit_us(unsigned short)
+unsigned int stdc_leading_ones_uc(unsigned char)
+unsigned int stdc_leading_ones_ui(unsigned int)
+unsigned int stdc_leading_ones_ul(unsigned long)
+unsigned int stdc_leading_ones_ull(unsigned long long)
+unsigned int stdc_leading_ones_us(unsigned short)
+unsigned int stdc_leading_zeros_uc(unsigned char)
+unsigned int stdc_leading_zeros_ui(unsigned int)
+unsigned int stdc_leading_zeros_ul(unsigned long)
+unsigned int stdc_leading_zeros_ull(unsigned long long)
+unsigned int stdc_leading_zeros_us(unsigned short)
+unsigned int stdc_trailing_ones_uc(unsigned char)
+unsigned int stdc_trailing_ones_ui(unsigned int)
+unsigned int stdc_trailing_ones_ul(unsigned long)
+unsigned int stdc_trailing_ones_ull(unsigned long long)
+unsigned int stdc_trailing_ones_us(unsigned short)
+unsigned int stdc_trailing_zeros_uc(unsigned char)
+unsigned int stdc_trailing_zeros_ui(unsigned int)
+unsigned int stdc_trailing_zeros_ul(unsigned long)
+unsigned int stdc_trailing_zeros_ull(unsigned long long)
+unsigned int stdc_trailing_zeros_us(unsigned short)
+# stdio.h
++ fpos64_t fpos_t
+int __asprintf(char **, char *, ...)
+ssize_t __getdelim(char **, size_t *, int, FILE *)
+void clearerr_unlocked(FILE *)
+char *ctermid(char *)
+char *cuserid(char *)
+int fcloseall(void)
+int feof_unlocked(FILE *)
+int ferror_unlocked(FILE *)
+int fgetc_unlocked(FILE *)
+int fgetpos(FILE *, fpos_t *)
+int fgetpos64(FILE *, fpos64_t *)
+char *fgets_unlocked(char *, int, FILE *)
+int fileno_unlocked(FILE *)
+void flockfile(FILE *)
+FILE *fmemopen(void *, size_t, char *)
+size_t fread_unlocked(void *, size_t, size_t, FILE *)
+int fsetpos(FILE *, fpos_t *)
+int fsetpos64(FILE *, fpos64_t *)
+int ftrylockfile(FILE *)
+void funlockfile(FILE *)
+int getc_unlocked(FILE *)
+int getchar_unlocked(void)
+int getw(FILE *)
+int obstack_printf(struct obstack *, char *, ...)
+int obstack_vprintf(struct obstack *, char *, void *)
+FILE *open_memstream(char **, size_t *)
+int putc_unlocked(int, FILE *)
+int putchar_unlocked(int)
+int putw(int, FILE *)
+int renameat(int, char *, int, char *)
+int renameat2(int, char *, int, char *, unsigned int)
+void setbuffer(FILE *, char *, size_t)
+void setlinebuf(FILE *)
+char *tempnam(char *, char *)
+FILE *tmpfile64(void)
+char *tmpnam(char *)
+char *tmpnam_r(char *)
+int vasprintf(char **, char *, void *)
+int vdprintf(int, char *, void *)
+int vfprintf(FILE *, char *, void *)
+int vfscanf(FILE *, char *, void *)
+int vprintf(char *, void *)
+int vscanf(char *, void *)
+int vsnprintf(char *, size_t, char *, void *)
+int vsprintf(char *, char *, void *)
+int vsscanf(char *, char *, void *)
+# stdio_ext.h
+size_t __fbufsize(FILE *)
+int __flbf(FILE *)
+size_t __fpending(FILE *)
+void __fpurge(FILE *)
+int __freadable(FILE *)
+int __freading(FILE *)
+int __fsetlocking(FILE *, int)
+int __fwritable(FILE *)
+int __fwriting(FILE *)
+void _flushlbf(void)
+# stdlib.h
++ struct~drand48_data struct~random_data
+long a64l(char *)
+void *aligned_alloc(size_t, size_t)
+void arc4random_buf(void *, size_t)
+unsigned int arc4random_uniform(unsigned int)
+char *canonicalize_file_name(char *)
+int clearenv(void)
+double drand48(void)
+int drand48_r(struct drand48_data *, double *)
+char *ecvt(double, int, int *, int *)
+int ecvt_r(double, int, int *, int *, char *, size_t)
+double erand48(unsigned short *)
+int erand48_r(unsigned short *, struct drand48_data *, double *)
+char *fcvt(double, int, int *, int *)
+int fcvt_r(double, int, int *, int *, char *, size_t)
+char *gcvt(double, int, char *)
+int getpt(void)
+int getsubopt(char **, char **, char **)
+int grantpt(int)
+char *initstate(unsigned int, char *, size_t)
+int initstate_r(unsigned int, char *, size_t, struct random_data *)
+long jrand48(unsigned short *)
+int jrand48_r(unsigned short *, struct drand48_data *, long *)
+char *l64a(long)
+void lcong48(unsigned short *)
+int lcong48_r(unsigned short *, struct drand48_data *)
+long long llabs(long long)
+long lrand48(void)
+int lrand48_r(struct drand48_data *, long *)
+int mkostemp(char *, int)
+int mkostemp64(char *, int)
+int mkostemps(char *, int, int)
+int mkostemps64(char *, int, int)
+int mkstemps(char *, int)
+int mkstemps64(char *, int)
+long mrand48(void)
+int mrand48_r(struct drand48_data *, long *)
+long nrand48(unsigned short *)
+int nrand48_r(unsigned short *, struct drand48_data *, long *)
+int on_exit(callback, void *)
+int posix_memalign(void **, size_t, size_t)
+int posix_openpt(int)
+char *ptsname(int)
+int ptsname_r(int, char *, size_t)
+void qsort_r(void *, size_t, size_t, callback, void *)
+void quick_exit(int)
+int rand_r(unsigned int *)
+int random_r(struct random_data *, int *)
+int rpmatch(char *)
+char *secure_getenv(char *)
+unsigned short *seed48(unsigned short *)
+int seed48_r(unsigned short *, struct drand48_data *)
+char *setstate(char *)
+int setstate_r(char *, struct random_data *)
+void srand48(long)
+int srand48_r(long, struct drand48_data *)
+void srandom(unsigned int)
+int srandom_r(unsigned int, struct random_data *)
+int strfromd(char *, size_t, char *, double)
+int strfromf(char *, size_t, char *, float)
+double strtod_l(char *, char **, void *)
+float strtof_l(char *, char **, void *)
+long strtol_l(char *, char **, int, void *)
+long double strtold(char *, char **)
+long double strtold_l(char *, char **, void *)
+long long strtoll_l(char *, char **, int, void *)
+long long strtoq(char *, char **, int)
+unsigned long strtoul_l(char *, char **, int, void *)
+unsigned long long strtoull_l(char *, char **, int, void *)
+unsigned long long strtouq(char *, char **, int)
+int unlockpt(int)
+# string.h
+int __memcmpeq(void *, void *, size_t)
+void *__mempcpy(void *, void *, size_t)
+char *__stpcpy(char *, char *)
+char *__stpncpy(char *, char *, size_t)
+char *__strtok_r(char *, char *, char **)
+char *basename(char *)
+void explicit_bzero(void *, size_t)
+void *memccpy(void *, void *, int, size_t)
+void *memfrob(void *, size_t)
+void *memmem(void *, size_t, void *, size_t)
+char *sigabbrev_np(int)
+char *sigdescr_np(int)
+char *stpncpy(char *, char *, size_t)
+int strcoll_l(char *, char *, void *)
+char *strerror_l(int, void *)
+char *strerror_r(int, char *, size_t)
+char *strerrordesc_np(int)
+char *strerrorname_np(int)
+char *strfry(char *)
+size_t strlcat(char *, char *, size_t)
+size_t strlcpy(char *, char *, size_t)
+char *strsep(char **, char *)
+char *strtok_r(char *, char *, char **)
+int strverscmp(char *, char *)
+size_t strxfrm(char *, char *, size_t)
+size_t strxfrm_l(char *, char *, size_t, void *)
+# strings.h
+void bcopy(void *, void *, size_t)
+void bzero(void *, size_t)
+int ffs(int)
+int ffsl(long)
+int ffsll(long long)
+char *index(char *, int)
+char *rindex(char *, int)
+int strcasecmp_l(char *, char *, void *)
+int strncasecmp_l(char *, char *, size_t, void *)
+# sys/auxv.h
+unsigned long getauxval(unsigned long)
+# sys/epoll.h
++ epoll_data_t struct~epoll_event
+int epoll_create(int)
+int epoll_create1(int)
+int epoll_ctl(int, int, int, struct epoll_event *)
+int epoll_pwait(int, struct epoll_event *, int, int, sigset_t *)
+int epoll_pwait2(int, struct epoll_event *, int, struct timespec *, sigset_t *)
+int epoll_wait(int, struct epoll_event *, int, int)
+# sys/eventfd.h
+int eventfd(unsigned int, int)
+int eventfd_read(int, unsigned long long *)
+int eventfd_write(int, unsigned long long)
+# sys/fanotify.h
+int fanotify_init(unsigned int, unsigned int)
+int fanotify_mark(int, unsigned int, unsigned long long, int, char *)
+# sys/file.h
+int flock(int, int)
+# sys/fsuid.h
+int setfsgid(gid_t)
+int setfsuid(uid_t)
+# sys/gmon.h
+void __monstartup(unsigned long, unsigned long)
+void _mcleanup(void)
+void monstartup(unsigned long, unsigned long)
+# sys/inotify.h
+int inotify_add_watch(int, char *, unsigned int)
+int inotify_init(void)
+int inotify_init1(int)
+int inotify_rm_watch(int, int)
+# sys/ioctl.h
++ struct~winsize
+# sys/ipc.h
+int ftok(char *, int)
+# sys/klog.h
+int klogctl(int, char *, int)
+# sys/mman.h
+int madvise(void *, size_t, int)
+int memfd_create(char *, unsigned int)
+int mincore(void *, size_t, void *)
+int mlock(void *, size_t)
+int mlock2(void *, size_t, unsigned int)
+int mlockall(int)
+void *mremap(void *, size_t, size_t, int, ...)
+int msync(void *, size_t, int)
+int munlock(void *, size_t)
+int munlockall(void)
+int pkey_alloc(unsigned int, unsigned int)
+int pkey_free(int)
+int pkey_get(int)
+int pkey_mprotect(void *, size_t, int, int)
+int pkey_set(int, unsigned int)
+int posix_madvise(void *, size_t, int)
+ssize_t process_madvise(int, struct iovec *, size_t, int, unsigned int)
+int process_mrelease(int, unsigned int)
+int remap_file_pages(void *, size_t, int, size_t, int)
+int shm_open(char *, int, mode_t)
+int shm_unlink(char *)
+# sys/mount.h
++ struct~mount_attr
+int fsconfig(int, unsigned int, char *, void *, int)
+int fsmount(int, unsigned int, unsigned int)
+int fsopen(char *, unsigned int)
+int fspick(int, char *, unsigned int)
+int mount(char *, char *, char *, unsigned long, void *)
+int mount_setattr(int, char *, unsigned int, struct mount_attr *, size_t)
+int move_mount(int, char *, int, char *, unsigned int)
+int open_tree(int, char *, unsigned int)
+int umount(char *)
+int umount2(char *, int)
+# sys/msg.h
++ struct~ipc_perm struct~msqid_ds
+int msgctl(int, int, struct msqid_ds *)
+int msgget(int, int)
+ssize_t msgrcv(int, void *, size_t, long, int)
+int msgsnd(int, void *, size_t, int)
+# sys/personality.h
+int personality(unsigned long)
+# sys/pidfd.h
+int pidfd_getfd(int, int, unsigned int)
+pid_t pidfd_getpid(int)
+int pidfd_open(pid_t, unsigned int)
+int pidfd_send_signal(int, int, siginfo_t *, unsigned int)
+# sys/platform/x86.h
++ struct~cpuid_feature
+struct cpuid_feature *__x86_get_cpuid_feature_leaf(unsigned int)
+# sys/prctl.h
+int prctl(int, ...)
+# sys/profil.h
++ struct~prof
+int sprofil(struct prof *, int, struct timeval *, unsigned int)
+# sys/ptrace.h
+long ptrace(int, ...)
+# sys/quota.h
+int quotactl(int, char *, int, char *)
+# sys/random.h
+ssize_t getrandom(void *, size_t, unsigned int)
+# sys/reboot.h
+int reboot(int)
+# sys/resource.h
++ struct~rlimit struct~rlimit64 struct~rusage struct~rusage.10 struct~rusage.11 struct~rusage.12 struct~rusage.13 struct~rusage.14 struct~rusage.15 struct~rusage.2 struct~rusage.3 struct~rusage.4 struct~rusage.5 struct~rusage.6 struct~rusage.7 struct~rusage.8 struct~rusage.9
+int getpriority(int, unsigned int)
+int getrlimit(int, struct rlimit *)
+int getrlimit64(int, struct rlimit64 *)
+int getrusage(int, struct rusage *)
+int prlimit(pid_t, int, struct rlimit *, struct rlimit *)
+int prlimit64(pid_t, int, struct rlimit64 *, struct rlimit64 *)
+int setpriority(int, unsigned int, int)
+int setrlimit(int, struct rlimit *)
+int setrlimit64(int, struct rlimit64 *)
+# sys/select.h
++ fd_set
+int pselect(int, fd_set *, fd_set *, fd_set *, struct timespec *, sigset_t *)
+int select(int, fd_set *, fd_set *, fd_set *, struct timeval *)
+# sys/sem.h
++ struct~sembuf
+int semctl(int, int, int, ...)
+int semget(int, int, int)
+int semop(int, struct sembuf *, size_t)
+int semtimedop(int, struct sembuf *, size_t, struct timespec *)
+# sys/sendfile.h
+ssize_t sendfile(int, int, off_t *, size_t)
+ssize_t sendfile64(int, int, off64_t *, size_t)
+# sys/shm.h
++ struct~shmid_ds
+int __getpagesize(void)
+void *shmat(int, void *, int)
+int shmctl(int, int, struct shmid_ds *)
+int shmdt(void *)
+int shmget(int, size_t, int)
+# sys/signalfd.h
+int signalfd(int, sigset_t *, int)
+# sys/socket.h
++ struct~cmsghdr struct~mmsghdr struct~msghdr struct~sockaddr struct~sockaddr_storage
+struct cmsghdr *__cmsg_nxthdr(struct msghdr *, struct cmsghdr *)
+int accept4(int, struct sockaddr *, socklen_t *, int)
+int getpeername(int, struct sockaddr *, socklen_t *)
+int getsockname(int, struct sockaddr *, socklen_t *)
+int getsockopt(int, int, int, void *, socklen_t *)
+int isfdtype(int, int)
+ssize_t recvfrom(int, void *, size_t, int, struct sockaddr *, socklen_t *)
+int recvmmsg(int, struct mmsghdr *, unsigned int, int, struct timespec *)
+ssize_t recvmsg(int, struct msghdr *, int)
+int sendmmsg(int, struct mmsghdr *, unsigned int, int)
+ssize_t sendmsg(int, struct msghdr *, int)
+ssize_t sendto(int, void *, size_t, int, struct sockaddr *, socklen_t)
+int sockatmark(int)
+int socketpair(int, int, int, int *)
+# sys/stat.h
++ struct~stat struct~stat64 struct~statx struct~statx_timestamp
+int fchmodat(int, char *, mode_t, int)
+int fstatat(int, char *, struct stat *, int)
+int fstatat64(int, char *, struct stat64 *, int)
+int futimens(int, struct timespec *)
+int lchmod(char *, mode_t)
+int mkdirat(int, char *, mode_t)
+int mkfifo(char *, mode_t)
+int mkfifoat(int, char *, mode_t)
+int mknod(char *, mode_t, unsigned long long)
+int mknodat(int, char *, mode_t, unsigned long long)
+int statx(int, char *, int, unsigned int, struct statx *)
+int utimensat(int, char *, struct timespec *, int)
+# sys/statfs.h
++ fsid_t struct~statfs struct~statfs64
+int fstatfs(int, struct statfs *)
+int fstatfs64(int, struct statfs64 *)
+int statfs(char *, struct statfs *)
+int statfs64(char *, struct statfs64 *)
+# sys/statvfs.h
++ struct~statvfs struct~statvfs64
+int fstatvfs(int, struct statvfs *)
+int fstatvfs64(int, struct statvfs64 *)
+int statvfs(char *, struct statvfs *)
+int statvfs64(char *, struct statvfs64 *)
+# sys/swap.h
+int swapoff(char *)
+int swapon(char *, int)
+# sys/sysinfo.h
++ struct~sysinfo
+long get_avphys_pages(void)
+int get_nprocs(void)
+int get_nprocs_conf(void)
+long get_phys_pages(void)
+int sysinfo(struct sysinfo *)
+# sys/sysmacros.h
+unsigned int gnu_dev_major(unsigned long long)
+unsigned long long gnu_dev_makedev(unsigned int, unsigned int)
+unsigned int gnu_dev_minor(unsigned long long)
+# sys/time.h
++ struct~itimerval struct~timeval struct~timezone
+int adjtime(struct timeval *, struct timeval *)
+int futimes(int, struct timeval *)
+int futimesat(int, char *, struct timeval *)
+int getitimer(int, struct itimerval *)
+int lutimes(char *, struct timeval *)
+int setitimer(int, struct itimerval *, struct itimerval *)
+int settimeofday(struct timeval *, struct timezone *)
+int utimes(char *, struct timeval *)
+# sys/timeb.h
++ struct~timeb
+int ftime(struct timeb *)
+# sys/timerfd.h
+int timerfd_create(int, int)
+int timerfd_gettime(int, struct itimerspec *)
+int timerfd_settime(int, int, struct itimerspec *, struct itimerspec *)
+# sys/times.h
++ struct~tms
+clock_t times(struct tms *)
+# sys/timex.h
++ struct~ntptimeval struct~timex
+int adjtimex(struct timex *)
+int ntp_adjtime(struct timex *)
+int ntp_gettime(struct ntptimeval *)
+int ntp_gettimex(struct ntptimeval *)
+# sys/uio.h
++ struct~iovec
+ssize_t preadv(int, struct iovec *, int, off_t)
+ssize_t preadv2(int, struct iovec *, int, off_t, int)
+ssize_t preadv64(int, struct iovec *, int, off64_t)
+ssize_t preadv64v2(int, struct iovec *, int, off64_t, int)
+ssize_t process_vm_readv(pid_t, struct iovec *, unsigned long, struct iovec *, unsigned long, unsigned long)
+ssize_t process_vm_writev(pid_t, struct iovec *, unsigned long, struct iovec *, unsigned long, unsigned long)
+ssize_t pwritev(int, struct iovec *, int, off_t)
+ssize_t pwritev2(int, struct iovec *, int, off_t, int)
+ssize_t pwritev64(int, struct iovec *, int, off64_t)
+ssize_t pwritev64v2(int, struct iovec *, int, off64_t, int)
+ssize_t readv(int, struct iovec *, int)
+ssize_t writev(int, struct iovec *, int)
+# sys/un.h
++ struct~sockaddr_un
+# sys/utsname.h
++ struct~utsname
+int uname(struct utsname *)
+# sys/vlimit.h
+int vlimit(int, int)
+# sys/wait.h
+pid_t wait3(int *, int, struct rusage *)
+pid_t wait4(pid_t, int *, int, struct rusage *)
+int waitid(int, unsigned int, siginfo_t *, int)
+# sys/xattr.h
+ssize_t fgetxattr(int, char *, void *, size_t)
+ssize_t flistxattr(int, char *, size_t)
+int fremovexattr(int, char *)
+int fsetxattr(int, char *, void *, size_t, int)
+ssize_t getxattr(char *, char *, void *, size_t)
+ssize_t lgetxattr(char *, char *, void *, size_t)
+ssize_t listxattr(char *, char *, size_t)
+ssize_t llistxattr(char *, char *, size_t)
+int lremovexattr(char *, char *)
+int lsetxattr(char *, char *, void *, size_t, int)
+int removexattr(char *, char *)
+int setxattr(char *, char *, void *, size_t, int)
+# syslog.h
+void closelog(void)
+void openlog(char *, int, int)
+int setlogmask(int)
+void syslog(int, char *, ...)
+void vsyslog(int, char *, void *)
+# termios.h
++ struct~termios
+unsigned int cfgetispeed(struct termios *)
+unsigned int cfgetospeed(struct termios *)
+void cfmakeraw(struct termios *)
+int cfsetispeed(struct termios *, unsigned int)
+int cfsetospeed(struct termios *, unsigned int)
+int cfsetspeed(struct termios *, unsigned int)
+int tcdrain(int)
+int tcflow(int, int)
+int tcflush(int, int)
+int tcgetattr(int, struct termios *)
+pid_t tcgetsid(int)
+int tcsendbreak(int, int)
+int tcsetattr(int, int, struct termios *)
+# threads.h
++ cnd_t mtx_t once_flag
+void call_once(once_flag *, callback)
+int cnd_broadcast(cnd_t *)
+void cnd_destroy(cnd_t *)
+int cnd_init(cnd_t *)
+int cnd_signal(cnd_t *)
+int cnd_timedwait(cnd_t *, mtx_t *, struct timespec *)
+int cnd_wait(cnd_t *, mtx_t *)
+void mtx_destroy(mtx_t *)
+int mtx_init(mtx_t *, int)
+int mtx_lock(mtx_t *)
+int mtx_timedlock(mtx_t *, struct timespec *)
+int mtx_trylock(mtx_t *)
+int mtx_unlock(mtx_t *)
+int thrd_create(unsigned long *, callback, void *)
+unsigned long thrd_current(void)
+int thrd_detach(unsigned long)
+int thrd_equal(unsigned long, unsigned long)
+void thrd_exit(int)
+int thrd_join(unsigned long, int *)
+int thrd_sleep(struct timespec *, struct timespec *)
+void thrd_yield(void)
+int tss_create(unsigned int *, callback)
+void tss_delete(unsigned int)
+void *tss_get(unsigned int)
+int tss_set(unsigned int, void *)
+# time.h
++ struct~itimerspec struct~timespec struct~tm
+char *asctime_r(struct tm *, char *)
+int clock_adjtime(int, struct timex *)
+int clock_getcpuclockid(pid_t, int *)
+int clock_getres(int, struct timespec *)
+int clock_nanosleep(int, int, struct timespec *, struct timespec *)
+int clock_settime(int, struct timespec *)
+char *ctime_r(time_t *, char *)
+int dysize(int)
+struct tm *getdate(char *)
+int getdate_r(char *, struct tm *)
+struct tm *gmtime_r(time_t *, struct tm *)
+struct tm *localtime_r(time_t *, struct tm *)
+size_t strftime_l(char *, size_t, char *, struct tm *, void *)
+char *strptime(char *, char *, struct tm *)
+char *strptime_l(char *, char *, struct tm *, void *)
+time_t timegm(struct tm *)
+time_t timelocal(struct tm *)
+int timer_create(int, sigevent_t *, void **)
+int timer_delete(void *)
+int timer_getoverrun(void *)
+int timer_gettime(void *, struct itimerspec *)
+int timer_settime(void *, int, struct itimerspec *, struct itimerspec *)
+int timespec_get(struct timespec *, int)
+int timespec_getres(struct timespec *, int)
+# ttyent.h
++ struct~ttyent
+int endttyent(void)
+struct ttyent *getttyent(void)
+struct ttyent *getttynam(char *)
+int setttyent(void)
+# uchar.h
+size_t c16rtomb(char *, unsigned short, mbstate_t *)
+size_t c32rtomb(char *, unsigned int, mbstate_t *)
+size_t c8rtomb(char *, unsigned char, mbstate_t *)
+size_t mbrtoc16(unsigned short *, char *, size_t, mbstate_t *)
+size_t mbrtoc32(unsigned int *, char *, size_t, mbstate_t *)
+size_t mbrtoc8(void *, char *, size_t, mbstate_t *)
+# ucontext.h
++ mcontext_t struct~_libc_fpreg struct~_libc_fpstate struct~_libc_fpxreg struct~_libc_xmmreg ucontext_t
+int getcontext(ucontext_t *)
+void makecontext(ucontext_t *, callback, int, ...)
+int setcontext(ucontext_t *)
+int swapcontext(ucontext_t *, ucontext_t *)
+# ulimit.h
+long ulimit(int, ...)
+# unistd.h
+pid_t _Fork(void)
+pid_t __getpgid(pid_t)
+int acct(char *)
+int brk(void *)
+int chroot(char *)
+int close_range(unsigned int, unsigned int, int)
+void closefrom(int)
+size_t confstr(int, char *, size_t)
+ssize_t copy_file_range(int, off64_t *, int, off64_t *, size_t, unsigned int)
+char *crypt(char *, char *)
+int daemon(int, int)
+int dup3(int, int, int)
+int eaccess(char *, int)
+void endusershell(void)
+int euidaccess(char *, int)
+int execl(char *, char *, ...)
+int execle(char *, char *, ...)
+int execlp(char *, char *, ...)
+int execveat(int, char *, char **, char **, int)
+int execvpe(char *, char **, char **)
+int faccessat(int, char *, int, int)
+int fchdir(int)
+int fchownat(int, char *, uid_t, gid_t, int)
+int fexecve(int, char **, char **)
+long fpathconf(int, int)
+char *get_current_dir_name(void)
+int getdomainname(char *, size_t)
+int getdtablesize(void)
+int getentropy(void *, size_t)
+int getgroups(int, gid_t *)
+long gethostid(void)
+char *getlogin(void)
+int getlogin_r(char *, size_t)
+int getpagesize(void)
+char *getpass(char *)
+pid_t getpgid(pid_t)
+pid_t getpgrp(void)
+int getresgid(gid_t *, gid_t *, gid_t *)
+int getresuid(uid_t *, uid_t *, uid_t *)
+pid_t getsid(pid_t)
+pid_t gettid(void)
+char *getusershell(void)
+char *getwd(char *)
+int group_member(gid_t)
+int lchown(char *, uid_t, gid_t)
+int linkat(int, char *, int, char *, int)
+int lockf(int, int, off_t)
+int lockf64(int, int, off64_t)
+int nice(int)
+int pause(void)
+int pipe2(int *, int)
+int profil(unsigned short *, size_t, size_t, unsigned int)
+ssize_t readlinkat(int, char *, char *, size_t)
+int revoke(char *)
+void *sbrk(long)
+int setdomainname(char *, size_t)
+int setegid(gid_t)
+int seteuid(uid_t)
+int setgid(gid_t)
+int sethostid(long)
+int sethostname(char *, size_t)
+int setlogin(char *)
+int setpgid(pid_t, pid_t)
+int setpgrp(void)
+int setregid(gid_t, gid_t)
+int setresgid(gid_t, gid_t, gid_t)
+int setresuid(uid_t, uid_t, uid_t)
+int setreuid(uid_t, uid_t)
+pid_t setsid(void)
+int setuid(uid_t)
+void setusershell(void)
+void swab(void *, void *, ssize_t)
+int symlinkat(char *, int, char *)
+void sync(void)
+int syncfs(int)
+long syscall(long, ...)
+pid_t tcgetpgrp(int)
+int tcsetpgrp(int, pid_t)
+int ttyname_r(int, char *, size_t)
+int ttyslot(void)
+unsigned int ualarm(unsigned int, unsigned int)
+int unlinkat(int, char *, int)
+pid_t vfork(void)
+int vhangup(void)
+# utime.h
++ struct~utimbuf
+int utime(char *, struct utimbuf *)
+# utmp.h
++ struct~exit_status struct~utmp struct~utmp.8
+void endutent(void)
+struct utmp *getutent(void)
+int getutent_r(struct utmp *, struct utmp **)
+struct utmp *getutid(struct utmp *)
+int getutid_r(struct utmp *, struct utmp *, struct utmp **)
+struct utmp *getutline(struct utmp *)
+int getutline_r(struct utmp *, struct utmp *, struct utmp **)
+void login(struct utmp *)
+int login_tty(int)
+int logout(char *)
+void logwtmp(char *, char *, char *)
+struct utmp *pututline(struct utmp *)
+void setutent(void)
+void updwtmp(char *, struct utmp *)
+int utmpname(char *)
+# utmpx.h
++ struct~__exit_status struct~utmpx struct~utmpx.8
+void endutxent(void)
+void getutmp(struct utmpx *, struct utmp *)
+void getutmpx(struct utmp *, struct utmpx *)
+struct utmpx *getutxent(void)
+struct utmpx *getutxid(struct utmpx *)
+struct utmpx *getutxline(struct utmpx *)
+struct utmpx *pututxline(struct utmpx *)
+void setutxent(void)
+void updwtmpx(char *, struct utmpx *)
+int utmpxname(char *)
+# wchar.h
++ mbstate_t mbstate_t.1
+size_t __mbrlen(char *, size_t, mbstate_t *)
+unsigned int btowc(int)
+unsigned int fgetwc(FILE *)
+unsigned int fgetwc_unlocked(FILE *)
+wchar_t *fgetws(wchar_t *, int, FILE *)
+wchar_t *fgetws_unlocked(wchar_t *, int, FILE *)
+unsigned int fputwc(wchar_t, FILE *)
+unsigned int fputwc_unlocked(wchar_t, FILE *)
+int fputws(wchar_t *, FILE *)
+int fputws_unlocked(wchar_t *, FILE *)
+int fwide(FILE *, int)
+int fwprintf(FILE *, wchar_t *, ...)
+int fwscanf(FILE *, wchar_t *, ...)
+unsigned int getwc(FILE *)
+unsigned int getwc_unlocked(FILE *)
+unsigned int getwchar(void)
+unsigned int getwchar_unlocked(void)
+size_t mbrlen(char *, size_t, mbstate_t *)
+size_t mbrtowc(wchar_t *, char *, size_t, mbstate_t *)
+int mbsinit(mbstate_t *)
+size_t mbsnrtowcs(wchar_t *, char **, size_t, size_t, mbstate_t *)
+size_t mbsrtowcs(wchar_t *, char **, size_t, mbstate_t *)
+FILE *open_wmemstream(wchar_t **, size_t *)
+unsigned int putwc(wchar_t, FILE *)
+unsigned int putwc_unlocked(wchar_t, FILE *)
+unsigned int putwchar(wchar_t)
+unsigned int putwchar_unlocked(wchar_t)
+int swprintf(wchar_t *, size_t, wchar_t *, ...)
+int swscanf(wchar_t *, wchar_t *, ...)
+unsigned int ungetwc(unsigned int, FILE *)
+int vfwprintf(FILE *, wchar_t *, void *)
+int vfwscanf(FILE *, wchar_t *, void *)
+int vswprintf(wchar_t *, size_t, wchar_t *, void *)
+int vswscanf(wchar_t *, wchar_t *, void *)
+int vwprintf(wchar_t *, void *)
+int vwscanf(wchar_t *, void *)
+wchar_t *wcpcpy(wchar_t *, wchar_t *)
+wchar_t *wcpncpy(wchar_t *, wchar_t *, size_t)
+size_t wcrtomb(char *, wchar_t, mbstate_t *)
+int wcscasecmp(wchar_t *, wchar_t *)
+int wcscasecmp_l(wchar_t *, wchar_t *, void *)
+wchar_t *wcschrnul(wchar_t *, wchar_t)
+int wcscoll(wchar_t *, wchar_t *)
+int wcscoll_l(wchar_t *, wchar_t *, void *)
+size_t wcscspn(wchar_t *, wchar_t *)
+wchar_t *wcsdup(wchar_t *)
+size_t wcsftime(wchar_t *, size_t, wchar_t *, struct tm *)
+size_t wcsftime_l(wchar_t *, size_t, wchar_t *, struct tm *, void *)
+size_t wcslcat(wchar_t *, wchar_t *, size_t)
+size_t wcslcpy(wchar_t *, wchar_t *, size_t)
+int wcsncasecmp(wchar_t *, wchar_t *, size_t)
+int wcsncasecmp_l(wchar_t *, wchar_t *, size_t, void *)
+wchar_t *wcsncat(wchar_t *, wchar_t *, size_t)
+int wcsncmp(wchar_t *, wchar_t *, size_t)
+wchar_t *wcsncpy(wchar_t *, wchar_t *, size_t)
+size_t wcsnlen(wchar_t *, size_t)
+size_t wcsnrtombs(char *, wchar_t **, size_t, size_t, mbstate_t *)
+wchar_t *wcspbrk(wchar_t *, wchar_t *)
+wchar_t *wcsrchr(wchar_t *, wchar_t)
+size_t wcsrtombs(char *, wchar_t **, size_t, mbstate_t *)
+size_t wcsspn(wchar_t *, wchar_t *)
+wchar_t *wcsstr(wchar_t *, wchar_t *)
+double wcstod(wchar_t *, wchar_t **)
+double wcstod_l(wchar_t *, wchar_t **, void *)
+float wcstof(wchar_t *, wchar_t **)
+float wcstof_l(wchar_t *, wchar_t **, void *)
+wchar_t *wcstok(wchar_t *, wchar_t *, wchar_t **)
+long wcstol(wchar_t *, wchar_t **, int)
+long wcstol_l(wchar_t *, wchar_t **, int, void *)
+long double wcstold(wchar_t *, wchar_t **)
+long double wcstold_l(wchar_t *, wchar_t **, void *)
+long long wcstoll(wchar_t *, wchar_t **, int)
+long long wcstoll_l(wchar_t *, wchar_t **, int, void *)
+long long wcstoq(wchar_t *, wchar_t **, int)
+unsigned long wcstoul(wchar_t *, wchar_t **, int)
+unsigned long wcstoul_l(wchar_t *, wchar_t **, int, void *)
+unsigned long long wcstoull(wchar_t *, wchar_t **, int)
+unsigned long long wcstoull_l(wchar_t *, wchar_t **, int, void *)
+unsigned long long wcstouq(wchar_t *, wchar_t **, int)
+wchar_t *wcswcs(wchar_t *, wchar_t *)
+int wcswidth(wchar_t *, size_t)
+size_t wcsxfrm(wchar_t *, wchar_t *, size_t)
+size_t wcsxfrm_l(wchar_t *, wchar_t *, size_t, void *)
+int wctob(unsigned int)
+int wcwidth(wchar_t)
+wchar_t *wmemchr(wchar_t *, wchar_t, size_t)
+int wmemcmp(wchar_t *, wchar_t *, size_t)
+wchar_t *wmemcpy(wchar_t *, wchar_t *, size_t)
+wchar_t *wmemmove(wchar_t *, wchar_t *, size_t)
+wchar_t *wmempcpy(wchar_t *, wchar_t *, size_t)
+wchar_t *wmemset(wchar_t *, wchar_t, size_t)
+int wprintf(wchar_t *, ...)
+int wscanf(wchar_t *, ...)
+# wctype.h
+int iswalnum(unsigned int)
+int iswalnum_l(unsigned int, void *)
+int iswalpha(unsigned int)
+int iswalpha_l(unsigned int, void *)
+int iswblank(unsigned int)
+int iswblank_l(unsigned int, void *)
+int iswcntrl(unsigned int)
+int iswcntrl_l(unsigned int, void *)
+int iswctype(unsigned int, unsigned long)
+int iswctype_l(unsigned int, unsigned long, void *)
+int iswdigit(unsigned int)
+int iswdigit_l(unsigned int, void *)
+int iswgraph(unsigned int)
+int iswgraph_l(unsigned int, void *)
+int iswlower(unsigned int)
+int iswlower_l(unsigned int, void *)
+int iswprint(unsigned int)
+int iswprint_l(unsigned int, void *)
+int iswpunct(unsigned int)
+int iswpunct_l(unsigned int, void *)
+int iswspace(unsigned int)
+int iswspace_l(unsigned int, void *)
+int iswupper(unsigned int)
+int iswupper_l(unsigned int, void *)
+int iswxdigit(unsigned int)
+int iswxdigit_l(unsigned int, void *)
+unsigned int towctrans(unsigned int, int *)
+unsigned int towctrans_l(unsigned int, int *, void *)
+unsigned int towlower(unsigned int)
+unsigned int towlower_l(unsigned int, void *)
+unsigned int towupper(unsigned int)
+unsigned int towupper_l(unsigned int, void *)
+int *wctrans(char *)
+int *wctrans_l(char *, void *)
+unsigned long wctype(char *)
+unsigned long wctype_l(char *, void *)
+# wordexp.h
++ wordexp_t
+int wordexp(char *, wordexp_t *, int)
+void wordfree(wordexp_t *)

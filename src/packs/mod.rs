@@ -286,6 +286,13 @@ pub trait LanguagePack: Sync {
         Vec::new()
     }
 
+    /// The structure that a program really has where a library says another one,
+    /// when its first field tells: a `struct sockaddr` of the kind `AF_INET` is a
+    /// `struct sockaddr_in`.
+    fn told_by_first(&self, _structure: &str, _value: u64, _image: &Image) -> Option<&'static str> {
+        None
+    }
+
     /// The type of a variable of a library, by its symbol.
     fn library_variable(&self, _symbol: &str, _image: &Image) -> Option<CType> {
         None

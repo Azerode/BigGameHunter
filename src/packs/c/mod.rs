@@ -21,6 +21,10 @@ const LIBRARY: &str = include_str!("library.txt");
 /// The other functions of Windows, written by `tools/windows.py`.
 const WINDOWS: &str = include_str!("windows.txt");
 
+/// The other functions of Linux, and the structures that they receive, written
+/// by `tools/linux.py`.
+const LINUX: &str = include_str!("linux.txt");
+
 /// Header and declaration of functions, by name.
 type Declarations = HashMap<&'static str, (&'static str, &'static str)>;
 
@@ -34,10 +38,15 @@ fn windows() -> &'static Declarations {
     TABLE.get_or_init(|| declarations(WINDOWS))
 }
 
+fn linux() -> &'static Declarations {
+    static TABLE: OnceLock<Declarations> = OnceLock::new();
+    TABLE.get_or_init(|| declarations(LINUX))
+}
+
 fn declarations(text: &'static str) -> Declarations {
     let mut out = HashMap::new();
     let mut header = "";
-    for line in text.lines().filter(|l| !l.is_empty()) {
+    for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with(['=', '|', '+'])) {
         if let Some(name) = line.strip_prefix("# ") {
             header = name;
             continue;
@@ -299,7 +308,7 @@ impl CPack {
 
     /// The same, with the functions that only the system of the program has.
     fn system_declaration(&self, name: &str, image: &Image) -> Option<(&'static str, &'static str)> {
-        self.declaration(name).or_else(|| windows().get(name).copied().filter(|_| image.format == Format::Pe))
+        self.declaration(name).or_else(|| if image.format == Format::Pe { windows() } else { linux() }.get(name).copied())
     }
 }
 
@@ -381,24 +390,8 @@ impl LanguagePack for CPack {
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
         // MinGW wraps the printf family in functions with a prefix.
         let plain = name.strip_prefix("__mingw_").unwrap_or(name);
-        let hardened = match name {
-            "__printf_chk" => "int __printf_chk(int, const char *, ...)",
-            "__fprintf_chk" => "int __fprintf_chk(FILE *, int, const char *, ...)",
-            "__sprintf_chk" => "int __sprintf_chk(char *, int, size_t, const char *, ...)",
-            "__snprintf_chk" => "int __snprintf_chk(char *, size_t, int, size_t, const char *, ...)",
-            "__strcpy_chk" => "char *__strcpy_chk(char *, const char *, size_t)",
-            "__strncpy_chk" => "char *__strncpy_chk(char *, const char *, size_t, size_t)",
-            "__strcat_chk" => "char *__strcat_chk(char *, const char *, size_t)",
-            "__strncat_chk" => "char *__strncat_chk(char *, const char *, size_t, size_t)",
-            "__memcpy_chk" => "void *__memcpy_chk(void *, const void *, size_t, size_t)",
-            "__memmove_chk" => "void *__memmove_chk(void *, const void *, size_t, size_t)",
-            "__memset_chk" => "void *__memset_chk(void *, int, size_t, size_t)",
-            _ => "",
-        };
-        if !hardened.is_empty() {
-            return parse_prototype(hardened, image.abi);
-        }
-        let plain = self.unchecked(plain).map_or(plain, |u| u.0);
+        let hardened = self.unchecked(plain);
+        let plain = hardened.map_or(plain, |u| u.0);
         let (_, text) = self.system_declaration(plain, image)?;
         // Characters of 32-bit Windows programs have two bytes, unlike those of Linux.
         let short = image.format == Format::Pe && image.abi == Abi::X86;
@@ -407,11 +400,19 @@ impl LanguagePack for CPack {
         p.name = plain.to_string();
         constants::apply(&mut p, image);
         structures::apply(&mut p, image);
+        // The numbers that only the checks use.
+        for &at in hardened.map_or(&[][..], |u| u.1) {
+            p.params.insert(at.min(p.params.len()), CType::Int(image.abi.word(), false));
+        }
         Some(p)
     }
 
     fn structures(&self, symbol: &str, image: &Image) -> Vec<Structure> {
-        structures::of(symbol, image)
+        structures::of(self.unchecked(symbol).map_or(symbol, |u| u.0), image)
+    }
+
+    fn told_by_first(&self, structure: &str, value: u64, image: &Image) -> Option<&'static str> {
+        structures::told_by_first(structure, value, image)
     }
 
     fn role(&self, name: &str, image: &Image) -> Option<Prototype> {
@@ -445,6 +446,57 @@ impl LanguagePack for CPack {
             "__memcpy_chk" => ("memcpy", &[3]),
             "__memmove_chk" => ("memmove", &[3]),
             "__memset_chk" => ("memset", &[3]),
+            "__vprintf_chk" => ("vprintf", &[0]),
+            "__vfprintf_chk" => ("vfprintf", &[1]),
+            "__vsprintf_chk" => ("vsprintf", &[1, 2]),
+            "__vsnprintf_chk" => ("vsnprintf", &[2, 3]),
+            "__asprintf_chk" => ("asprintf", &[1]),
+            "__vasprintf_chk" => ("vasprintf", &[1]),
+            "__dprintf_chk" => ("dprintf", &[1]),
+            "__vdprintf_chk" => ("vdprintf", &[1]),
+            "__syslog_chk" => ("syslog", &[1]),
+            "__vsyslog_chk" => ("vsyslog", &[1]),
+            "__fgets_chk" | "__fread_chk" => (if name == "__fgets_chk" { "fgets" } else { "fread" }, &[1]),
+            "__stpcpy_chk" => ("stpcpy", &[2]),
+            "__stpncpy_chk" => ("stpncpy", &[3]),
+            "__mempcpy_chk" => ("mempcpy", &[3]),
+            "__read_chk" => ("read", &[3]),
+            "__pread64_chk" => ("pread64", &[4]),
+            "__recv_chk" => ("recv", &[3]),
+            "__recvfrom_chk" => ("recvfrom", &[3]),
+            "__readlink_chk" => ("readlink", &[3]),
+            "__readlinkat_chk" => ("readlinkat", &[4]),
+            "__realpath_chk" => ("realpath", &[2]),
+            "__getcwd_chk" => ("getcwd", &[2]),
+            "__gethostname_chk" => ("gethostname", &[2]),
+            "__getgroups_chk" => ("getgroups", &[2]),
+            "__confstr_chk" => ("confstr", &[3]),
+            "__poll_chk" => ("poll", &[3]),
+            "__mbstowcs_chk" => ("mbstowcs", &[3]),
+            "__wcstombs_chk" => ("wcstombs", &[3]),
+            "__mbsrtowcs_chk" => ("mbsrtowcs", &[4]),
+            "__wcsrtombs_chk" => ("wcsrtombs", &[4]),
+            "__wcrtomb_chk" => ("wcrtomb", &[3]),
+            "__wmemcpy_chk" => ("wmemcpy", &[3]),
+            "__open_2" => ("open", &[]),
+            "__open64_2" => ("open64", &[]),
+            "__openat_2" => ("openat", &[]),
+            "__openat64_2" => ("openat64", &[]),
+            // Before version 2.33 of the library, these programs contain the rest.
+            "__xstat" => ("stat", &[0]),
+            "__fxstat" => ("fstat", &[0]),
+            "__lxstat" => ("lstat", &[0]),
+            "__fxstatat" => ("fstatat", &[0]),
+            "__xstat64" => ("stat64", &[0]),
+            "__fxstat64" => ("fstat64", &[0]),
+            "__lxstat64" => ("lstat64", &[0]),
+            "__fxstatat64" => ("fstatat64", &[0]),
+            "__isoc23_strtoll" => ("strtoll", &[]),
+            "__isoc23_strtoull" => ("strtoull", &[]),
+            "__isoc23_strtoimax" => ("strtoimax", &[]),
+            "__isoc23_strtoumax" => ("strtoumax", &[]),
+            "__isoc99_vsscanf" | "__isoc23_vsscanf" => ("vsscanf", &[]),
+            "__isoc99_vfscanf" | "__isoc23_vfscanf" => ("vfscanf", &[]),
             "__isoc99_scanf" | "__isoc23_scanf" => ("scanf", &[]),
             "__isoc99_sscanf" | "__isoc23_sscanf" => ("sscanf", &[]),
             "__isoc99_fscanf" | "__isoc23_fscanf" => ("fscanf", &[]),
@@ -504,8 +556,8 @@ impl LanguagePack for CPack {
             "struct _IO_FILE" | "struct _iobuf" | "FILE" => return hidden("stdio.h", "FILE"),
             "struct __dirstream" | "DIR" => return hidden("dirent.h", "DIR"),
             "struct tm" => "time.h",
-            _ if image.format == Format::Pe && structures::header(name).is_some() => {
-                let (header, usual) = structures::header(name)?;
+            _ if structures::header(name, image.format).is_some() => {
+                let (header, usual) = structures::header(name, image.format)?;
                 return Some(LibraryType { header, hidden: None, usual: Some(usual).filter(|u| *u != name) });
             }
             _ if image.format == Format::Pe && is_windows_type(name) => "windows.h",
