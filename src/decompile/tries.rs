@@ -65,7 +65,7 @@ fn starts_catch(block: &Block) -> bool {
 
 /// The last statement that calls something, which is the one that can throw.
 fn throwing(block: &Block) -> usize {
-    block.stmts.iter().rposition(|s| s.exprs().iter().any(|e| e.has_call())).unwrap_or(block.stmts.len())
+    block.stmts.iter().rposition(|s| s.exprs().any(|e| e.has_call())).unwrap_or(block.stmts.len())
 }
 
 /// Makes each way out lead directly to its `catch`. What changed on the way is

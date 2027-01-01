@@ -112,7 +112,7 @@ fn references(func: &Func) -> BTreeMap<i64, i64> {
 fn read_by(s: &Stmt) -> Vec<&Expr> {
     match s {
         Stmt::Store { addr: Expr::Stack(_), value, .. } => vec![value],
-        s => s.exprs(),
+        s => s.exprs().collect(),
     }
 }
 

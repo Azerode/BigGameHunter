@@ -444,16 +444,16 @@ pub fn drop_unread_addresses(func: &mut Func, got: Option<u64>) {
         if !positions.contains(&k) && taken.iter().any(|&t| t <= k) {
             continue;
         }
-        let reads = |s: &[&Expr]| {
+        let reads = |mut s: Parts| {
             let near = |e: &Expr| matches!(e, Expr::Load { addr, size, .. }
                 if matches!(**addr, Expr::Stack(a) if a < k + 4 && a + i64::from(*size) > k));
-            s.iter().any(|e| e.any(&mut |e| near(e)))
+            s.any(|e| e.any(&mut |e| near(e)))
         };
         let writes = |s: &Stmt| matches!(s, Stmt::Store { addr: Expr::Stack(a), size, .. } if *a <= k && a + i64::from(*size) >= k + 4);
         // Whether the slot is read later, before it changes.
-        let step = |live: bool, s: &Stmt| reads(&s.exprs()) || live && !writes(s);
+        let step = |live: bool, s: &Stmt| reads(s.exprs()) || live && !writes(s);
         let mut live = vec![false; func.blocks.len()];
-        let after = |b: &Block, live: &[bool]| reads(&b.term.exprs()) || b.term.targets().iter().any(|&t| live[t]);
+        let after = |b: &Block, live: &[bool]| reads(b.term.exprs()) || b.term.targets().iter().any(|&t| live[t]);
         let mut changed = true;
         while changed {
             changed = false;

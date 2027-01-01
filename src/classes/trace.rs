@@ -73,7 +73,31 @@ pub enum Event {
     Return(Option<Value>),
 }
 
-#[derive(Clone, Default, PartialEq)]
+/// What is known at the start of a block, without what is not: most registers
+/// have nothing, and large functions have thousands of blocks.
+#[derive(PartialEq)]
+struct Kept {
+    general: Box<[(usize, Value)]>,
+    vector: Box<[(usize, Value)]>,
+    stack: Box<[(i64, Value)]>,
+}
+
+impl Kept {
+    fn new(s: &State) -> Kept {
+        let known = |(i, v): (usize, &Option<Value>)| Some((i, (*v)?));
+        Kept {
+            general: s.general.iter().enumerate().filter_map(known).collect(),
+            vector: s.vector.iter().flatten().enumerate().filter_map(known).collect(),
+            stack: s.stack.iter().map(|(at, v)| (*at, *v)).collect(),
+        }
+    }
+
+    fn general(&self, register: usize) -> Option<Value> {
+        self.general.iter().find(|g| g.0 == register).map(|g| g.1)
+    }
+}
+
+#[derive(Clone, Default)]
 struct State {
     general: [Option<Value>; 32],
     /// The first two addresses that the vector registers have.
@@ -153,18 +177,22 @@ fn run(program: &Program, f: &Function, all: bool) -> Trace {
     let text = program.pack.text_object(&program.image).filter(|t| all && t.small > t.text).map(|t| (t.text as i64, t.small as i64));
     let mut t = Tracer { program, word: program.image.abi.word(), events: Vec::new(), all, sources: Vec::new(), numbers: HashMap::new(), read: 0, text, copies: all && !program.image.told.types.short.is_empty() };
     let mut seen: HashSet<u64> = HashSet::new();
-    let mut visits: HashMap<u64, Vec<State>> = HashMap::new();
+    let mut visits: HashMap<u64, Vec<Kept>> = HashMap::new();
     let mut queue = vec![(f.addr, t.start())];
     // Each block is read once, with what the first way to reach it knows. To
     // follow everything, other ways with other values matter too.
     while let Some((start, mut state)) = queue.pop() {
         if all {
             let before = visits.entry(start).or_default();
-            if before.len() >= MOST_VISITS || before.contains(&state) {
+            if before.len() >= MOST_VISITS {
                 continue;
             }
-            t.events.extend(steps(before, &state));
-            before.push(state.clone());
+            let now = Kept::new(&state);
+            if before.contains(&now) {
+                continue;
+            }
+            t.events.extend(steps(before, &now));
+            before.push(now);
         }
         let mut later = Vec::new();
         for (&at, insn) in f.code.range(start..) {
@@ -206,7 +234,8 @@ fn run(program: &Program, f: &Function, all: bool) -> Trace {
         }
         queue.extend(later.into_iter().filter(|l| !seen.contains(&l.0)));
     }
-    Trace { events: t.events, sources: t.sources, read: t.read }
+    // All of them are kept until the whole program is read.
+    Trace { events: t.events.into_iter().collect::<Box<[_]>>().into(), sources: t.sources.into_iter().collect::<Box<[_]>>().into(), read: t.read }
 }
 
 /// The function that another one leads to after it moved the object by some
@@ -226,13 +255,13 @@ pub fn adjusted(program: &Program, f: &Function) -> Option<(u64, i64)> {
 }
 
 /// The registers that moved by the same distance each time that a block was read.
-fn steps(before: &[State], now: &State) -> Vec<Event> {
+fn steps(before: &[Kept], now: &Kept) -> Vec<Event> {
     /// Between the elements of an array.
     const LARGEST_STEP: i64 = 1 << 16;
     let [.., first, last] = before else { return Vec::new() };
-    let all = first.general.iter().zip(&last.general).zip(&now.general);
-    all.filter_map(|((a, b), c)| {
-        let (a, b, c) = ((*a)?, (*b)?, (*c)?);
+    let all = first.general.iter();
+    all.filter_map(|&(register, a)| {
+        let (b, c) = (last.general(register)?, now.general(register)?);
         let by = distance(a, b)?;
         ((1..LARGEST_STEP).contains(&by) && distance(b, c) == Some(by)).then_some(Event::Step { from: a, by })
     })

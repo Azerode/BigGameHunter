@@ -3,7 +3,7 @@
 //! memory back. The source has one word for each, so there is one call.
 
 use super::build::NamedSlot;
-use super::copied::{apart, values, without_casts};
+use super::copied::{apart, values_in, without_casts};
 use super::graph::{remove_unreachable, reverse_postorder};
 use super::ir::*;
 use super::signature::Param;
@@ -43,7 +43,7 @@ pub struct Finder<'f> {
     params: &'f BTreeMap<VarId, String>,
     /// Those of the lists that a call makes larger.
     grown: Vec<(Place, String)>,
-    pub values: BTreeMap<VarId, Expr>,
+    pub values: BTreeMap<VarId, &'f Expr>,
     /// Where each variable gets its value, and the number of the statement.
     pub set: BTreeMap<VarId, (BlockId, usize)>,
     pub preds: Vec<Vec<BlockId>>,
@@ -203,13 +203,14 @@ fn joined(cx: &Context, locals: &[NamedSlot], params: &BTreeMap<VarId, String>, 
     let mut changed = false;
     let mut b = 0;
     while b < func.blocks.len() {
-        let found = matches!(func.blocks[b].term, Term::Branch(..)).then(|| Finder::new(cx, locals, params, func).twins(b)).flatten();
-        if let Some(twins) = found {
-            twins.apply(func);
-            forget_unreachable(func);
-            changed = true;
-        }
-        b += 1;
+        let finder = Finder::new(cx, locals, params, func);
+        let branches = (b..func.blocks.len()).filter(|&b| matches!(func.blocks[b].term, Term::Branch(..)));
+        let Some((at, twins)) = branches.into_iter().find_map(|b| Some((b, finder.twins(b)?))) else { break };
+        drop(finder);
+        twins.apply(func);
+        forget_unreachable(func);
+        changed = true;
+        b = at + 1;
     }
     changed
 }
@@ -271,7 +272,7 @@ impl<'f> Finder<'f> {
                 }
             }
         }
-        let mut f = Finder { func, cx, locals, params, grown: Vec::new(), values: values(func), set, preds: func.predecessors() };
+        let mut f = Finder { func, cx, locals, params, grown: Vec::new(), values: values_in(func), set, preds: func.predecessors() };
         for s in func.blocks.iter().flat_map(|b| &b.stmts) {
             let Stmt::Eval(Expr::Call(c), _) = s else { continue };
             if let (Some(name), Some(a)) = (grown(cx, c), c.args.first()) {
@@ -521,7 +522,7 @@ impl<'f> Finder<'f> {
                 return None;
             }
             last = i;
-            e = &self.values[v];
+            e = self.values[v];
         }
         Some(last)
     }
@@ -579,7 +580,7 @@ impl<'f> Finder<'f> {
         while let Expr::Var(v) = e {
             let Some(at) = self.set.get(v) else { break };
             read = Some(*at);
-            e = without_casts(&self.values[v]);
+            e = without_casts(self.values[v]);
         }
         let Some((start, at)) = read else { return true };
         let same = |s: &Stmt| !self.changes(s, list);

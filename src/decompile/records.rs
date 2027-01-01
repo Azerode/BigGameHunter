@@ -6,7 +6,7 @@ use crate::classes::shapes::padded;
 use crate::ctype::CType;
 use crate::image::Format;
 use crate::symbols::{Field, Record, Symbols};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 
 /// Longest value of a global variable written in the source, in bytes.
@@ -14,10 +14,10 @@ pub const VALUE_LIMIT: u64 = 1 << 16;
 
 /// Definitions of the structures named in `text`, and headers that declare the
 /// others.
-pub fn define(cx: &Context, shared: &Shared, text: &str) -> (String, BTreeSet<&'static str>) {
+pub fn define(cx: &Context, shared: &Shared, texts: &[&str]) -> (String, BTreeSet<&'static str>) {
     let symbols = &cx.program.symbols;
     let mut out = Definitions { cx, shared, headers: BTreeSet::new(), declared: BTreeSet::new(), mentioned: BTreeSet::new(), pointed: Vec::new(), text: String::new() };
-    out.used(text);
+    out.used(texts);
     while let Some(name) = out.pointed.pop() {
         out.define(&name, 0);
     }
@@ -67,16 +67,25 @@ fn unnamed<'a>(symbols: &'a Symbols, f: &Field) -> Option<&'a Record> {
 }
 
 impl Definitions<'_> {
-    /// Defines what a text of C mentions.
-    fn used(&mut self, text: &str) {
-        let mut before = "";
-        for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
-            if matches!(before, "struct" | "union") {
-                self.define(&format!("{before} {word}"), 0);
-            } else {
-                self.named(word, 0);
+    /// Defines what some texts of C mention.
+    fn used(&mut self, texts: &[&str]) {
+        // The same words come back all the time.
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        for text in texts {
+            let mut before = "";
+            for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()) {
+                let kind = if matches!(before, "struct" | "union") { before } else { "" };
+                before = word;
+                // Numbers, such as the addresses in the marks of the lines.
+                if word.starts_with(|c: char| c.is_ascii_digit()) || !seen.insert((kind, word)) {
+                    continue;
+                }
+                if kind.is_empty() {
+                    self.named(word, 0);
+                } else {
+                    self.define(&format!("{kind} {word}"), 0);
+                }
             }
-            before = word;
         }
     }
 

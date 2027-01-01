@@ -967,7 +967,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
         for (i, &(first, addr)) in origins.iter().enumerate() {
             let end = origins.get(i + 1).map_or(stmts.len(), |o| o.0);
             // What follows a call only gives its result a name.
-            let call = stmts[first..end].iter().position(|s| s.exprs().iter().any(|e| e.has_call()));
+            let call = stmts[first..end].iter().position(|s| s.exprs().any(|e| e.has_call()));
             let end = call.map_or(end, |c| first + c + 1);
             stmts[first..end].iter_mut().for_each(|s| s.add_origins(&Origins::at(addr)));
         }

@@ -4,7 +4,7 @@
 //! has only one call.
 
 use super::build::StackObject;
-use super::copied::{apart, drop_unused, values, variables};
+use super::copied::{apart, drop_unused, values_in, variables};
 use super::ir::*;
 use super::Context;
 use crate::ctype::CType;
@@ -19,7 +19,7 @@ const MOST_WIDE: i64 = 4096;
 struct Finder<'f> {
     func: &'f Func,
     preds: Vec<Vec<BlockId>>,
-    values: BTreeMap<VarId, Expr>,
+    values: BTreeMap<VarId, &'f Expr>,
 }
 
 /// One list, while the program adds a value to it.
@@ -53,13 +53,9 @@ pub fn find(cx: &Context, objects: &[StackObject], func: &mut Func) -> Vec<Stack
     let mut changed = false;
     let mut next = 0;
     while next < func.blocks.len() {
-        let start = next;
-        next += 1;
-        if !matches!(func.blocks[start].term, Term::Branch(..)) {
-            continue;
-        }
-        let f = Finder { func, preds: func.predecessors(), values: values(func) };
-        let Some(added) = f.added(start) else { continue };
+        let f = Finder { func, preds: func.predecessors(), values: values_in(func) };
+        let branches = (next..func.blocks.len()).filter(|&b| matches!(func.blocks[b].term, Term::Branch(..)));
+        let Some(added) = branches.into_iter().find_map(|b| f.added(b)) else { break };
         if let Some(Expr::Stack(k)) = added.apply(func, one, several) {
             let whole = StackObject { start: k, end: k + added.size };
             let alone = |o: &StackObject| o.start <= whole.start && o.end >= whole.end;
@@ -141,7 +137,7 @@ impl Finder<'_> {
             e.visit_mut(&mut |x| {
                 if let Expr::Var(v) = x {
                     if let Some(value) = self.values.get(v).filter(|v| !v.has_call()) {
-                        *x = value.clone();
+                        *x = (*value).clone();
                         same = false;
                     }
                 }
@@ -190,7 +186,7 @@ impl Finder<'_> {
     /// this list is.
     fn call(&self, start: BlockId, slow: BlockId, ends: [&Expr; 2]) -> Option<(usize, (Expr, i64))> {
         let stmts = &self.func.blocks[slow].stmts;
-        let at = stmts.iter().position(|s| s.exprs().iter().any(|e| e.has_call()))?;
+        let at = stmts.iter().position(|s| s.exprs().any(|e| e.has_call()))?;
         let (Stmt::Eval(Expr::Call(c), _) | Stmt::Assign(_, Expr::Call(c), _)) = &stmts[at] else { return None };
         if !matches!(c.callee, Callee::Address(_) | Callee::Import(_)) || c.args.len() < 2 || c.args.iter().any(Expr::has_call) {
             return None;

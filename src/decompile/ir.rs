@@ -253,6 +253,47 @@ pub const UNSET: u64 = 1 << 61;
 /// Tag of the random value that guards the stack frame.
 pub const STACK_GUARD: u64 = 1;
 
+/// The expressions directly inside something. They are looked at so often that
+/// a list of them would take more time than the work itself.
+pub struct Parts<'a> {
+    list: std::slice::Iter<'a, Expr>,
+    more: std::array::IntoIter<Option<&'a Expr>, 3>,
+}
+
+/// The same, to change them.
+pub struct PartsMut<'a> {
+    list: std::slice::IterMut<'a, Expr>,
+    more: std::array::IntoIter<Option<&'a mut Expr>, 3>,
+}
+
+impl<'a> Parts<'a> {
+    fn of(more: [Option<&'a Expr>; 3]) -> Self {
+        Parts { list: [].iter(), more: more.into_iter() }
+    }
+}
+
+impl<'a> PartsMut<'a> {
+    fn of(more: [Option<&'a mut Expr>; 3]) -> Self {
+        PartsMut { list: [].iter_mut(), more: more.into_iter() }
+    }
+}
+
+impl<'a> Iterator for Parts<'a> {
+    type Item = &'a Expr;
+
+    fn next(&mut self) -> Option<&'a Expr> {
+        self.list.next().or_else(|| self.more.next().flatten())
+    }
+}
+
+impl<'a> Iterator for PartsMut<'a> {
+    type Item = &'a mut Expr;
+
+    fn next(&mut self) -> Option<&'a mut Expr> {
+        self.list.next().or_else(|| self.more.next().flatten())
+    }
+}
+
 impl Expr {
     /// True when both expressions always have the same value.
     pub fn same_value(&self, other: &Expr) -> bool {
@@ -298,39 +339,33 @@ impl Expr {
         self.as_const() == Some(value)
     }
 
-    pub fn children(&self) -> Vec<&Expr> {
+    pub fn children(&self) -> Parts<'_> {
         match self {
-            Expr::Load { addr, .. } => vec![addr],
-            Expr::Un(_, _, a) | Expr::Cast(_, _, _, a) | Expr::Cond(_, a) => vec![a],
-            Expr::Bin(_, _, a, b) => vec![a, b],
-            Expr::Select(a, b, c, _) => vec![a, b, c],
-            Expr::Flags { a, b, result, .. } => vec![a, b, result],
+            Expr::Load { addr, .. } => Parts::of([Some(addr), None, None]),
+            Expr::Un(_, _, a) | Expr::Cast(_, _, _, a) | Expr::Cond(_, a) => Parts::of([Some(a), None, None]),
+            Expr::Bin(_, _, a, b) => Parts::of([Some(a), Some(b), None]),
+            Expr::Select(a, b, c, _) => Parts::of([Some(a), Some(b), Some(c)]),
+            Expr::Flags { a, b, result, .. } => Parts::of([Some(a), Some(b), Some(result)]),
             Expr::Call(c) => {
-                let mut out: Vec<&Expr> = c.args.iter().collect();
-                if let Callee::Pointer(p) = &c.callee {
-                    out.push(p);
-                }
-                out
+                let pointer = if let Callee::Pointer(p) = &c.callee { Some(&**p) } else { None };
+                Parts { list: c.args.iter(), more: [pointer, None, None].into_iter() }
             }
-            _ => Vec::new(),
+            _ => Parts::of([None, None, None]),
         }
     }
 
-    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+    pub fn children_mut(&mut self) -> PartsMut<'_> {
         match self {
-            Expr::Load { addr, .. } => vec![addr],
-            Expr::Un(_, _, a) | Expr::Cast(_, _, _, a) | Expr::Cond(_, a) => vec![a],
-            Expr::Bin(_, _, a, b) => vec![a, b],
-            Expr::Select(a, b, c, _) => vec![a, b, c],
-            Expr::Flags { a, b, result, .. } => vec![a, b, result],
+            Expr::Load { addr, .. } => PartsMut::of([Some(addr), None, None]),
+            Expr::Un(_, _, a) | Expr::Cast(_, _, _, a) | Expr::Cond(_, a) => PartsMut::of([Some(a), None, None]),
+            Expr::Bin(_, _, a, b) => PartsMut::of([Some(a), Some(b), None]),
+            Expr::Select(a, b, c, _) => PartsMut::of([Some(a), Some(b), Some(c)]),
+            Expr::Flags { a, b, result, .. } => PartsMut::of([Some(a), Some(b), Some(result)]),
             Expr::Call(c) => {
-                let mut out: Vec<&mut Expr> = c.args.iter_mut().collect();
-                if let Callee::Pointer(p) = &mut c.callee {
-                    out.push(p);
-                }
-                out
+                let pointer = if let Callee::Pointer(p) = &mut c.callee { Some(&mut **p) } else { None };
+                PartsMut { list: c.args.iter_mut(), more: [pointer, None, None].into_iter() }
             }
-            _ => Vec::new(),
+            _ => PartsMut::of([None, None, None]),
         }
     }
 
@@ -374,7 +409,7 @@ impl Expr {
     }
 
     pub fn nodes(&self) -> usize {
-        1 + self.children().iter().map(|c| c.nodes()).sum::<usize>()
+        1 + self.children().map(|c| c.nodes()).sum::<usize>()
     }
 }
 
@@ -428,19 +463,19 @@ pub enum Stmt {
 }
 
 impl Stmt {
-    pub fn exprs(&self) -> Vec<&Expr> {
+    pub fn exprs(&self) -> Parts<'_> {
         match self {
-            Stmt::Assign(_, e, _) | Stmt::Eval(e, _) => vec![e],
-            Stmt::Store { addr, value, .. } => vec![addr, value],
-            Stmt::Asm(..) => Vec::new(),
+            Stmt::Assign(_, e, _) | Stmt::Eval(e, _) => Parts::of([Some(e), None, None]),
+            Stmt::Store { addr, value, .. } => Parts::of([Some(addr), Some(value), None]),
+            Stmt::Asm(..) => Parts::of([None, None, None]),
         }
     }
 
-    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+    pub fn exprs_mut(&mut self) -> PartsMut<'_> {
         match self {
-            Stmt::Assign(_, e, _) | Stmt::Eval(e, _) => vec![e],
-            Stmt::Store { addr, value, .. } => vec![addr, value],
-            Stmt::Asm(..) => Vec::new(),
+            Stmt::Assign(_, e, _) | Stmt::Eval(e, _) => PartsMut::of([Some(e), None, None]),
+            Stmt::Store { addr, value, .. } => PartsMut::of([Some(addr), Some(value), None]),
+            Stmt::Asm(..) => PartsMut::of([None, None, None]),
         }
     }
 
@@ -513,19 +548,19 @@ impl Term {
         }
     }
 
-    pub fn exprs(&self) -> Vec<&Expr> {
+    pub fn exprs(&self) -> Parts<'_> {
         match self {
-            Term::Branch(e, ..) | Term::Switch(e, ..) => vec![e],
-            Term::Return(values) => values.iter().collect(),
-            _ => Vec::new(),
+            Term::Branch(e, ..) | Term::Switch(e, ..) => Parts::of([Some(e), None, None]),
+            Term::Return(values) => Parts { list: values.iter(), more: [None, None, None].into_iter() },
+            _ => Parts::of([None, None, None]),
         }
     }
 
-    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+    pub fn exprs_mut(&mut self) -> PartsMut<'_> {
         match self {
-            Term::Branch(e, ..) | Term::Switch(e, ..) => vec![e],
-            Term::Return(values) => values.iter_mut().collect(),
-            _ => Vec::new(),
+            Term::Branch(e, ..) | Term::Switch(e, ..) => PartsMut::of([Some(e), None, None]),
+            Term::Return(values) => PartsMut { list: values.iter_mut(), more: [None, None, None].into_iter() },
+            _ => PartsMut::of([None, None, None]),
         }
     }
 }

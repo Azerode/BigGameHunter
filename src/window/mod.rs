@@ -13,6 +13,7 @@ mod select;
 #[cfg(test)]
 mod tests;
 
+use crate::sandbox::Watch;
 use crate::view::{Finding, View};
 use bgh::outline::Line;
 use bgh::packs::MANAGED_SOURCE;
@@ -27,16 +28,16 @@ use recent::{Memory, Recent};
 use select::{Picker, Selection, Side};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Reads a program in the restricted process: what to show and warnings.
 type Opened = Result<(View, Vec<String>), String>;
-type Open = dyn Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync;
+type Open = dyn Fn(&Asked, Arc<Watch>) -> Opened + Send + Sync;
 /// Writes what a command gives into a folder, and says what was written.
-type Export = dyn Fn(&Asked, Vec<String>, &Path, Arc<AtomicBool>) -> Result<String, String> + Send + Sync;
+type Export = dyn Fn(&Asked, Vec<String>, &Path, Arc<Watch>) -> Result<String, String> + Send + Sync;
 
 /// What the restricted process does for the window.
 pub struct Asker {
@@ -132,14 +133,14 @@ struct Loading {
     /// The symbols and signatures before these ones, which may be wrong.
     before: Option<Extras>,
     since: Instant,
-    stop: Arc<AtomicBool>,
+    watch: Arc<Watch>,
     answer: Receiver<Opened>,
 }
 
 /// An export that is being written.
 struct Exporting {
     since: Instant,
-    stop: Arc<AtomicBool>,
+    watch: Arc<Watch>,
     answer: Receiver<Result<String, String>>,
 }
 
@@ -382,19 +383,19 @@ impl App {
     fn start(&mut self, ctx: &egui::Context, asked: Asked, path: Option<PathBuf>, again: bool) {
         self.stop();
         let (send, answer) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (asker, ctx, copy, flag) = (self.asker.clone(), ctx.clone(), asked.clone(), stop.clone());
+        let watch = Arc::new(Watch::default());
+        let (asker, ctx, copy, flag) = (self.asker.clone(), ctx.clone(), asked.clone(), watch.clone());
         std::thread::spawn(move || {
             // The window may have gone on to something else.
             let _ = send.send((asker.open)(&copy, flag));
             ctx.request_repaint();
         });
-        self.loading = Some(Loading { asked, path, again, before: None, since: Instant::now(), stop, answer });
+        self.loading = Some(Loading { asked, path, again, before: None, since: Instant::now(), watch, answer });
     }
 
     fn stop(&mut self) {
         if let Some(l) = self.loading.take() {
-            l.stop.store(true, Ordering::Relaxed);
+            l.watch.stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -545,16 +546,16 @@ impl App {
             self.stop_export();
             self.error = None;
             let (send, answer) = mpsc::channel();
-            let stop = Arc::new(AtomicBool::new(false));
+            let watch = Arc::new(Watch::default());
             let Extras { symbols, signatures } = self.extras.clone();
             let asked = Asked { program, project: Some(self.edit.project.clone()), symbols, signatures };
-            let (asker, ctx, flag) = (self.asker.clone(), ctx.clone(), stop.clone());
+            let (asker, ctx, flag) = (self.asker.clone(), ctx.clone(), watch.clone());
             std::thread::spawn(move || {
                 let done = (asker.export)(&asked, command, &folder, flag);
                 let _ = send.send(done.map(|text| format!("{text}\nIn {}", folder.display())));
                 ctx.request_repaint();
             });
-            self.exporting = Some(Exporting { since: Instant::now(), stop, answer });
+            self.exporting = Some(Exporting { since: Instant::now(), watch, answer });
             return;
         }
         let mut files = if d.view.managed {
@@ -577,7 +578,7 @@ impl App {
 
     fn stop_export(&mut self) {
         if let Some(e) = self.exporting.take() {
-            e.stop.store(true, Ordering::Relaxed);
+            e.watch.stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -1071,7 +1072,9 @@ impl App {
             ui.spinner();
             let name = l.asked.program.file_name().unwrap_or_default().to_string_lossy();
             let what = if l.again { "Updating" } else { "Reading" };
-            ui.label(format!("{what} {name}, {} s", l.since.elapsed().as_secs()));
+            let percent = l.watch.percent.load(Ordering::Relaxed);
+            let done = if percent > 0 { format!("{percent} %, ") } else { String::new() };
+            ui.label(format!("{what} {name}, {done}{} s", l.since.elapsed().as_secs()));
             if ui.button("Stop").clicked() {
                 actions.push(Action::Stop);
             }
@@ -1343,11 +1346,11 @@ impl Drop for App {
         self.remember();
         self.memory.save();
         if let Some(l) = self.loading.take() {
-            l.stop.store(true, Ordering::Relaxed);
+            l.watch.stop.store(true, Ordering::Relaxed);
             let _ = l.answer.recv_timeout(Duration::from_secs(2));
         }
         if let Some(e) = self.exporting.take() {
-            e.stop.store(true, Ordering::Relaxed);
+            e.watch.stop.store(true, Ordering::Relaxed);
             let _ = e.answer.recv_timeout(Duration::from_secs(2));
         }
     }

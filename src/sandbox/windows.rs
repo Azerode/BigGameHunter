@@ -394,7 +394,7 @@ mod tests {
     fn a_confined_process_can_only_compute() {
         let args = ["probe", "--ignored", "--nocapture", "--test-threads=2"].map(String::from);
         let run = |isolated| {
-            let limits = Limits { seconds: 60, megabytes: 1024, isolated, stop: Default::default() };
+            let limits = Limits { seconds: 60, megabytes: 1024, isolated, watch: Default::default() };
             let mut started = start(&std::env::current_exe().unwrap(), &args, &limits).unwrap();
             let mut text = String::new();
             started.stdout.read_to_string(&mut text).unwrap();

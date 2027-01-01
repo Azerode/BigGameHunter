@@ -13,6 +13,7 @@ use crate::ctype::{CType, Prototype};
 use crate::project::{self, Declaration, Project, System};
 use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
+use crate::progress;
 use crate::signatures;
 use crate::symbols::{FunctionSymbols, Symbols, Variable};
 use crate::x64::{Insn, Operand, RAX, RBP, RBX, RSP};
@@ -576,6 +577,7 @@ impl Program {
                 starts.entry(addr).or_insert(Found::Called);
             }
             self.explore_all(&mut starts, &no_return);
+            progress::READ.reached(round + 1, 8);
             if round == 0 {
                 self.recognise(signatures, &mut names);
                 for (addr, name) in self.pack.find_functions(self) {
@@ -1191,6 +1193,8 @@ impl Program {
                 at = next;
             }
         }
+        // A map made at once from what is sorted takes half the memory.
+        f.code = std::mem::take(&mut f.code).into_iter().collect();
         f
     }
 

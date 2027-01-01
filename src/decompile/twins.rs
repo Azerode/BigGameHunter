@@ -149,7 +149,7 @@ impl Pairs<'_, '_> {
             }
         }
         if own || other {
-            let value = |e: &Expr, inside: bool| if let (Expr::Var(v), true) = (e, inside) { self.f.values.get(v).cloned() } else { Some(e.clone()) };
+            let value = |e: &Expr, inside: bool| if let (Expr::Var(v), true) = (e, inside) { self.f.values.get(v).map(|e| (*e).clone()) } else { Some(e.clone()) };
             let (Some(x), Some(y)) = (value(a, own), value(b, other)) else { return false };
             return !x.has_call() && !y.has_call() && self.same(&x, &y, depth + 1);
         }
@@ -162,8 +162,7 @@ impl Pairs<'_, '_> {
             (Expr::Call(c), Expr::Call(d)) => c.callee == d.callee && !matches!(c.callee, Callee::Pointer(_)) && c.size == d.size,
             _ => false,
         };
-        let (x, y) = (a.children(), b.children());
-        alike && x.len() == y.len() && x.into_iter().zip(y).all(|(x, y)| self.same(x, y, depth + 1))
+        alike && a.children().count() == b.children().count() && a.children().zip(b.children()).all(|(x, y)| self.same(x, y, depth + 1))
     }
 }
 

@@ -16,6 +16,7 @@ pub mod objects;
 pub mod origin;
 pub mod outline;
 pub mod packs;
+pub mod progress;
 pub mod project;
 pub mod signatures;
 pub mod symbols;

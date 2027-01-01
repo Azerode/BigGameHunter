@@ -73,7 +73,7 @@ impl Context<'_> {
         // Functions that do not use their object have one parameter less.
         let own = own_place(self);
         let lacks = self.signatures.get(&f)?.params.iter().all(|p| p.place != own);
-        shared.params.get(&(f, index - usize::from(lacks))).cloned()
+        shared.param(f, index - usize::from(lacks)).cloned()
     }
 
     /// Type of the result of a virtual call.
@@ -82,7 +82,7 @@ impl Context<'_> {
     }
 
     fn method_result(&self, family: Family, shared: &Shared) -> Option<CType> {
-        let mut known = self.program.classes.reached(family).iter().filter_map(|a| shared.results.get(a));
+        let mut known = self.program.classes.reached(family).iter().filter_map(|a| shared.result(*a));
         let first = known.next()?;
         Some(known.fold(first, |a, b| if *a == CType::Void || b.is_pointer() && !a.is_pointer() { b } else { a }).clone())
     }

@@ -54,8 +54,8 @@ fn example() -> View {
 }
 
 /// Writes what it was asked for instead of a program.
-fn asker(open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Asker {
-    let export = |_: &Asked, command: Vec<String>, folder: &Path, _: Arc<AtomicBool>| {
+fn asker(open: impl Fn(&Asked, Arc<Watch>) -> Opened + Send + Sync + 'static) -> Asker {
+    let export = |_: &Asked, command: Vec<String>, folder: &Path, _: Arc<Watch>| {
         crate::save(folder, &[("feature.c".to_string(), command.join(" "))], true)?;
         Ok("1 functions written.".to_string())
     };
@@ -77,7 +77,7 @@ fn texts(shape: &Shape, clip: Rect, out: &mut Vec<(String, Rect)>) {
 }
 
 impl Screen {
-    fn new(open: impl Fn(&Asked, Arc<AtomicBool>) -> Opened + Send + Sync + 'static) -> Screen {
+    fn new(open: impl Fn(&Asked, Arc<Watch>) -> Opened + Send + Sync + 'static) -> Screen {
         let mut screen = Screen { ctx: egui::Context::default(), app: App::new(Arc::new(asker(open))), texts: Vec::new() };
         screen.frame(Vec::new());
         screen
@@ -379,8 +379,9 @@ fn errors_leave_the_window_usable() {
 
 #[test]
 fn a_long_reading_can_be_stopped() {
-    let mut s = Screen::new(|_, stop| {
-        while !stop.load(Ordering::Relaxed) {
+    let mut s = Screen::new(|_, watch| {
+        watch.percent.store(42, Ordering::Relaxed);
+        while !watch.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(2));
         }
         Err("stopped".into())
@@ -389,6 +390,11 @@ fn a_long_reading_can_be_stopped() {
     s.frame(Vec::new());
     s.frame(Vec::new());
     assert!(s.sees("Reading slow"));
+    let shown = (0..1000).any(|_| {
+        s.frame(Vec::new());
+        s.sees("Reading slow, 42 %")
+    });
+    assert!(shown, "the progress is not shown");
     s.click("Stop", "Stop");
     assert!(s.app.loading.is_none() && s.sees("Choose a program"));
 }
@@ -684,10 +690,10 @@ fn a_project_is_saved_and_never_lost_silently() {
 
 #[test]
 fn a_change_during_a_long_reading_is_kept() {
-    let slow = Arc::new(AtomicBool::new(false));
+    let slow = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = slow.clone();
-    let mut s = Screen::new(move |asked, stop| {
-        while flag.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+    let mut s = Screen::new(move |asked, watch| {
+        while flag.load(Ordering::Relaxed) && !watch.stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(1));
         }
         Ok(asked.project.as_ref().map_or_else(|| applied(&Project::default()), applied))

@@ -68,6 +68,7 @@ use crate::ctype::{CType, Prototype};
 use crate::image::{Image, Abi, Format};
 use crate::model::{Function, Program};
 use crate::objects::{is_variant, VARIANT_SIZE};
+use crate::progress;
 use crate::x64::Insn;
 use build::{NamedSlot, StackObject};
 use ir::*;
@@ -462,8 +463,10 @@ impl<'a> Decompiler<'a> {
         }
         let mut facts: BTreeMap<u64, Facts> = BTreeMap::new();
         let mut failed: BTreeSet<u64> = BTreeSet::new();
+        progress::SIGNATURES.start();
         for group in groups(&cx, &order) {
             let read = |addr| {
+                progress::SIGNATURES.step(order.len());
                 let (_, f) = analyse(&program.functions[&addr], &cx, None, None, &[]);
                 let signature = cx.described(addr, &f).unwrap_or_else(|| {
                     Signature { params: cx.received_with(addr, &f), returns: Some(if in_doubt(&f) { Returns::Unknown } else { own_result(&f) }), variadic: f.variadic, more: None, prototype: None }
@@ -506,7 +509,11 @@ impl<'a> Decompiler<'a> {
                 returns.extend(s.returns.map(|r| (*addr, r)));
             }
             if round == 0 {
-                let again = in_parallel(&order, |addr| analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied(), &[]).1);
+                progress::RESULTS.start();
+                let again = in_parallel(&order, |addr| {
+                    progress::RESULTS.step(order.len());
+                    analyse(&program.functions[&addr], &cx, None, returns.get(&addr).copied(), &[]).1
+                });
                 for (addr, f) in order.iter().zip(again) {
                     let Some(f) = f else {
                         failed.insert(*addr);
@@ -522,7 +529,11 @@ impl<'a> Decompiler<'a> {
             }
         }
         let own: Vec<u64> = order.iter().copied().filter(|a| !program.functions[a].library).collect();
-        let bodies = in_parallel(&own, |addr| body(&cx, addr, &[]));
+        progress::BODIES.start();
+        let bodies = in_parallel(&own, |addr| {
+            progress::BODIES.step(own.len());
+            body(&cx, addr, &[])
+        });
         for (addr, _) in own.iter().zip(&bodies).filter(|b| b.1.is_none()) {
             failed.insert(*addr);
         }
