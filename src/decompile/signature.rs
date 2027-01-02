@@ -57,6 +57,8 @@ pub struct Param {
     pub float: bool,
     /// Bytes the function accesses through this pointer, when all are known.
     pub extent: Option<u64>,
+    /// The function moves along this pointer, so it leads to an array.
+    pub walked: bool,
 }
 
 pub fn int_registers(abi: Abi) -> &'static [usize] {
@@ -192,7 +194,7 @@ impl Signature {
                 Held::Float(n) => (Place::Register(float_registers(abi).nth(n)?), true),
                 Held::Stack(n) => (Place::Stack(n), false),
             };
-            Some(Param { place, size: p.size, float, extent: None })
+            Some(Param { place, size: p.size, float, extent: None, walked: false })
         };
         Signature { params: params.iter().filter_map(one).collect(), ..Signature::default() }
     }
@@ -210,7 +212,7 @@ impl Signature {
         let params = places(abi, &kinds)
             .into_iter()
             .zip(&p.params)
-            .map(|(place, t)| Param { place, size: size(t).max(1), float: t.is_float(), extent: None })
+            .map(|(place, t)| Param { place, size: size(t).max(1), float: t.is_float(), extent: None, walked: false })
             .collect();
         let returns = Some(match &p.result {
             CType::Void => Returns::Nothing,

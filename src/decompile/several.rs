@@ -545,7 +545,7 @@ pub fn write(body: &mut Body, more: &[Extra], image: &Image) {
     for e in more {
         let v = body.func.new_var(word, Origin::Temp);
         body.func.vars[v].param = Some(body.params.len());
-        body.params.push(Param { place: Place::Result(e.register), size: word, float: false, extent: Some(e.size.into()) });
+        body.params.push(Param { place: Place::Result(e.register), size: word, float: false, extent: Some(e.size.into()), walked: false });
         body.param_vars.push(Some(v));
     }
     let places: Vec<VarId> = body.param_vars[first..].iter().flatten().copied().collect();

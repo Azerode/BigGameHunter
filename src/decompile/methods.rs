@@ -45,7 +45,7 @@ impl Context<'_> {
         let mut params = shown.params.clone();
         let own = own_place(self);
         if params.iter().all(|p| p.place != own) {
-            params.insert(0, Param { place: own, size: self.program.image.abi.word(), float: false, extent: None });
+            params.insert(0, Param { place: own, size: self.program.image.abi.word(), float: false, extent: None, walked: false });
         }
         let all = self.program.classes.reached(family).iter().filter_map(|a| self.signatures.get(a)?.returns);
         let returns = all.reduce(|a, b| match (a, b) {

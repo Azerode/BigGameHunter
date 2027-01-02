@@ -242,7 +242,7 @@ impl Context<'_> {
         }
         for seen in &facts.params {
             match s.params.iter_mut().find(|p| p.place == seen.place) {
-                Some(p) => p.extent = seen.extent,
+                Some(p) => (p.extent, p.walked) = (seen.extent, seen.walked),
                 None if s.variadic || standard => {}
                 None => return None,
             }
@@ -304,11 +304,13 @@ impl Context<'_> {
                 return Some(size);
             }
         }
-        let known = |a: &u64| self.signatures.get(a)?.params.get(index)?.extent;
+        let param = |a: &u64| self.signatures.get(a)?.params.get(index);
+        let known = |a: &u64| param(a)?.extent;
         match (&call.callee, call.declared(index)) {
             (Callee::Member { function: Some(a), .. }, t) if !matches!(t, Some(CType::Pointer(_))) => known(a),
             (_, Some(CType::Pointer(t))) if is_variant(t) => Some(u64::from(VARIANT_SIZE)),
             (Callee::Member { .. }, None) => Some(u64::from(self.program.image.abi.word())),
+            (Callee::Address(a), Some(CType::Pointer(_))) if param(a).is_some_and(|p| p.walked) => None,
             (_, Some(CType::Pointer(t))) => match **t {
                 CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),
                 CType::Pointer(_) => Some(u64::from(self.program.image.abi.word())),
@@ -1079,7 +1081,7 @@ fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, retu
                 let float = matches!(place, Place::Register(r) if r >= VECTOR) || var.is_some_and(|v| func.vars[v].float);
                 let saved = built.save_order.iter().find(|s| Place::Register(s.0) == place).map(|s| s.1);
                 let size = var.map(|v| func.vars[v].size).or(saved).unwrap_or(abi.word());
-                params.push(Param { place, size, float, extent: var.and_then(|v| if func.loose { value_extent(cx, &func, v) } else { pointer_extent(&func, v) }) });
+                params.push(Param { place, size, float, extent: var.and_then(|v| if func.loose { value_extent(cx, &func, v) } else { pointer_extent(&func, v) }), walked: var.is_some_and(|v| walks_along(&func, v)) });
                 param_vars.push(var);
             }
         }
@@ -1685,6 +1687,18 @@ fn value_extent(cx: &Context, func: &Func, v: VarId) -> Option<u64> {
         }
     }
     (fixed && extent < 1 << 20).then_some(extent)
+}
+
+/// Whether a function reaches memory at a distance from a pointer that changes:
+/// `list[i]`, or `*list++` in a loop.
+fn walks_along(func: &Func, v: VarId) -> bool {
+    if func.vars[v].size != func.word || func.vars[v].float {
+        return false;
+    }
+    let moved = |e: &Expr| matches!(e, Expr::Bin(Bin::Add, _, a, b) if (**a == Expr::Var(v) && b.as_const().is_none()) || (**b == Expr::Var(v) && a.as_const().is_none()));
+    let mut found = func.blocks.iter().flat_map(|b| &b.phis).any(|p| p.args.iter().any(|a| a.1 == Expr::Var(v)));
+    func.for_each_expr(&mut |e| found |= e.any(&mut |e| moved(e)));
+    found
 }
 
 /// Size of the memory behind a pointer, when it is only read and written at

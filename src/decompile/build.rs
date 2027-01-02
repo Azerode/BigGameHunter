@@ -796,7 +796,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 }
                 let taken = name.as_ref().filter(|n| cx.program.pack.takes_float(n)).and_then(|_| lifter.take_st());
                 if let (Some(top), Some(s)) = (taken, &mut signature) {
-                    s.params = vec![Param { place: Place::Register(top), size: 8, float: true, extent: None }];
+                    s.params = vec![Param { place: Place::Register(top), size: 8, float: true, extent: None, walked: false }];
                     s.prototype.iter_mut().for_each(|p| p.params = vec![CType::Float(8)]);
                 }
                 let signature_more = signature.as_ref().and_then(|s| s.more.clone());
@@ -1249,7 +1249,7 @@ fn resolve_callee(
                 }
             }
             if support {
-                let param = |n| Param { place: Place::Stack(n), size: 8, float: false, extent: None };
+                let param = |n| Param { place: Place::Stack(n), size: 8, float: false, extent: None, walked: false };
                 let signature = Signature { params: vec![param(0), param(2)], returns: Some(Returns::Int(8)), ..Signature::default() };
                 return (Callee::Address(t), Some(signature), None);
             }
@@ -1688,12 +1688,12 @@ fn prepare_stack(p: &mut PendingCall, outgoing: &Outgoing, state: &State, word: 
     let mut params = Vec::new();
     for size in outgoing.prepared(top, p.limit, word) {
         // Only the x87 unit stores 8 bytes at once.
-        params.push(Param { place: Place::Stack(slot), size, float: size == 8 && word == 4, extent: None });
+        params.push(Param { place: Place::Stack(slot), size, float: size == 8 && word == 4, extent: None, walked: false });
         slot += usize::from(size.div_ceil(word));
     }
     // The code can check something between two arguments.
     let missing = p.limit.filter(|_| p.exact).unwrap_or(0).saturating_sub(slot);
-    params.extend((slot..slot + missing).map(|n| Param { place: Place::Stack(n), size: word, float: false, extent: None }));
+    params.extend((slot..slot + missing).map(|n| Param { place: Place::Stack(n), size: word, float: false, extent: None, walked: false }));
     p.signature = Some(Signature { params, ..Signature::default() });
 }
 
