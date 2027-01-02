@@ -799,17 +799,35 @@ impl Program {
         }
     }
 
+    /// Functions without a name that some functions of a library call, directly or
+    /// not.
+    fn reached_by_library(&self, mut queue: Vec<u64>) -> HashSet<u64> {
+        let mut out = HashSet::new();
+        while let Some(addr) = queue.pop() {
+            for t in self.functions.get(&addr).map(Function::calls).unwrap_or_default() {
+                let unnamed = !self.symbol_names.contains_key(&t) && self.functions.get(&t).is_some_and(|f| f.name.starts_with("sub_"));
+                if unnamed && out.insert(t) {
+                    queue.push(t);
+                }
+            }
+        }
+        out
+    }
+
     /// Library code can only call library code, and a linker puts it together.
     /// This finds the functions without a signature of their own.
     fn mark_library(&mut self) {
         /// Functions looked at on each side, and those that must be known.
-        const AROUND: usize = 30;
+        const AROUND: usize = 100;
         const KNOWN: usize = 10;
+        /// Functions of the code that starts a program, at most.
+        const START: usize = 16;
         if self.recognised.len() < 2 * KNOWN {
             return;
         }
+        let reached = self.reached_by_library(self.recognised.keys().copied().collect());
         let starts: Vec<u64> = self.functions.keys().copied().collect();
-        let known: Vec<bool> = starts.iter().map(|a| self.recognised.contains_key(a)).collect();
+        let known: Vec<bool> = starts.iter().map(|a| self.recognised.contains_key(a) || reached.contains(a)).collect();
         let count = |part: &[bool]| part.iter().filter(|k| **k).count();
         let mut found: Vec<u64> = Vec::new();
         for (i, &addr) in starts.iter().enumerate() {
@@ -818,35 +836,37 @@ impl Program {
                 found.push(addr);
             }
         }
-        let mut queue: Vec<u64> = found.iter().copied().chain(self.recognised.keys().copied()).collect();
-        while let Some(addr) = queue.pop() {
-            let calls = self.functions.get(&addr).map(Function::calls).unwrap_or_default();
-            for t in calls {
-                let unnamed = !self.symbol_names.contains_key(&t) && self.functions.get(&t).is_some_and(|f| f.name.starts_with("sub_"));
-                if unnamed && !found.contains(&t) {
-                    found.push(t);
-                    queue.push(t);
-                }
-            }
-        }
+        let more = self.reached_by_library(found.clone());
+        let found: BTreeSet<u64> = found.into_iter().chain(reached.iter().copied()).chain(more).collect();
         for a in &found {
             let named = self.functions.get(a).is_some_and(|f| self.pack.role(&f.name, &self.image).is_some());
             if let Some(f) = self.functions.get_mut(a).filter(|_| !named) {
                 f.library = f.forwards.is_none();
             }
         }
-        // What the program itself calls is worth reading, whoever wrote it. So is
-        // what comes with it: a linker keeps the parts of a program together.
-        let mut queue: Vec<u64> = self.own_functions().map(|f| f.addr).collect();
+        // A linker keeps the parts of a program together. Small programs are so
+        // close to the library that the count above takes them too.
+        let known = |p: &Program, a: u64| p.recognised.contains_key(&a) || reached.contains(&a);
+        let mut queue: Vec<u64> = self.image.exports.iter().map(|s| s.addr).filter(|a| self.functions.contains_key(a) && !known(self, *a)).collect();
+        queue.extend(self.functions.values().filter(|f| self.pack.role(&f.name, &self.image).is_some()).map(|f| f.addr));
+        // The program itself follows the code that starts it.
+        let start = self.image.entry.into_iter().flat_map(|e| self.functions.range(e + 1..).take(START));
+        queue.extend(start.map(|f| *f.0).filter(|a| !known(self, *a)));
         while let Some(addr) = queue.pop() {
             let next = self.functions.range(addr + 1..).next().map(|f| *f.0);
             let previous = self.functions.range(..addr).next_back().map(|f| *f.0);
-            let calls: Vec<u64> = self.functions[&addr].instructions().filter_map(Insn::target).collect();
-            for t in calls.into_iter().chain(next).chain(previous) {
-                if let Some(f) = self.functions.get_mut(&t).filter(|f| f.library && !self.recognised.contains_key(&t) && !self.image.told.included.contains_key(&t)) {
+            for t in next.into_iter().chain(previous).chain([addr]).filter(|t| !known(self, *t)).collect::<Vec<_>>() {
+                if let Some(f) = self.functions.get_mut(&t).filter(|f| f.library && !self.image.told.included.contains_key(&t)) {
                     f.library = false;
                     queue.push(t);
                 }
+            }
+        }
+        // What the program itself calls is worth reading, whoever wrote it.
+        let called: BTreeSet<u64> = self.own_functions().flat_map(|f| f.instructions().filter_map(Insn::target)).collect();
+        for t in called {
+            if let Some(f) = self.functions.get_mut(&t).filter(|_| !self.recognised.contains_key(&t) && !self.image.told.included.contains_key(&t)) {
+                f.library = false;
             }
         }
     }
