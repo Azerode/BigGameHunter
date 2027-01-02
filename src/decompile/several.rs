@@ -8,9 +8,9 @@ use crate::model::Function;
 use super::signature::*;
 use super::{optimize, Body, Context, Facts};
 use crate::ctype::CType;
-use crate::image::{Image, Made, Returned, Told};
+use crate::image::{Abi, Image, Made, Returned, Told};
 use crate::symbols::Variable;
-use crate::x64::{Insn, Operand, RSP};
+use crate::x64::{Insn, Operand, RegClass, RAX, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Position of the first of these registers in what a function returns, after
@@ -39,6 +39,8 @@ pub struct Read {
     callee: u64,
     register: usize,
     size: u8,
+    /// A function of a library receives it, and how many it takes is known.
+    given: bool,
 }
 
 /// Puts the results of a call where the code reads them on the stack. `first`
@@ -106,26 +108,144 @@ pub fn asked(cx: &Context) -> BTreeMap<u64, BTreeSet<usize>> {
     if registers.is_empty() {
         return BTreeMap::new();
     }
+    let rare = program.image.told.rare_pairs;
     let order: Vec<u64> = program.functions.keys().copied().collect();
     let one = |addr: u64| {
         let source = &program.functions[&addr];
-        let calls = source.instructions().filter(|i| i.name == "call");
-        let look = |i: &Insn| Some((cx.reached(i)?, read_after(cx, source, i.end(), &registers)));
-        calls.filter_map(look).collect::<Vec<_>>()
+        let look = |i: &Insn| {
+            let callee = cx.reached(i).filter(|t| i.name == "call" || rare && !source.code.contains_key(t))?;
+            if !super::build::returns(cx, i, Some(callee)) {
+                return None;
+            }
+            let mut found = if i.name == "call" { read_after(cx, source, i.end(), &registers) } else { After { read: BTreeSet::new(), left: (0..registers.len()).collect() } };
+            found.read.retain(|n| *n == 0 || !keeps(cx, callee, registers[*n]));
+            Some((callee, addr, found))
+        };
+        source.instructions().filter(|i| i.name == "call" || rare && i.name == "jmp").filter_map(look).collect::<Vec<_>>()
     };
     let mut out: BTreeMap<u64, BTreeSet<usize>> = BTreeMap::new();
-    for (callee, read) in super::spread(cx.program, &order, one).into_iter().flatten().flatten() {
-        out.entry(program.behind(callee).unwrap_or(callee)).or_default().extend(read);
+    let mut passed: Vec<(u64, u64, BTreeSet<usize>)> = Vec::new();
+    for (callee, caller, found) in super::spread(cx.program, &order, one).into_iter().flatten().flatten() {
+        let callee = program.behind(callee).unwrap_or(callee);
+        out.entry(callee).or_default().extend(found.read);
+        passed.push((callee, caller, found.left));
+    }
+    // What a function returns without a look at it is for its own callers.
+    while rare {
+        let mut changed = false;
+        for (callee, caller, left) in &passed {
+            let more: Vec<usize> = out.get(caller).map_or(Vec::new(), |a| a.intersection(left).copied().collect());
+            let known = out.entry(*callee).or_default();
+            changed |= more.into_iter().filter(|n| !keeps(cx, *callee, registers[*n])).fold(false, |c, n| known.insert(n) || c);
+        }
+        if !changed {
+            break;
+        }
     }
     out
 }
 
-/// Which of the registers the code reads from a place, before it writes them.
-fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -> BTreeSet<usize> {
+/// The results of a function that gives a structure with floating
+/// point numbers in registers, from what the code reads after its calls.
+fn structure(cx: &Context, read: &BTreeSet<usize>) -> Option<(Returns, Vec<Extra>)> {
+    const FLOAT: usize = 2;
+    let image = &cx.program.image;
+    if !image.told.rare_pairs {
+        return None;
+    }
+    let float = |n: usize| Extra { register: VECTOR + n, size: 8 };
+    match read.range(FLOAT..).next_back()? - FLOAT {
+        0 if !image.abi.is_arm64() && read.contains(&0) => Some((Returns::Int(8), vec![float(0)])),
+        0 => None,
+        last => Some((Returns::Float(8), (1..=last).map(float).collect())),
+    }
+}
+
+/// The same for one call.
+pub fn structure_from(cx: &Context, source: &Function, call: &Insn, target: Option<u64>, tail: bool) -> Option<(Returns, Vec<Extra>)> {
+    if !cx.program.image.told.rare_pairs {
+        return None;
+    }
+    match target {
+        Some(t) => structure(cx, cx.asked.get(&cx.program.behind(t).unwrap_or(t))?),
+        None if tail => structure(cx, cx.asked.get(&source.addr)?),
+        None => structure(cx, &read_after(cx, source, call.end(), &result_registers(&cx.program.image)).read),
+    }
+}
+
+/// A function leaves this register alone. GCC knows it for its own
+/// functions, and goes on using what the register holds: it is no result.
+pub fn keeps(cx: &Context, callee: u64, register: usize) -> bool {
+    cx.program.image.told.rare_pairs && cx.changes.get(&callee).is_some_and(|c| c & 1 << register == 0)
+}
+
+/// What the code does after a call through a pointer shows that it gives two
+/// numbers, in programs where few functions do.
+pub fn gives_two(cx: &Context, source: &Function, call: &Insn, tail: bool) -> bool {
+    let asks = || cx.asked.get(&source.addr).is_some_and(|a| a.contains(&1));
+    let registers = result_registers(&cx.program.image);
+    !cx.program.image.told.rare_pairs || asks() || !tail && read_after(cx, source, call.end(), &registers).read.contains(&1)
+}
+
+/// The registers for results that a call reads, as `f(g())` does when `g` gives
+/// a structure.
+fn given(cx: &Context, source: &Function, call: &Insn) -> Vec<usize> {
+    let registers = result_registers(&cx.program.image);
+    let Some(target) = cx.reached(call) else { return Vec::new() };
+    if let Some(read) = cx.received.get(&cx.program.behind(target).unwrap_or(target)) {
+        return read.iter().map(|n| registers[*n]).collect();
+    }
+    let Some(signature) = super::build::resolve_callee(cx, call, Some(target), None).1 else { return Vec::new() };
+    let floats = signature.params.iter().filter_map(|p| if let Place::Register(r) = p.place { Some(r).filter(|_| p.float) } else { None });
+    let more = if signature.variadic && cx.program.image.abi == Abi::SysV { VECTOR..VECTOR + vectors(cx, source, call) } else { 0..0 };
+    floats.chain(more).collect()
+}
+
+/// How many registers for floating point numbers a call to a function such as
+/// `printf` uses: on x64, the code says it just before.
+fn vectors(cx: &Context, source: &Function, call: &Insn) -> usize {
+    const NEAR: usize = 12;
+    let before = source.code.range(..call.addr).rev().take(NEAR).map(|i| i.1);
+    let before = before.take_while(|i| i.name != "call" || cx.reached(i).is_some_and(|t| keeps(cx, t, RAX.into())));
+    let says = |i: &Insn| match (i.name, &i.operands[..]) {
+        ("mov", [Operand::Reg(r), Operand::Imm(n)]) if r.num == RAX => Some(*n as usize),
+        ("xor", [Operand::Reg(r), _]) if r.num == RAX => Some(0),
+        _ => None,
+    };
+    before.into_iter().find_map(says).unwrap_or(0).min(8)
+}
+
+/// The registers for results that each function reads
+/// before it writes them: some of its parameters.
+pub fn received(cx: &Context) -> BTreeMap<u64, BTreeSet<usize>> {
+    if !cx.program.image.told.rare_pairs {
+        return BTreeMap::new();
+    }
+    let registers = result_registers(&cx.program.image);
+    let own = cx.program.functions.iter().filter(|f| f.1.forwards.is_none());
+    let order: Vec<u64> = own.map(|f| *f.0).collect();
+    // Functions such as `printf` save them all. On x64, they also read how many
+    // floating point numbers there are.
+    let saves = |read: &BTreeSet<usize>| if cx.program.image.abi.is_arm64() { read.len() + 1 >= registers.len() } else { read.contains(&0) };
+    let one = |addr: u64| Some(read_after(cx, &cx.program.functions[&addr], addr, &registers).read).filter(|r| !saves(r)).unwrap_or_default();
+    let read = super::spread(cx.program, &order, one);
+    order.into_iter().zip(read).filter_map(|(a, r)| Some((a, r?))).collect()
+}
+
+/// What the code does with the registers for results after a call.
+struct After {
+    /// Those that it reads before it writes them.
+    read: BTreeSet<usize>,
+    /// Those that are still the same when the function returns.
+    left: BTreeSet<usize>,
+}
+
+fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -> After {
     /// Marks a register that holds no result.
     const OTHER: usize = usize::MAX;
     let mut func = Func::new(from, cx.program.image.abi.word());
     let mut out = BTreeSet::new();
+    let mut left = BTreeSet::new();
     let mut start: BTreeMap<VarId, usize> = registers.iter().enumerate().map(|(i, r)| (*r, i)).collect();
     if cx.program.image.second_result().is_some() {
         int_registers(cx.program.image.abi).iter().for_each(|r| _ = start.entry(*r).or_insert(OTHER));
@@ -146,6 +266,9 @@ fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -
                 let read = through.into_iter().flatten().filter_map(|r| waiting.get(&VarId::from(r)));
                 out.extend(read.filter(|n| **n != OTHER));
             }
+            if cx.program.image.told.rare_pairs {
+                out.extend(given(cx, source, &i).iter().filter_map(|r| waiting.get(r)));
+            }
             // Results can go straight to another function.
             let passed = cx.reached(&i).and_then(|t| cx.told(t)).map_or(Vec::new(), |s| s.params);
             let passed = passed.iter().filter_map(|p| if let Place::Register(r) = p.place { waiting.get(&r).copied() } else { None });
@@ -154,9 +277,29 @@ fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -
             out.extend(passed.iter().filter(|_| !passed.contains(&OTHER)));
             continue;
         }
+        // Often a way to move the stack, whatever the register holds.
+        if i.name == "push" && cx.program.image.told.rare_pairs {
+            queue.push((i.end(), waiting));
+            continue;
+        }
+        // What these write does not depend on what the register holds, or only
+        // for a part that nothing uses.
+        let constant = match (i.name, &i.operands[..]) {
+            ("or", [Operand::Reg(r), Operand::Imm(n)]) if *n as u32 == u32::MAX => Some(r),
+            ("sbb" | "sub" | "xor" | "pxor" | "xorps" | "xorpd", [Operand::Reg(r), Operand::Reg(by)]) if r == by => Some(r),
+            (name, [Operand::Reg(r), _, ..]) if r.class == RegClass::Vector && ["pinsr", "cvtsi2s"].iter().any(|n| name.starts_with(n)) => Some(r),
+            _ => None,
+        };
+        if let Some(r) = constant.filter(|r| r.size >= 4) {
+            waiting.remove(&(VarId::from(r.num) + if r.class == RegClass::Vector { VECTOR } else { 0 }));
+        }
         let mut lifter = Lifter::new(&mut func);
         let flow = lifter.insn(i);
         for s in &lifter.stmts {
+            // A function with a variable list of parameters keeps them all.
+            if from == source.addr && matches!(s, Stmt::Store { addr, value, .. } if matches!(uncast(value), Expr::Var(_)) && addr.any(&mut |e| matches!(e, Expr::Var(r) if *r == VarId::from(RSP)))) {
+                continue;
+            }
             // Writing a part of a register keeps the rest of it.
             let own = if let Stmt::Assign(v, ..) = s { Some(*v) } else { None };
             let mut look = |e: &Expr| e.visit(&mut |e| if let Expr::Var(v) = e {
@@ -172,10 +315,11 @@ fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -
                 queue.push((i.end(), waiting));
             }
             Flow::Jump(Some(target), _) => queue.push((target, waiting)),
+            Flow::Return => left.extend(waiting.into_values().filter(|n| *n != OTHER)),
             _ => {}
         }
     }
-    out
+    After { read: out, left }
 }
 
 /// The results of a function, when symbols for debuggers say it and they all are
@@ -323,11 +467,19 @@ pub fn read(cx: &Context, func: &Func) -> Vec<Read> {
     if results.is_empty() {
         return out;
     }
+    let mut given: BTreeSet<VarId> = BTreeSet::new();
+    func.for_each_expr(&mut |e| {
+        e.visit(&mut |e| if let Expr::Call(c) = e {
+            if matches!(c.callee, Callee::Import(_)) {
+                given.extend(c.args.iter().take(c.guessed_from).filter_map(|a| if let Expr::Var(v) = uncast(a) { Some(*v) } else { None }));
+            }
+        })
+    });
     let mut look = |e: &Expr| {
         e.visit(&mut |e| {
             let Expr::Var(v) = e else { return };
             let Some((site, register)) = results.get(v) else { return };
-            let new = |&callee: &u64| Read { callee, register: *register, size: func.vars[*v].size };
+            let new = |&callee: &u64| Read { callee, register: *register, size: func.vars[*v].size, given: given.contains(v) };
             out.extend(targets.get(site).into_iter().flatten().map(new));
         })
     };
@@ -340,6 +492,10 @@ pub fn read(cx: &Context, func: &Func) -> Vec<Read> {
         }
     }
     out
+}
+
+fn uncast(e: &Expr) -> &Expr {
+    if let Expr::Cast(_, _, _, x) = e { uncast(x) } else { e }
 }
 
 /// What tells how many results a function has, floating point ones aside.
@@ -410,7 +566,9 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
                 note(*addr, p.register, size);
             }
         }
-        for r in &f.read {
+        // Without them, it is what the register held for something else.
+        let sure = |r: &&Read| r.given || !cx.program.image.told.rare_pairs || cx.asked.get(&r.callee).is_some_and(|a| a.contains(&place(r.register)));
+        for r in f.read.iter().filter(sure) {
             note(r.callee, r.register, r.size);
             asked.insert((r.callee, place(r.register)));
         }
@@ -492,7 +650,27 @@ pub(super) fn decide(cx: &Context, facts: &BTreeMap<u64, Facts>, returns: &mut B
             if known.contains_key(&1) {
                 returns.entry(*addr).and_modify(|r| if !matches!(r, Returns::Int(_)) { *r = Returns::Int(word) });
             }
-            out.insert(*addr, known.get(&1).map(|_| Extra { register: second, size: word }).into_iter().collect());
+            // A number of 32 bits, unless one way to return gives more.
+            let own = facts[addr].prepared.iter().find(|p| p.register == second);
+            let small = cx.program.image.told.rare_pairs && own.is_some_and(|p| p.size == Some(4) && p.calls.is_empty() && !p.lost);
+            let pair = known.get(&1).map(|_| Extra { register: second, size: if small { 4 } else { word } });
+            let first = &facts[addr].int_result;
+            let two = pair.is_some() || cx.asked.get(addr).and_then(|a| structure(cx, a)).is_some();
+            if two && first.constant && first.wide {
+                // The constants do not show the size of a part of a structure.
+                returns.entry(*addr).and_modify(|r| if *r == Returns::Int(4) { *r = Returns::Int(word) });
+            }
+            match cx.asked.get(addr).filter(|_| pair.is_none()).and_then(|a| structure(cx, a)) {
+                Some((first, mut more)) => {
+                    for e in &mut more {
+                        let own = facts[addr].prepared.iter().find(|p| p.register == e.register);
+                        e.size = own.filter(|p| !p.lost && p.calls.is_empty()).and_then(|p| p.size).filter(|s| *s == 4).unwrap_or(8);
+                    }
+                    returns.entry(*addr).and_modify(|r| if std::mem::discriminant(r) != std::mem::discriminant(&first) { *r = first });
+                    out.insert(*addr, more);
+                }
+                None => _ = out.insert(*addr, pair.into_iter().collect()),
+            }
             continue;
         }
         // They follow each other, among numbers and among floating point numbers.

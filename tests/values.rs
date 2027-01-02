@@ -321,3 +321,28 @@ fn jumps_to_an_address_of_a_table_are_one_switch() {
         }
     }
 }
+
+#[test]
+fn a_structure_in_two_registers_keeps_its_second_part() {
+    for cc in ["gcc", "clang", "aarch64-linux-gnu-gcc"] {
+        for level in ["-O0", "-O1", "-O2"] {
+            if cfg!(windows) || !common::installed(cc) {
+                eprintln!("skipped: no {cc} here");
+                continue;
+            }
+            let program = common::scratch(&format!("values-two-results-{cc}{level}")).join("results");
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/two_results.c");
+            common::compile(cc, &[level], &file, &program).unwrap();
+            let (_, code) = decompile(&program);
+            // On ARM64, both parts of `mixed` are in registers for whole numbers.
+            for name in ["cut", "divide", "again", "turn", "triple", "mean"] {
+                let start = format!("{name}(");
+                let line = code.lines().find(|l| l.contains(&start) && l.ends_with(')') && !l.starts_with(' ')).unwrap();
+                assert!(line.contains("result2"), "{cc} {level}: {line}");
+            }
+            assert!(!code.contains("not set"), "{cc} {level}: {code}");
+            // Only a table leads to this one.
+            assert!(!code.contains("void add(") && !code.contains("result3"), "{cc} {level}: {code}");
+        }
+    }
+}

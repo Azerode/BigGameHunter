@@ -88,7 +88,9 @@ pub fn result_registers(image: &Image) -> Vec<usize> {
     /// Functions with more are not worth looking at every call.
     const FLOATS: usize = 4;
     if let Some(second) = image.second_result() {
-        return vec![0, second];
+        // Structures of floating point numbers, or of both kinds on x64.
+        let floats = if !image.told.rare_pairs { 0 } else if image.abi.is_arm64() { 4 } else { 2 };
+        return [0, second].into_iter().chain(VECTOR..VECTOR + floats).collect();
     }
     image.abi.own().map_or(Vec::new(), |c| c.general.iter().copied().chain((VECTOR..VECTOR + c.floats).take(FLOATS)).collect())
 }

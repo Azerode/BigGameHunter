@@ -2039,6 +2039,16 @@ impl Printer<'_> {
             let used = out.iter().rposition(Option::is_some).map_or(0, |n| n + 1);
             out.truncate(used);
         }
+        if let (true, Callee::Address(a)) = (self.files.cx.program.image.told.rare_pairs, &c.callee) {
+            // The function writes it all the same.
+            let first = self.files.cx.signatures.get(a).map_or(0, |s| s.params.len());
+            let own = int(8, true).pointer();
+            let place = |n: usize| match self.files.shared.params.get(&(*a, first + n)) {
+                Some(t) if *t != own => format!("({})&{IGNORED}", t.name()),
+                _ => format!("&{IGNORED}"),
+            };
+            return out.into_iter().enumerate().map(|(n, o)| o.unwrap_or_else(|| place(n))).collect();
+        }
         if out.iter().any(Option::is_none) {
             self.files.header("stddef.h");
         }
@@ -3169,6 +3179,9 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
             None => by_type.push((t.name(), vec![name])),
         }
     }
+    if words.contains(IGNORED) {
+        by_type.push((int(8, true).name(), vec![IGNORED.to_string()]));
+    }
     for (t, names) in by_type {
         let _ = match names.is_empty() {
             true => writeln!(declarations, "    {t};"),
@@ -3272,6 +3285,9 @@ fn one_line(comment: &str) -> String {
     text + end
 }
 
+/// Name of the variable for the results that the code does not use.
+const IGNORED: &str = "not_used";
+
 /// Start of the names of values that are only there to be cut into parts.
 const WHOLE: &str = "whole_";
 
@@ -3328,13 +3344,19 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node], place
     let outer = files.cx.program.image.outer().map(Place::Register);
     let has_outer = body.params.first().is_some_and(|p| Some(p.place) == outer);
     let first_result = body.params.iter().take_while(|p| !matches!(p.place, Place::Result(_))).count();
+    let program = files.cx.program;
+    let parts = program.described(body.addr).and_then(|f| super::received::names(&program.symbols, &program.image, f, &body.params));
     for (i, v) in body.param_vars.iter().enumerate() {
         let own = files.cx.is_own(body.addr, body.params[i].place) && files.cx.program.described(body.addr).is_none();
         let name = match body.params[i].place {
             _ if own => "this".to_string(),
             Place::Result(_) => format!("result{}", i + 2 - first_result),
             place if Some(place) == outer => "outer".to_string(),
-            _ => parameter_name(files, source, i - usize::from(has_outer)),
+            _ => match parts.as_ref().map(|p| &p[i]) {
+                Some(name) if name.is_empty() => format!("a{}", i + 1),
+                Some(name) => name.clone(),
+                None => parameter_name(files, source, i - usize::from(has_outer)),
+            },
         };
         let name = unique(name, &mut taken);
         match v {

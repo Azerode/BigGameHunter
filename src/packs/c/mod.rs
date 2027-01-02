@@ -387,6 +387,12 @@ impl LanguagePack for CPack {
         Detection { score, evidence }
     }
 
+    fn prepare(&self, image: &mut Image) {
+        // Small structures. Windows gives them by their address, except on ARM64.
+        image.told.pairs = image.format == Format::Elf || image.abi == Abi::WinArm64;
+        image.told.rare_pairs = image.told.pairs;
+    }
+
     fn prototype(&self, name: &str, image: &Image) -> Option<Prototype> {
         // MinGW wraps the printf family in functions with a prefix.
         let plain = name.strip_prefix("__mingw_").unwrap_or(name);

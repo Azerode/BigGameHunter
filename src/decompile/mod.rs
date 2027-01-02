@@ -30,6 +30,7 @@ mod later;
 mod made;
 mod lift;
 mod links;
+mod listed;
 mod lists;
 mod methods;
 mod objects;
@@ -37,6 +38,7 @@ mod optimize;
 pub(crate) mod pairs;
 mod phrases;
 mod reactions;
+mod received;
 mod records;
 mod reals;
 mod several;
@@ -95,6 +97,7 @@ pub struct Context<'a> {
     /// For conventions with several results, those that the program reads after
     /// its calls to each function.
     asked: BTreeMap<u64, BTreeSet<usize>>,
+    received: BTreeMap<u64, BTreeSet<usize>>,
 }
 
 /// Signature of a library function.
@@ -310,14 +313,16 @@ impl Context<'_> {
         }
         let param = |a: &u64| self.signatures.get(a)?.params.get(index);
         let known = |a: &u64| param(a)?.extent;
+        // The code can reach more than the first element.
+        let seen = |size: u64| if let Callee::Address(a) = &call.callee { known(a).unwrap_or(0).max(size) } else { size };
         match (&call.callee, call.declared(index)) {
             (Callee::Member { function: Some(a), .. }, t) if !matches!(t, Some(CType::Pointer(_))) => known(a),
             (_, Some(CType::Pointer(t))) if is_variant(t) => Some(u64::from(VARIANT_SIZE)),
             (Callee::Member { .. }, None) => Some(u64::from(self.program.image.abi.word())),
             (Callee::Address(a), Some(CType::Pointer(_))) if param(a).is_some_and(|p| p.walked) => None,
             (_, Some(CType::Pointer(t))) => match **t {
-                CType::Int(s, _) | CType::Float(s) if s > 1 => Some(u64::from(s)),
-                CType::Pointer(_) => Some(u64::from(self.program.image.abi.word())),
+                CType::Int(s, _) | CType::Float(s) if s > 1 => Some(seen(u64::from(s))),
+                CType::Pointer(_) => Some(seen(u64::from(self.program.image.abi.word()))),
                 _ => None,
             },
             (Callee::Address(a), _) => known(a),
@@ -375,6 +380,8 @@ struct Facts {
     read: Vec<several::Read>,
     /// Calls whose result is used, with its kind.
     used_results: Vec<(u64, Returns)>,
+    /// The same for calls through a table of functions.
+    used_in_tables: Vec<(u64, Returns)>,
     flow: unread::Flow,
 }
 
@@ -394,6 +401,8 @@ struct Leaves {
     lost: bool,
     /// One way to the end gives a constant that serves for nothing else.
     constant: bool,
+    /// A value that also serves for something else takes the whole register.
+    wide: bool,
     calls: Vec<u64>,
 }
 
@@ -422,6 +431,7 @@ pub struct Known {
     calls: imports::Calls,
     instances: BTreeMap<u64, usize>,
     asked: BTreeMap<u64, BTreeSet<usize>>,
+    received: BTreeMap<u64, BTreeSet<usize>>,
     facts: BTreeMap<u64, Facts>,
     failed: BTreeSet<u64>,
     bodies: Vec<Body>,
@@ -433,21 +443,21 @@ impl<'a> Decompiler<'a> {
     /// Uses what was found in the same program with other names: see
     /// `changes::only_names`.
     pub fn again(program: &'a Program, known: Known) -> Decompiler<'a> {
-        let Known { signatures, changes, x87_results, calls, instances, asked, facts, failed, bodies, hidden, contacts } = known;
-        let cx = Context { program, signatures, changes, x87_results, calls, instances, asked };
+        let Known { signatures, changes, x87_results, calls, instances, asked, received, facts, failed, bodies, hidden, contacts } = known;
+        let cx = Context { program, signatures, changes, x87_results, calls, instances, asked, received };
         Decompiler { cx, facts, failed, bodies, hidden, contacts }
     }
 
     pub fn into_known(self) -> Known {
         let Decompiler { cx, facts, failed, bodies, hidden, contacts } = self;
-        let Context { program: _, signatures, changes, x87_results, calls, instances, asked } = cx;
-        Known { signatures, changes, x87_results, calls, instances, asked, facts, failed, bodies, hidden, contacts }
+        let Context { program: _, signatures, changes, x87_results, calls, instances, asked, received } = cx;
+        Known { signatures, changes, x87_results, calls, instances, asked, received, facts, failed, bodies, hidden, contacts }
     }
 
     pub fn new(program: &'a Program, only: Option<&BTreeSet<u64>>) -> Decompiler<'a> {
         let mut order = callees_first(program, only, &BTreeMap::new());
         let changes = build::changed_registers(program, &order);
-        let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new(), asked: BTreeMap::new() };
+        let mut cx = Context { program, signatures: BTreeMap::new(), changes, x87_results: BTreeMap::new(), calls: imports::Calls::default(), instances: BTreeMap::new(), asked: BTreeMap::new(), received: BTreeMap::new() };
         cx.instances = objects::instances(&cx, order.iter().map(|a| &program.functions[a]));
         let mut followed: BTreeSet<u64> = BTreeSet::new();
         loop {
@@ -465,6 +475,7 @@ impl<'a> Decompiler<'a> {
             order = all;
             cx.changes = build::changed_registers(program, &order);
         }
+        cx.received = several::received(&cx);
         cx.asked = several::asked(&cx);
         if !program.image.abi.is_arm64() {
             for addr in &order {
@@ -1042,7 +1053,7 @@ fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, retu
     optimize::optimize(&mut func, &cx.program.image);
     let passed_on: Vec<Option<VarId>> = int_registers(abi).iter().map(|r| received.get(r).copied()).collect();
     let exact = abi.own().is_some() || !cx.program.image.told.returned.is_empty();
-    let in_place = cx.program.image.told.pairs;
+    let in_place = cx.program.image.told.pairs && !cx.program.image.told.rare_pairs;
     drop_guessed_arguments(&mut func, &passed_on, exact, in_place);
     reals::settle(&mut func, matches!(returns, Some(Returns::Float(_))));
     tries::known_methods(cx, &mut func);
@@ -1098,6 +1109,7 @@ fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, retu
             func.vars[*v].param = Some(i);
         }
     }
+    let used_in_tables = if known.is_none() { listed::used(cx, &func) } else { Vec::new() };
     let used_results = if known.is_none() { used_results(cx, &func) } else { Vec::new() };
     let facts = Facts {
         params: params.clone(),
@@ -1109,6 +1121,7 @@ fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, retu
         prepared,
         read: if known.is_none() { several::read(cx, &func) } else { Vec::new() },
         used_results,
+        used_in_tables,
         flow: if known.is_none() { unread::follow(cx, &func, &params, &param_vars, returns) } else { unread::Flow::default() },
     };
     let mut body = Body {
@@ -1262,6 +1275,7 @@ fn result_leaves(cx: &Context, func: &Func, which: usize, got: Option<u64>) -> L
         let position = matches!(value, Expr::Addr(a) if Some(*a) == got);
         if other_use.contains(v) || used && which == 1 || matches!(value, Expr::Unknown(..)) || position {
             certain = false;
+            out.wide |= !matches!(value, Expr::Unknown(..) | Expr::Cast(Cast::Zext, ..)) && !position;
             continue;
         }
         if which == 2 && !is_upper_half(value, &definition) {
@@ -1386,6 +1400,9 @@ fn decide_returns(program: &Program, facts: &BTreeMap<u64, Facts>) -> BTreeMap<u
                 }
             }
         }
+    }
+    for (callee, kind) in facts.values().flat_map(|f| &f.used_in_tables) {
+        out.entry(*callee).and_modify(|r| if *r == Returns::Unknown { *r = *kind });
     }
     // Results that are passed on from another function.
     for _ in 0..4 {
@@ -1749,7 +1766,35 @@ fn pointer_extent(func: &Func, v: VarId) -> Option<u64> {
                 _ => s.exprs().into_iter().for_each(|e| walk(e, v, &mut exact, &mut access)),
             }
         }
-        b.term.exprs().into_iter().for_each(|e| walk(e, v, &mut exact, &mut access));
+        // A function that makes a structure also returns its address.
+        let made = |e: &Expr| matches!(b.term, Term::Return(_)) && *e == Expr::Var(v) && fills(func, v);
+        b.term.exprs().into_iter().filter(|e| !made(e)).for_each(|e| walk(e, v, &mut exact, &mut access));
     }
     (exact && extent > 0 && extent < 1 << 20).then_some(extent)
+}
+
+/// Whether a function writes everything behind a pointer, and more than one
+/// value.
+fn fills(func: &Func, v: VarId) -> bool {
+    let mut written: Vec<(u64, u64)> = Vec::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        let Stmt::Store { addr, size, .. } = s else { continue };
+        let at = match addr {
+            Expr::Var(x) if *x == v => Some(0),
+            Expr::Bin(Bin::Add, _, x, c) if **x == Expr::Var(v) => c.as_const(),
+            _ => None,
+        };
+        written.extend(at.map(|at| (at, at.saturating_add(u64::from(*size)))));
+    }
+    written.sort_unstable();
+    written.dedup();
+    let mut end = 0;
+    for (from, to) in &written {
+        // Fields can have room between them, for their alignment.
+        if *from > end && (*from - end >= 8 || from % 4 != 0) {
+            return false;
+        }
+        end = end.max(*to);
+    }
+    written.len() > 1 && written[0].0 == 0
 }
