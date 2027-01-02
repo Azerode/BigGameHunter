@@ -352,6 +352,9 @@ fn part(cx: &Context, addr: u64, t: &CType, scalar: &dyn Fn(u64, u64, &CType) ->
         }
         CType::Record(name) => {
             let record = symbols.records.get(name)?;
+            // The declaration also has the memory that nothing describes.
+            let padded = cx.is_object(name).then(|| padded(record, symbols, cx.most_aligned()));
+            let record = padded.as_ref().unwrap_or(record);
             if record.union {
                 // The first member that shows all of the value.
                 let used = (0..record.size).rev().find(|i| image.read_uint(addr + i, 1).is_some_and(|b| b != 0))? + 1;

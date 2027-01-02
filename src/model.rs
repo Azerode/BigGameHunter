@@ -16,7 +16,7 @@ use crate::outline::Outline;
 use crate::packs::{self, Detection, LanguagePack};
 use crate::progress;
 use crate::signatures;
-use crate::symbols::{FunctionSymbols, Symbols, Variable};
+use crate::symbols::{Field, FunctionSymbols, Symbols, Variable};
 use crate::x64::{Insn, Operand, RAX, RBP, RBX, RSP};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -202,6 +202,9 @@ pub struct Program {
     /// The program's own versions of functions that these libraries call.
     replaced: HashSet<u64>,
 }
+
+/// A variable with more of them is a table.
+const MOST_FIELDS: u64 = 256;
 
 impl Program {
     pub fn analyse(image: Image) -> Program {
@@ -649,12 +652,32 @@ impl Program {
         }
         self.classes.flow = flow;
         if structs::wanted(self) {
-            let found = structs::find(self, &traces);
+            let mut found = structs::find(self, &traces);
+            self.add_stored_addresses(&mut found);
             self.symbols.records.extend(found.records.iter().map(|(n, r)| (n.clone(), r.clone())));
             for (&addr, t) in found.objects.iter().chain(&found.globals) {
                 self.describe_variable(addr, t.clone());
             }
             self.structs = found;
+        }
+    }
+
+    /// A variable can hold an address in a part of its structure that no function
+    /// uses. It is a field as well, or the value of the variable would lack it.
+    fn add_stored_addresses(&self, found: &mut Structs) {
+        let word = u64::from(self.image.abi.word());
+        for (addr, t) in &found.objects {
+            let CType::Record(name) = t else { continue };
+            let Some(record) = found.records.get_mut(name).filter(|r| !r.union) else { continue };
+            let size = |f: &Field| self.symbols.size(&f.t).max(1);
+            for at in (0..record.size.min(MOST_FIELDS * word)).step_by(word as usize) {
+                let free = at + word <= record.size && record.fields.iter().all(|f| f.offset >= at + word || f.offset + size(f) <= at);
+                let holds = |place: u64| self.image.read_uint(place, word).is_some_and(|v| v != 0 && self.image.is_address(place, v));
+                if free && holds(addr + at) {
+                    let i = record.fields.partition_point(|f| f.offset < at);
+                    record.fields.insert(i, Field { name: format!("field_{at}"), offset: at, t: CType::Void.pointer(), bits: None });
+                }
+            }
         }
     }
 

@@ -17,6 +17,7 @@ mod creation;
 mod compute;
 mod dispatch;
 mod emit;
+mod ends;
 mod formats;
 mod graph;
 mod grown;

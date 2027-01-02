@@ -574,7 +574,9 @@ impl Image {
         let bytes = self.bytes_at(addr);
         let end = bytes.iter().take(4096).position(|&b| b == 0)?;
         let text = std::str::from_utf8(&bytes[..end]).ok()?;
-        let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\r' | '\t' | '\x1b' | '\x07' | '\x08');
+        // The list of all the blanks has two that are in no other text.
+        let blanks = text.contains('\t') && text.contains('\n');
+        let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\r' | '\t' | '\x1b' | '\x07' | '\x08') || blanks && matches!(c, '\x0b' | '\x0c');
         text.chars().all(printable).then(|| text.to_string())
     }
 }

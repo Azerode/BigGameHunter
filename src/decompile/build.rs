@@ -1544,6 +1544,110 @@ fn pass_parameters(cx: &Context, func: &Func, removes: bool, inputs: &[Option<St
     }
 }
 
+/// Several ways can lead to one call, and each one writes the arguments before
+/// it joins the others. Counts those that every way writes.
+fn join_parameters(abi: Abi, func: &Func, inputs: &[Option<State>], pending: &mut [PendingCall]) {
+    let waits = |p: &PendingCall| !p.tail && p.signature.is_none() && !p.exact;
+    if abi != Abi::X86 || !pending.iter().any(waits) {
+        return;
+    }
+    let ways = Ways { func, inputs, before: func.predecessors() };
+    for p in pending.iter_mut().filter(|p| waits(p)) {
+        let Some(Written { places, top, highest, called: false }) = ways.block(p.block, p.stmt) else { continue };
+        let mut all = ways.before(p.block, WAYS).split_off(&highest);
+        all.extend(places.iter());
+        // Code that does not move the stack pointer for each call has its own
+        // variables right after the arguments.
+        let sure = |n: usize, pushed: bool| n == 0 || pushed || p.limit.is_some();
+        let count = |set: &Places| (0..p.limit.unwrap_or(MOST_PASSED as usize)).take_while(|n| set.get(&(top + 4 * *n as i64)).is_some_and(|pushed| sure(*n, *pushed))).count();
+        if count(&all) > count(&places) {
+            p.limit = Some(count(&all));
+            p.exact = true;
+        }
+    }
+}
+
+/// How many blocks in a row are looked at before a call.
+const WAYS: usize = 4;
+
+/// Places of the stack, and whether a `push` wrote each one.
+type Places = BTreeMap<i64, bool>;
+
+/// What a block writes to the stack after its last call.
+struct Written {
+    places: Places,
+    /// The stack pointer at the end, and the highest one in the block: what is
+    /// below it is gone.
+    top: i64,
+    highest: i64,
+    called: bool,
+}
+
+/// What the blocks before a call write to the stack.
+struct Ways<'a> {
+    func: &'a Func,
+    inputs: &'a [Option<State>],
+    before: Vec<Vec<BlockId>>,
+}
+
+impl Ways<'_> {
+    /// What a block does up to a statement.
+    fn block(&self, b: BlockId, to: usize) -> Option<Written> {
+        let word = self.func.word;
+        let mut state = self.inputs[b].clone()?;
+        state.vars.resize(self.func.vars.len(), None);
+        let pointer = |state: &State| if let Some(Known::Stack(top)) = state[RSP as usize] { Some(top) } else { None };
+        let mut out = Written { places: Places::new(), top: 0, highest: pointer(&state)?, called: false };
+        // What holds the value that a register had when the function started.
+        let mut first: BTreeSet<VarId> = if b == 0 { (0..VECTOR).collect() } else { BTreeSet::new() };
+        // The stack pointer just moved down by one place.
+        let mut moved = false;
+        for s in &self.func.blocks[b].stmts[..to] {
+            if s.exprs().into_iter().any(Expr::has_call) {
+                out.places.clear();
+                out.called = true;
+            }
+            if let Stmt::Store { addr, size, value, .. } = s {
+                // A register that the function saves is no argument.
+                let saved = matches!(value, Expr::Var(r) if first.contains(r));
+                if let Some(Known::Stack(k)) = evaluate(addr, &state, word).filter(|_| *size >= 4 && !saved) {
+                    let pushed = moved && pointer(&state) == Some(k);
+                    out.places.extend((0..i64::from(*size) / 4).map(|n| (k + 4 * n, pushed)));
+                }
+            }
+            let before = pointer(&state)?;
+            state.apply(s, word);
+            if let Stmt::Assign(v, value, _) = s {
+                let same = matches!(value, Expr::Var(r) if first.contains(r));
+                if same { first.insert(*v) } else { first.remove(v) };
+                if *v == RSP as usize {
+                    let top = pointer(&state)?;
+                    moved = top == before - 4;
+                    out.places = out.places.split_off(&top);
+                    out.highest = out.highest.max(top);
+                }
+            }
+        }
+        out.top = pointer(&state)?;
+        Some(out)
+    }
+
+    /// The places that all the ways to a block write.
+    fn before(&self, b: BlockId, depth: usize) -> Places {
+        let mut ways = self.before[b].iter().map(|&q| {
+            let Some(mut way) = self.block(q, self.func.blocks[q].stmts.len()) else { return Places::new() };
+            if !way.called && depth > 0 {
+                let mut places = self.before(q, depth - 1).split_off(&way.highest);
+                places.append(&mut way.places);
+                way.places = places;
+            }
+            way.places
+        });
+        let first = ways.next().unwrap_or_default();
+        ways.fold(first, |all, way| all.into_iter().filter_map(|(k, pushed)| Some((k, pushed && *way.get(&k)?))).collect())
+    }
+}
+
 /// Further than that, it is not a parameter.
 const MOST_PASSED: i64 = 32;
 
@@ -1565,6 +1669,7 @@ fn resolve_stack(cx: &Context, source: &Function, func: &mut Func, pending: &mut
     let on_stack = abi == Abi::X86 || !cx.program.image.told.returned.is_empty();
     let removes = cx.program.image.format == Format::Pe && !source.instructions().any(|i| i.name == "ret" && i.operands.is_empty());
     pass_parameters(cx, func, removes, &inputs, pending);
+    join_parameters(abi, func, &inputs, pending);
     for b in 0..func.blocks.len() {
         let mut state = inputs[b].clone().unwrap_or_default();
         state.vars.resize(count, None);
