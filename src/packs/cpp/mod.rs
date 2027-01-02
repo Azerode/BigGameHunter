@@ -16,7 +16,7 @@ use crate::classes::{Class, Slot, MOST_SLOTS, MOST_ZEROS};
 use crate::packs::{Memory, TextObject};
 use crate::ctype::{CType, Prototype};
 use crate::exceptions::{Exceptions, Step};
-use crate::image::{Format, Image};
+use crate::image::{Abi, Format, Image};
 use names::{decode, Decoded, Role};
 
 pub struct CppPack;
@@ -51,8 +51,8 @@ impl LanguagePack for CppPack {
 
     fn prepare(&self, image: &mut Image) {
         // Small objects of two parts, such as a place in a map and whether it is
-        // new. Windows gives them by their address.
-        image.told.pairs = image.format == Format::Elf;
+        // new. Windows gives them by their address, except on ARM64.
+        image.told.pairs = image.format == Format::Elf || image.abi == Abi::WinArm64;
         image.told.rare_pairs = image.told.pairs;
         let (protected, apart) = registered::find(image);
         image.protected.extend(protected);

@@ -709,9 +709,13 @@ impl Decoder<'_> {
                 self.insn(name, size, vec![self.rm(if self.mode == 3 { size } else { 0 })])
             }
             0xd6 if self.opsize => self.sse("movq", 8, true),
+            0x7c => self.sse(self.by_prefix(["?", "haddpd", "?", "haddps"]), 16, false),
+            0x7d => self.sse(self.by_prefix(["?", "hsubpd", "?", "hsubps"]), 16, false),
+            0xd0 => self.sse(self.by_prefix(["?", "addsubpd", "?", "addsubps"]), 16, false),
             0xd7 => self.insn("pmovmskb", 4, vec![self.gp(self.reg, 4), self.rm_vector(16)]),
             0xe6 => self.sse(self.by_prefix(["?", "cvttpd2dq", "cvtdq2pd", "cvtpd2dq"]), 16, false),
             0xe7 => self.sse("movntdq", 16, true),
+            0xf0 => self.sse("lddqu", 16, false),
             _ => self.packed(packed_name(op)?),
         })
     }
@@ -890,9 +894,6 @@ fn packed_name(op: u8) -> Option<&'static str> {
         0x74 => "pcmpeqb",
         0x75 => "pcmpeqw",
         0x76 => "pcmpeqd",
-        0x7c => "haddp",
-        0x7d => "hsubp",
-        0xd0 => "addsubp",
         0xd1 => "psrlw",
         0xd2 => "psrld",
         0xd3 => "psrlq",
@@ -920,7 +921,6 @@ fn packed_name(op: u8) -> Option<&'static str> {
         0xed => "paddsw",
         0xee => "pmaxsw",
         0xef => "pxor",
-        0xf0 => "lddqu",
         0xf1 => "psllw",
         0xf2 => "pslld",
         0xf3 => "psllq",

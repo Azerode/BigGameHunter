@@ -164,7 +164,8 @@ fn taken_back(source: &Function, call: &Insn, exact: bool) -> i64 {
         if let Some(n) = stack_change(i) {
             // Room a previous call took is taken back before the arguments.
             if exact || pushed > 0 {
-                return if pushed > 0 && n < 0 && n == -change { pushed } else { 0 };
+                let removed = pushed > 0 && n < 0 && n == -change && !(exact && still_there(source, at, pushed));
+                return if removed { pushed } else { 0 };
             }
         }
         match (i.name, i.operands.first()) {
@@ -181,6 +182,39 @@ fn taken_back(source: &Function, call: &Insn, exact: bool) -> i64 {
         start = addr;
     }
     if !exact && pushed == 0 && stored > 0 && change < 0 { -change } else { 0 }
+}
+
+/// Slots pushed for a call since the code made room for it. Clang can remove only
+/// a part of them, when the next call needs less.
+fn in_new_room(source: &Function, call: &Insn) -> usize {
+    let (mut slots, mut start) = (0, call.addr);
+    for (&addr, i) in source.code.range(..call.addr).rev() {
+        if i.end() != start || i.stops() || matches!(i.name, "call" | "pop" | "j") || source.leaders.contains(&start) {
+            return 0;
+        }
+        match stack_change(i) {
+            Some(n) => return if n < 0 { slots } else { 0 },
+            None => slots += usize::from(i.name == "push"),
+        }
+        start = addr;
+    }
+    0
+}
+
+/// The caller leaves the arguments of a call where they are, and removes them
+/// with those of the next one. `at` is where it pushes them.
+fn still_there<'a>(source: &'a Function, mut at: Option<&'a Insn>, bytes: i64) -> bool {
+    let (mut pushed, mut called) = (0, false);
+    while let Some(i) = at.filter(|i| !i.stops() && i.name != "j") {
+        match stack_change(i) {
+            Some(n) => return called && n == pushed + bytes,
+            None if i.name == "push" && !called => pushed += 4,
+            None if matches!(i.name, "push" | "pop") || called && i.name == "call" => return false,
+            None => called |= i.name == "call",
+        }
+        at = source.code.get(&i.end());
+    }
+    false
 }
 
 /// Slots pushed right before a call. The value above them is then one that the
@@ -232,7 +266,7 @@ pub fn cleanup(cx: &Context, source: &Function, keeps: bool, call: &Insn, target
     // What the code right after the call removes belongs to this call.
     let next = source.code.get(&call.end());
     let after = next.and_then(stack_change).filter(|n| (1..1 << 12).contains(n));
-    let caller = Cleanup { removed: 0, limit: after.map(|n| n as usize / 4).or_else(|| pushed(source, call)) };
+    let caller = Cleanup { removed: 0, limit: after.map(|n| (n as usize / 4).max(in_new_room(source, call))).or_else(|| pushed(source, call)) };
     if let Some((name, removed)) = import.and_then(|n| Some((n, cx.program.pack.removed(n, image)?))) {
         let limit = cx.library(name).filter(|s| !s.variadic).map(|s| s.slots());
         return Cleanup { removed: removed.into(), limit };

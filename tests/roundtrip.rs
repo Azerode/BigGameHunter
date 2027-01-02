@@ -66,6 +66,9 @@ fn run(program: &Path, target: Target) -> Result<String, String> {
 /// Asks for a PDB file. The other option means symbols inside the program.
 const PDB: &str = "-gcodeview";
 
+/// What some builds of GCC do without being asked.
+const SSE3: &str = "-msse3";
+
 fn symbols(flags: &[&str]) -> bool {
     flags.iter().any(|f| ["-g", PDB].contains(f))
 }
@@ -77,6 +80,9 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
     programs.extend(target.x86.then(common::conventions));
     if symbols(flags) {
         programs.extend(common::records());
+    }
+    if flags.contains(&SSE3) {
+        programs = vec![common::packed(), programs.into_iter().find(|p| p.ends_with("two_results.c")).unwrap()];
     }
     if flags.contains(&PDB) {
         // These two need more than the functions of the system: `stdout`, and
@@ -162,6 +168,16 @@ fn programs_of_this_system() {
         round_trip("native", cc, &["-O0"], NATIVE);
         round_trip("native-o1", cc, &["-O1"], NATIVE);
         round_trip("native-o2", cc, &["-O2"], NATIVE);
+    }
+}
+
+#[test]
+fn programs_for_newer_processors() {
+    let compilers = [common::compiler(), Some("clang").filter(|c| !cfg!(windows) && common::installed(c))];
+    for cc in compilers.into_iter().flatten().filter(|_| cfg!(target_arch = "x86_64")) {
+        for flag in ["-O0", "-O2"] {
+            round_trip(&format!("{cc}-sse3{flag}"), cc, &[SSE3, flag], NATIVE);
+        }
     }
 }
 

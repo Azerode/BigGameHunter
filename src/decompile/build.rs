@@ -151,7 +151,10 @@ pub fn library_objects(program: &Program, addr: u64) -> Vec<NamedSlot> {
     });
     let own = program.structs.locals.get(&addr).into_iter().flatten().map(|(&at, name)| {
         let start = at + above;
-        let size = program.symbols.size(&CType::Record(name.clone())) as i64;
+        // What follows the last field for the alignment can be another variable:
+        // two `int` that the code writes together look like a larger number.
+        let record = program.symbols.records.get(name);
+        let size = record.and_then(|r| r.fields.iter().map(|f| f.offset + program.symbols.size(&f.t)).max()).unwrap_or(0) as i64;
         NamedSlot { start, end: start + size, name: OBJECT.to_string(), t: CType::Record(name.clone()) }
     });
     let mut all: Vec<NamedSlot> = known.chain(own).filter(|s| s.end > s.start).collect();
@@ -809,6 +812,12 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                     _ if on_x87 => Returns::Float(8),
                     r => r,
                 };
+                let structure = super::several::structure_from(cx, source, insn, target, tail).filter(|_| stacked.is_none() && !matches!(callee, Callee::Import(_)));
+                let structure = structure.map(|(first, more)| (first, signature_more.clone().filter(|m| m.len() == more.len()).unwrap_or(more)));
+                let returns = match (returns, &structure) {
+                    (Returns::Int(_), Some((Returns::Int(_), _))) | (Returns::Float(_), Some((Returns::Float(_), _))) | (_, None) => returns,
+                    (_, Some((first, _))) => *first,
+                };
                 let (size, float) = match returns {
                     Returns::Float(s) => (s, true),
                     Returns::Int(s) => (s, false),
@@ -830,10 +839,16 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                 let own = abi.own().is_some();
                 let more = signature_more;
                 let foreign = certain || is_import;
+                let two = target.is_some() || second.is_none() || super::several::gives_two(cx, source, insn, tail);
                 for r in clobbered(abi) {
                     let first = if matches!(returns, Returns::Float(_)) { VECTOR } else { RAX as usize };
                     let unset = Expr::Unknown(lifter.func.vars[r].size, insn.addr | UNSET);
-                    let pair = second == Some(r) && !foreign && more.as_ref().is_none_or(|m| !m.is_empty());
+                    let pair = second == Some(r) && two && !foreign && !target.is_some_and(|t| super::several::keeps(cx, t, r)) && more.as_ref().is_none_or(|m| !m.is_empty());
+                    if let Some(e) = structure.iter().flat_map(|s| &s.1).find(|e| e.register == r) {
+                        let value = lifter.result(insn.addr, *e);
+                        lifter.stmts.push(Stmt::Assign(r, value, Origins::default()));
+                        continue;
+                    }
                     if pair || own && (r != first || returns == Returns::Nothing) {
                         // The other results, and what the call leaves in the rest.
                         let extra = match &more {
@@ -855,8 +870,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         Returns::Nothing if certain => false,
                         // GCC knows which registers its own functions leave alone, and
                         // goes on using what they hold.
-                        _ if r == VECTOR || abi == Abi::X86 && r == RAX as usize => changes & 1 << r != 0,
-                        _ => r == RAX as usize,
+                        _ => (r == VECTOR || r == RAX as usize) && changes & 1 << r != 0,
                     };
                     // The call itself changes the register of the return address.
                     let link = abi.is_arm64() && r == usize::from(arm64::LINK);
@@ -1228,7 +1242,7 @@ pub fn called_import(cx: &Context, insn: &Insn) -> Option<String> {
     }
 }
 
-fn resolve_callee(
+pub(super) fn resolve_callee(
     cx: &Context,
     insn: &Insn,
     target: Option<u64>,
@@ -2121,7 +2135,9 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
     objects.extend(texts(cx, func));
     objects.extend(whole.iter().cloned());
     // Structures and arrays stay whole, even when only some parts are used.
-    let whole = locals.iter().filter(|l| matches!(l.t, CType::Record(_) | CType::Array(..)));
+    // Those that the function receives are its parameters, one for each part.
+    let received = |l: &&NamedSlot| l.start >= i64::from(func.word) && !escapes.keys().any(|k| (l.start..l.end).contains(k));
+    let whole = locals.iter().filter(|l| matches!(l.t, CType::Record(_) | CType::Array(..)) && !received(l));
     objects.extend(whole.map(|l| StackObject { start: l.start, end: l.end }));
     objects.sort_by_key(|o| (o.start, o.end));
     let mut merged: Vec<StackObject> = Vec::new();
