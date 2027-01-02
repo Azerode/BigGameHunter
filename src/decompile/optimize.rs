@@ -14,6 +14,10 @@ const MAX_INLINE: usize = 36;
 
 pub fn optimize(func: &mut Func, image: &Image) {
     clean(func, image);
+    let fixed = fix_choices(func, image) | super::syscalls::fix(func, image);
+    if fixed {
+        clean(func, image);
+    }
     if split_lanes(func) {
         clean(func, image);
         split_lanes(func);
@@ -48,6 +52,39 @@ pub fn optimize(func: &mut Func, image: &Image) {
     if super::whole::compare(func) {
         again(func, true);
     }
+}
+
+/// Reads the order of bytes that `bgh_shuffle` receives, when the program keeps
+/// it in a place that does not change.
+fn fix_choices(func: &mut Func, image: &Image) -> bool {
+    let read = |e: &Expr| match e {
+        Expr::Load { addr, size: 8, .. } => match **addr {
+            Expr::Addr(a) if image.is_kept(a) => image.read_uint(a, 8),
+            _ => None,
+        },
+        _ => None,
+    };
+    let is_shuffle = |e: &Expr| matches!(e, Expr::Call(c) if c.callee == Callee::Value("bgh_shuffle"));
+    let statements = || func.blocks.iter().flat_map(|b| &b.stmts);
+    if !statements().any(|s| s.exprs().into_iter().any(|e| e.any(&mut |e| is_shuffle(e)))) {
+        return false;
+    }
+    let kept: BTreeMap<VarId, u64> = statements()
+        .filter_map(|s| if let Stmt::Assign(v, e, _) = s { Some((*v, read(e)?)) } else { None })
+        .collect();
+    let mut changed = false;
+    func.for_each_expr_mut(&mut |e| {
+        e.visit_mut(&mut |e| {
+            let Expr::Call(c) = e else { return };
+            let (Callee::Value("bgh_shuffle"), Some(choice)) = (&c.callee, c.args.get_mut(2)) else { return };
+            let known = if let Expr::Var(v) = choice { kept.get(v).copied() } else { read(choice) };
+            if let Some(known) = known {
+                *choice = Expr::int(known, 8);
+                changed = true;
+            }
+        })
+    });
+    changed
 }
 
 /// Joins each block with the only one that follows it, in SSA form, so that
@@ -236,7 +273,7 @@ fn simplify_around_call(e: &mut Expr, shape: &Func, changed: &mut bool) -> Optio
 }
 
 fn simplify_all(func: &mut Func) -> bool {
-    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new(), passed: Default::default() };
+    let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: std::mem::take(&mut func.vars), bottom: func.bottom, starts: std::mem::take(&mut func.starts), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new(), passed: Default::default() };
     let mut changed = false;
     for b in &mut func.blocks {
         for (_, e) in b.phis.iter_mut().flat_map(|p| &mut p.args) {
@@ -260,7 +297,7 @@ fn simplify_all(func: &mut Func) -> bool {
         }
         b.stmts.extend(calls.into_iter().map(|c| Stmt::Eval(c, b.from.clone())));
     }
-    func.vars = shape.vars;
+    (func.vars, func.starts) = (shape.vars, shape.starts);
     let mut cut: Vec<(BlockId, BlockId)> = Vec::new();
     for (id, b) in func.blocks.iter_mut().enumerate() {
         if let Term::Branch(c, yes, no) = &b.term {
@@ -1722,7 +1759,7 @@ pub fn thread_conditions(func: &mut Func) {
         if counts[v] != 1 || source_variable || yes == b || no == b {
             continue;
         }
-        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new(), passed: Default::default() };
+        let shape = Func { addr: func.addr, word: func.word, blocks: Vec::new(), vars: func.vars.clone(), bottom: func.bottom, starts: func.starts.clone(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: func.loose, methods: BTreeSet::new(), caught: Vec::new(), passed: Default::default() };
         for p in 0..func.blocks.len() {
             if !matches!(func.blocks[p].term, Term::Jump(t) if t == b) {
                 continue;

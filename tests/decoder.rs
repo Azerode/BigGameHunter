@@ -17,6 +17,36 @@ fn x86_lengths_match_objdump() {
     compare(false);
 }
 
+/// The instructions of newer processors, which the C library uses little.
+#[test]
+fn recent_names_match_objdump() {
+    let Some(cc) = common::compiler().filter(|_| cfg!(all(unix, target_arch = "x86_64")) && common::installed("objdump")) else {
+        eprintln!("skipped: no objdump");
+        return;
+    };
+    // Objdump has a name for each number of these, which are a detail of the C.
+    let other = |name: &str| name.starts_with("vcmp") || name.starts_with("pclmul");
+    let (mut total, mut wrong) = (0, Vec::new());
+    for (source, flags) in [("sse4.c", "-msse4.2"), ("avx2.c", "-march=haswell"), ("bits.c", "-march=haswell"), ("ciphers.c", "-march=goldmont")] {
+        let file = common::scratch("decoder-recent").join(source).with_extension("o");
+        common::compile(cc, &["-O2", "-c", flags], &common::packed(source), &file).unwrap();
+        let dump = Command::new("objdump").args(["-d", "-M", "intel", "--insn-width=16", "-j", ".text"]).arg(&file).output();
+        for line in String::from_utf8_lossy(&dump.unwrap().stdout).lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let [_, bytes, text] = parts[..] else { continue };
+            let bytes: Vec<u8> = bytes.split_whitespace().filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+            let Some(name) = text.split_whitespace().next().filter(|n| n.starts_with(['v', 'p', 'a', 's']) && !other(n)) else { continue };
+            total += 1;
+            let ours = decode(&bytes, 0, true).map(|i| (i.len as usize, i.to_string()));
+            if !ours.as_ref().is_some_and(|(n, t)| *n == bytes.len() && t.split(' ').next() == Some(name)) {
+                wrong.push(format!("{line}  ->  {ours:?}"));
+            }
+        }
+    }
+    assert!(total > 300, "only {total} instructions compared");
+    assert!(wrong.is_empty(), "{} of {total} differ:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+}
+
 /// Every instruction has four bytes here, so the names are compared.
 #[test]
 fn arm64_names_match_objdump() {

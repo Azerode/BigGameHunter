@@ -1,12 +1,14 @@
 //! Writes C source files.
 
 use super::ir::*;
+use super::helpers::HELPERS;
 use super::joined::{Joined, Places, Target};
 use super::signature::Place;
 use super::links::{self, mark, Callback, Called, Link};
 use super::phrases::ERRORS;
 use crate::packs::Phrase;
 use crate::progress;
+use super::syscalls::{request, REQUEST};
 use super::structure::{structure, Catch, Node};
 use super::types::{element_of, infer_all, split, Shared, Typed};
 use super::{Alone, Body, Context, Hidden};
@@ -272,49 +274,22 @@ struct Global {
     library: bool,
 }
 
-/// Helper functions that the output may need.
 /// Lets a compiler accept pointers to functions that are not declared as the
 /// functions themselves.
 const POINTERS: &str = "pointers";
 
-const HELPERS: &[(&str, &str)] = &[
-    ("text", "// A text: its address and its length.\n#define text(p, n) (struct string){p, n}"),
-    ("list", "// A list that is full: its address, and how many values it has.\n#define list(p, n) (struct slice){p, n, n}"),
-    ("try", "// C has no exceptions: this only lets a compiler read the code. Nothing is caught.\n#define try if (1)\n#define catch(...) else if (0)"),
-    ("throw", "// Stops the program there.\n#define throw while (1)"),
-    ("new", "// Makes an object: takes memory for it, then calls its constructor.\n#define new"),
-    ("delete", "// Destroys an object, then gives its memory back.\n#define delete (void)"),
-    ("bgh_rol8", "static inline uint8_t bgh_rol8(uint8_t x, int n) { n &= 7; return x << n | x >> (-n & 7); }"),
-    ("bgh_rol16", "static inline uint16_t bgh_rol16(uint16_t x, int n) { n &= 15; return x << n | x >> (-n & 15); }"),
-    ("bgh_rol32", "static inline uint32_t bgh_rol32(uint32_t x, int n) { return x << (n & 31) | x >> (-n & 31); }"),
-    ("bgh_rol64", "static inline uint64_t bgh_rol64(uint64_t x, int n) { return x << (n & 63) | x >> (-n & 63); }"),
-    ("bgh_ror8", "static inline uint8_t bgh_ror8(uint8_t x, int n) { n &= 7; return x >> n | x << (-n & 7); }"),
-    ("bgh_ror16", "static inline uint16_t bgh_ror16(uint16_t x, int n) { n &= 15; return x >> n | x << (-n & 15); }"),
-    ("bgh_ror32", "static inline uint32_t bgh_ror32(uint32_t x, int n) { return x >> (n & 31) | x << (-n & 31); }"),
-    ("bgh_ror64", "static inline uint64_t bgh_ror64(uint64_t x, int n) { return x >> (n & 63) | x << (-n & 63); }"),
-    ("bgh_clz32", "static inline int bgh_clz32(uint32_t x) { return x ? __builtin_clz(x) : 32; }"),
-    ("bgh_clz64", "static inline int bgh_clz64(uint64_t x) { return x ? __builtin_clzll(x) : 64; }"),
-    ("bgh_ctz32", "static inline int bgh_ctz32(uint32_t x) { return x ? __builtin_ctz(x) : 32; }"),
-    ("bgh_ctz64", "static inline int bgh_ctz64(uint64_t x) { return x ? __builtin_ctzll(x) : 64; }"),
-    ("bgh_reverse_bits32", "static inline uint32_t bgh_reverse_bits32(uint32_t x) { uint32_t y = 0; for (int i = 0; i < 32; i++) y |= (x >> i & 1) << (31 - i); return y; }"),
-    ("bgh_reverse_bits64", "static inline uint64_t bgh_reverse_bits64(uint64_t x) { uint64_t y = 0; for (int i = 0; i < 64; i++) y |= (x >> i & 1) << (63 - i); return y; }"),
-    ("bgh_signs", "static inline int bgh_signs(uint64_t low, uint64_t high) { int n = 0; for (int i = 0; i < 8; i++) n |= (low >> (8 * i + 7) & 1) << i | (high >> (8 * i + 7) & 1) << (i + 8); return n; }"),
-    ("bgh_float_bits", "static inline uint32_t bgh_float_bits(float x) { uint32_t n; memcpy(&n, &x, 4); return n; }"),
-    ("bgh_double_bits", "static inline uint64_t bgh_double_bits(double x) { uint64_t n; memcpy(&n, &x, 8); return n; }"),
-    ("bgh_bits_float", "static inline float bgh_bits_float(uint32_t n) { float x; memcpy(&x, &n, 4); return x; }"),
-    ("bgh_bits_double", "static inline double bgh_bits_double(uint64_t n) { double x; memcpy(&x, &n, 8); return x; }"),
-    ("bgh_fstatus", "static inline unsigned bgh_fstatus(double x, double y) { return x < y ? 0x100 : x == y ? 0x4000 : x > y ? 0 : 0x4500; }"),
-    ("bgh_trap", "// Stops the program: the compiler knows that this place is never reached, or that\n// the program cannot go on.\nstatic inline void bgh_trap(void) { __builtin_trap(); }"),
-    ("bgh_fill16", "static inline void bgh_fill16(void *p, uint16_t x, size_t bytes) { for (size_t i = 0; i < bytes / 2; i++) ((uint16_t *)p)[i] = x; }"),
-    ("bgh_fill32", "static inline void bgh_fill32(void *p, uint32_t x, size_t bytes) { for (size_t i = 0; i < bytes / 4; i++) ((uint32_t *)p)[i] = x; }"),
-    ("bgh_fill64", "static inline void bgh_fill64(void *p, uint64_t x, size_t bytes) { for (size_t i = 0; i < bytes / 8; i++) ((uint64_t *)p)[i] = x; }"),
-];
 
 impl Files<'_> {
     fn helper(&self, name: &'static str) -> &'static str {
         self.helpers.borrow_mut().insert(name);
         if name.contains("bits") {
             self.header("string.h");
+        }
+        if HELPERS.iter().any(|h| h.0 == name && h.1.contains("_mm_")) {
+            self.header("immintrin.h");
+        }
+        if name == "bgh_cpuid" {
+            self.header("cpuid.h");
         }
         name
     }
@@ -1733,6 +1708,35 @@ impl Printer<'_> {
         }
     }
 
+    /// What the program asks Linux, with the name that its headers give.
+    fn request(&self, c: &Call) -> Text {
+        ["sys/syscall.h", "unistd.h", "errno.h"].into_iter().for_each(|h| self.files.header(h));
+        let known = c.args.first().and_then(Expr::as_const).and_then(|n| request(&self.files.cx.program.image, n));
+        let values = c.args.iter().enumerate().map(|(i, a)| match known {
+            Some((name, _)) if i == 0 => format!("SYS_{name}"),
+            _ => self.exact(a).s,
+        });
+        let values: Vec<String> = values.collect();
+        Text::new(format!("{REQUEST}({})", values.join(", ")), POSTFIX, int(c.size, true))
+    }
+
+    /// A calculation that has no operator in C.
+    fn calculation(&self, name: &'static str, c: &Call) -> Text {
+        if HELPERS.iter().any(|h| h.0 == name) {
+            self.files.helper(name);
+        } else {
+            self.files.header("math.h");
+        }
+        let size = |e: &Expr| self.body.func.size_of(e);
+        let value = |e: &Expr| if self.body.func_is_float(e) { self.exact(e).s } else { self.typed_int(e, size(e), false).s };
+        if name == REQUEST {
+            return self.request(c);
+        }
+        let values: Vec<String> = c.args.iter().map(value).collect();
+        let result = if c.float { CType::Float(c.size) } else { int(c.size, false) };
+        Text::new(format!("{name}({})", values.join(", ")), POSTFIX, result)
+    }
+
     fn call(&self, c: &Call) -> Text {
         let program = self.files.cx.program;
         let library = |name: &str| self.files.cx.library(name).and_then(|s| s.prototype);
@@ -1756,6 +1760,7 @@ impl Printer<'_> {
                 return self.member(c, name, *action);
             }
             Callee::Same => return Text { t: c.result.clone().unwrap_or(self.address_int()), ..self.exact(&c.args[0]) },
+            Callee::Value(name) => return self.calculation(name, c),
             Callee::Throw { what, maker } => return self.throw(c, what.as_deref(), maker.as_deref()),
             Callee::New(class) => return self.new_object(c, class),
             Callee::Delete => {
@@ -3350,7 +3355,7 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node], place
                 Callee::Import(name) => {
                     taken.insert(crate::model::shown(files.cx.program.pack, name));
                 }
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => {}
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Value(_) | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => {}
             },
             _ => {}
         })

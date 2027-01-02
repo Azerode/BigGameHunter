@@ -6,9 +6,10 @@
 
 use super::ir::*;
 use super::lift::Lifter;
+use super::recent::float_test;
 use crate::x64::{Insn, Mem, Operand, RegClass};
 
-fn register(o: &Operand) -> Option<usize> {
+pub(super) fn register(o: &Operand) -> Option<usize> {
     match o {
         Operand::Reg(r) if r.class == RegClass::Vector => Some(r.num as usize),
         _ => None,
@@ -78,7 +79,7 @@ impl Lifter<'_> {
 
     pub(super) fn lane(&self, n: usize, i: u8, size: u8) -> Expr {
         let offset = i * size;
-        let half = Expr::Var(if offset < 8 { VECTOR + n } else { VECTOR_HIGH + n });
+        let half = self.half(n, offset >= 8);
         let shift = u64::from(offset % 8) * 8;
         let shifted = if shift == 0 { half } else { Expr::bin(Bin::Shr, 8, half, Expr::int(shift, 8)) };
         Expr::cast(Cast::Trunc, 8, size, shifted)
@@ -176,7 +177,7 @@ impl Lifter<'_> {
                 Some(by) => old.into_iter().map(|e| Expr::bin(op, size, e, Expr::int(by.min(width - 1), size))).collect(),
                 // The usual counts are below the lane size; others give zero.
                 None if op != Bin::Sar => {
-                    let count = Expr::Var(VECTOR + register(&y)?);
+                    let count = self.vector_bits(&y, 8);
                     let count = self.temp(count);
                     let small = Expr::bin(Bin::ULt, 8, count.clone(), Expr::int(width, 8));
                     let by = Expr::cast(Cast::Trunc, 8, size, count);
@@ -186,7 +187,15 @@ impl Lifter<'_> {
                         .map(|e| Expr::Select(Box::new(small.clone()), Box::new(shifted(e)), zero(), size))
                         .collect()
                 }
-                None => return None,
+                // And others repeat the sign.
+                None => {
+                    let count = self.vector_bits(&y, 8);
+                    let count = self.temp(count);
+                    let small = Expr::bin(Bin::ULt, 8, count.clone(), Expr::int(width, 8));
+                    let by = Expr::Select(Box::new(small), Box::new(Expr::cast(Cast::Trunc, 8, size, count)), Box::new(Expr::int(width - 1, size)), size);
+                    let by = self.temp(by);
+                    old.into_iter().map(|e| Expr::bin(op, size, e, by.clone())).collect()
+                }
             };
             self.set_lanes(n, size, new);
             return Some(());
@@ -247,8 +256,8 @@ impl Lifter<'_> {
                 let pairs = (first..first + half).flat_map(|i| [a[i].clone(), b[i].clone()]);
                 Some((size, pairs.collect()))
             }
-            "packsswb" | "packssdw" | "packuswb" => {
-                let from = if name == "packssdw" { 4 } else { 2 };
+            "packsswb" | "packssdw" | "packuswb" | "packusdw" => {
+                let from = if name.ends_with("dw") { 4 } else { 2 };
                 let mut all = self.lanes(&x, from)?;
                 all.extend(self.lanes(&y, from)?);
                 let signed = name.starts_with("packss");
@@ -332,7 +341,9 @@ impl Lifter<'_> {
 
     fn lane_by_lane(&mut self, n: usize, i: &Insn, x: &Operand, y: &Operand, imm: Option<u64>) -> Option<()> {
         let name = i.name;
-        if let Some(op) = name.strip_suffix("ps").or(name.strip_suffix("pd")).or(name.strip_suffix("ss")).or(name.strip_suffix("sd")) {
+        let real = Some(name).filter(|n| !n.starts_with('p'));
+        let end = |letters: &str| real.and_then(|n| n.strip_suffix(letters));
+        if let Some(op) = end("ps").or(end("pd")).or(end("ss")).or(end("sd")) {
             let size = if name.ends_with('s') { 4 } else { 8 };
             let scalar = name.as_bytes()[name.len() - 2] == b's';
             let kind = match op {
@@ -354,15 +365,7 @@ impl Lifter<'_> {
                     Some(kind) => bits(Expr::bin(kind, size, a, b), size),
                     None if op == "sqrt" => bits(Expr::un(Un::FSqrt, size, b), size),
                     None => {
-                        let by = imm?;
-                        let test = match by & 3 {
-                            0 => Bin::FEq,
-                            1 => Bin::FLt,
-                            2 => Bin::FLe,
-                            _ => Bin::FUnordered,
-                        };
-                        let holds = Expr::bin(test, size, a, b);
-                        mask_of(if by & 4 == 0 { holds } else { Expr::un(Un::LogNot, 1, holds) }, size)
+                        mask_of(float_test(imm?, size, a, b), size)
                     }
                 });
             }

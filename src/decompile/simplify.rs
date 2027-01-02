@@ -1,6 +1,7 @@
 //! Algebraic simplification of expressions. Every rule keeps the exact value.
 
 use super::ir::*;
+use super::recent::known_value;
 use super::stackargs::{after, join};
 use super::x87::status_test;
 use crate::ctype::CType;
@@ -21,6 +22,7 @@ fn step(e: &mut Expr, f: &Func) -> bool {
         Expr::Cast(kind, from, to, a) => cast(*kind, *from, *to, a, f),
         Expr::Cond(code, flags) => condition(*code, flags).or_else(|| status_test(e)),
         Expr::Select(c, a, b, size) => select(c, a, b, *size),
+        Expr::Call(c) => known_value(c),
         _ => None,
     };
     match new {
@@ -859,11 +861,16 @@ fn rejoined(high: &Expr, low: &Expr, f: &Func) -> Option<Expr> {
         (Expr::Bin(Bin::Sar, 4, x, by), low) if by.is_const(31) && x.same_value(low) => {
             Some(Expr::cast(Cast::Sext, 4, 8, low.clone()))
         }
-        (Expr::Load { addr: h, size: 4, .. }, Expr::Load { addr: l, size: 4, .. }) if after(l, h) => {
+        (Expr::Load { addr: h, size: 4, .. }, Expr::Load { addr: l, size: 4, .. }) if after(l, h) && !crosses(l, f) => {
             Some(Expr::load((**l).clone(), 8))
         }
         _ => None,
     }
+}
+
+/// Whether the 8 bytes at an address belong to two variables of the stack.
+fn crosses(addr: &Expr, f: &Func) -> bool {
+    matches!(addr, Expr::Stack(k) if f.starts.range(k + 1..k + 8).next().is_some())
 }
 
 /// `size` bytes of a value, `offset` bits from its low end, when they can be
@@ -1168,6 +1175,12 @@ fn condition(code: u8, flags: &Expr) -> Option<Expr> {
         }
         FlagOp::UnsignedMul | FlagOp::SignedMul => None,
         FlagOp::ArmAdd | FlagOp::ArmLogic | FlagOp::ArmFloat => None,
+        FlagOp::Zeros => match code {
+            2 => compare(Bin::Eq, b, &zero),
+            6 => Some(Expr::bin(Bin::LogOr, 1, compare(Bin::Eq, a, &zero)?, compare(Bin::Eq, b, &zero)?)),
+            4 => compare(Bin::Eq, a, &zero),
+            _ => None,
+        },
         FlagOp::Bit => (code == 2).then(|| compare(Bin::Ne, r, &zero)).flatten(),
     }
     .or(Some(Expr::Unknown(1, 0)))
@@ -1233,7 +1246,7 @@ mod tests {
 
     fn func() -> Func {
         let var = Var { size: 4, float: false, origin: Origin::Temp, param: None, source: None };
-        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4], named: Default::default(), widths: Default::default(), inputs: Default::default(), maps: Vec::new(), loose: false, methods: Default::default(), caught: Vec::new(), passed: Default::default() }
+        Func { addr: 0, word: 8, blocks: Vec::new(), vars: vec![var; 4], bottom: 0, starts: Default::default(), named: Default::default(), widths: Default::default(), inputs: Default::default(), maps: Vec::new(), loose: false, methods: Default::default(), caught: Vec::new(), passed: Default::default() }
     }
 
     fn check(mut e: Expr, expected: Expr) {

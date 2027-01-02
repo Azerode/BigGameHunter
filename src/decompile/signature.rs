@@ -1,6 +1,7 @@
 //! What is known about how each function is called.
 
 use super::ir::*;
+use super::recent::UPPER;
 use crate::ctype::{CType, Prototype};
 use crate::image::{Abi, Held, Image, Received, Returned};
 use crate::objects::{is_variant, VARIANT_SIZE};
@@ -107,7 +108,7 @@ pub fn float_registers(abi: Abi) -> std::ops::Range<usize> {
 /// Registers a call may change.
 pub fn clobbered(abi: Abi) -> Vec<usize> {
     if let Abi::Own(c) = abi {
-        let vectors = if c.arm64 { 32 } else { 16 };
+        let vectors = 32;
         let all = (0..VECTOR + vectors).chain(VECTOR_HIGH..VECTOR_HIGH + vectors).chain([FLAGS]);
         // There are 16 general registers on x64.
         return all.filter(|r| !c.kept.contains(r) && (c.arm64 || !(16..VECTOR).contains(r))).collect();
@@ -129,6 +130,11 @@ pub fn clobbered(abi: Abi) -> Vec<usize> {
     // Functions keep the lower half of registers 8 to 15 on ARM64.
     let kept = |r: &usize| abi.is_arm64() && (VECTOR + 8..VECTOR + 16).contains(r);
     out.extend((0..vectors).flat_map(|n| [VECTOR + n, VECTOR_HIGH + n]).filter(|r| !kept(r)));
+    // No function keeps the upper half of the registers of 32 bytes.
+    if !abi.is_arm64() {
+        let count = if abi == Abi::X86 { 8 } else { 16 };
+        out.extend((0..count).map(|n| n + UPPER).flat_map(|n| [VECTOR + n, VECTOR_HIGH + n]));
+    }
     out.push(FLAGS);
     out
 }

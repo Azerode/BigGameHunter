@@ -6,6 +6,7 @@
 use super::arm64::select;
 use super::ir::*;
 use super::pairs::{high_half, Half};
+use super::recent::UPPER;
 use crate::image::{Arch, Format, Image};
 use crate::x64::*;
 use std::collections::BTreeMap;
@@ -37,6 +38,11 @@ pub struct Lifter<'a> {
     /// ARM64 register whose bytes hold counts of bits, and the two halves
     /// that were counted.
     pub(super) counted: Option<(u8, Expr, Expr)>,
+    /// What a vector register held before the current instruction, by halves.
+    pub(super) before: Vec<Expr>,
+    /// The function is for a processor where `tzcnt` is not another name for
+    /// `bsf`: it gives the size of the number for zero.
+    pub counts_zero: bool,
     /// The next instructions test whether a value is below another.
     pub compares: bool,
 }
@@ -80,6 +86,8 @@ impl<'a> Lifter<'a> {
             half: None,
             negated: None,
             counted: None,
+            before: Vec::new(),
+            counts_zero: false,
             compares: false,
         }
     }
@@ -281,6 +289,10 @@ impl<'a> Lifter<'a> {
                 RegClass::Vector => {
                     self.set(VECTOR + n, Expr::Unknown(8, 0));
                     self.set(VECTOR_HIGH + n, Expr::Unknown(8, 0));
+                    if i.name == "avx" || i.vex.is_some() {
+                        self.set(VECTOR + UPPER + n, Expr::Unknown(8, 0));
+                        self.set(VECTOR_HIGH + UPPER + n, Expr::Unknown(8, 0));
+                    }
                 }
                 _ => {}
             }
@@ -547,7 +559,18 @@ impl<'a> Lifter<'a> {
                     _ => Un::TrailingZeros,
                 };
                 let a = self.temp(a);
-                self.write(&op(0), Expr::un(kind, size, a.clone()));
+                let value = match i.name {
+                    // Shown with the function that accepts zero.
+                    "tzcnt" if self.counts_zero => Expr::un(Un::LeadingZeros, size, Expr::un(Un::ReverseBits, size, a.clone())),
+                    _ => Expr::un(kind, size, a.clone()),
+                };
+                if i.name == "tzcnt" && self.counts_zero {
+                    let count = self.temp(value);
+                    self.write(&op(0), count.clone());
+                    self.flags(FlagOp::Zeros, size, count, a, Expr::int(0, size));
+                    return Flow::Next;
+                }
+                self.write(&op(0), value);
                 self.flags(FlagOp::Logic, size, a.clone(), a.clone(), a);
             }
             "xadd" if matches!(op(1), Operand::Reg(_)) => {
@@ -604,11 +627,12 @@ impl<'a> Lifter<'a> {
                 return Flow::Call(None, Some(e));
             }
             "ret" => return Flow::Return,
-            "ud2" => {
+            // Only the system can use `hlt`, so a program that has it wants to stop.
+            "ud2" | "hlt" => {
                 self.intrinsic("bgh_trap", Vec::new());
                 return Flow::Stop;
             }
-            "hlt" | "int3" => {
+            "int3" => {
                 self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
                 return Flow::Stop;
             }
@@ -619,7 +643,8 @@ impl<'a> Lifter<'a> {
             },
             name if name.starts_with('f') && self.x87(i) => {}
             _ => {
-                if !self.vector(i) && !self.packed(i) {
+                let old = i.vex.is_none() && (self.vector(i) || self.packed(i));
+                if !old && !self.recent(i) {
                     self.untranslated(i);
                 }
             }
@@ -743,7 +768,7 @@ impl<'a> Lifter<'a> {
     pub(super) fn vector_bits(&mut self, o: &Operand, size: u8) -> Expr {
         match o {
             Operand::Reg(r) if r.class == RegClass::Vector => {
-                Expr::cast(Cast::Trunc, 8, size, Expr::Var(VECTOR + r.num as usize))
+                Expr::cast(Cast::Trunc, 8, size, self.half(r.num.into(), false))
             }
             Operand::Mem(m) => self.read(&Operand::Mem(Mem { size, ..*m }), size),
             _ => self.read(o, size),
@@ -767,7 +792,7 @@ impl<'a> Lifter<'a> {
         match o {
             Operand::Reg(r) if r.class == RegClass::Vector => {
                 let n = r.num as usize;
-                Some((Expr::Var(VECTOR + n), Expr::Var(VECTOR_HIGH + n)))
+                Some((self.half(n, false), self.half(n, true)))
             }
             Operand::Mem(m) if m.segment.is_none() => {
                 let a = self.address(m);
@@ -779,7 +804,7 @@ impl<'a> Lifter<'a> {
     }
 
     /// Returns false when the instruction is not supported.
-    fn vector(&mut self, i: &Insn) -> bool {
+    pub(super) fn vector(&mut self, i: &Insn) -> bool {
         let (Some(&x), Some(&y)) = (i.operands.first(), i.operands.get(1)) else { return false };
         let xmm = |o: &Operand| match o {
             Operand::Reg(r) if r.class == RegClass::Vector => Some(r.num as usize),
@@ -815,7 +840,7 @@ impl<'a> Lifter<'a> {
                     }
                 }
             }
-            "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu" | "lddqu" | "movntps" | "movntdq" => {
+            "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu" | "lddqu" | "movntdqa" | "movntps" | "movntpd" | "movntdq" => {
                 let Some((low, high)) = self.halves(&y) else { return false };
                 match x {
                     Operand::Mem(m) => {

@@ -287,6 +287,8 @@ fn read_after(cx: &Context, source: &Function, from: u64, registers: &[usize]) -
         let constant = match (i.name, &i.operands[..]) {
             ("or", [Operand::Reg(r), Operand::Imm(n)]) if *n as u32 == u32::MAX => Some(r),
             ("sbb" | "sub" | "xor" | "pxor" | "xorps" | "xorpd", [Operand::Reg(r), Operand::Reg(by)]) if r == by => Some(r),
+            ("pxor" | "xorps" | "xorpd", [_, Operand::Reg(r), Operand::Reg(by)]) if r == by => Some(r),
+            (name, [_, Operand::Reg(r), _]) if i.vex.is_some() && name.starts_with("cvtsi2s") => Some(r),
             (name, [Operand::Reg(r), _, ..]) if r.class == RegClass::Vector && ["pinsr", "cvtsi2s"].iter().any(|n| name.starts_with(n)) => Some(r),
             _ => None,
         };
