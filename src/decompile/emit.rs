@@ -1203,6 +1203,7 @@ impl Printer<'_> {
             },
             Expr::Un(op, size, a) => self.unary(*op, *size, a),
             Expr::Bin(op, size, a, b) => self.operation(e, *op, *size, a, b),
+            Expr::Cast(Cast::BitsToFloat, _, size, x) if matches!(**x, Expr::Unknown(..)) => self.doubt(*size),
             Expr::Cast(kind, from, to, x) => self.conversion(*kind, *from, *to, x),
             Expr::Select(c, a, b, size) => {
                 let c = self.condition(c);

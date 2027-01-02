@@ -14,6 +14,48 @@ fn takes_floats(e: &Expr) -> bool {
     }
 }
 
+/// The variables that join values of several ways, and that the code reads. The
+/// register for these results is always there, so many say nothing. `returned`
+/// tells that the function gives back what the register has.
+fn joined_and_read(func: &Func, returned: bool) -> BTreeSet<VarId> {
+    let mut read: BTreeSet<VarId> = BTreeSet::new();
+    let mut look = |e: &Expr| {
+        e.visit(&mut |e| {
+            if let Expr::Var(v) = e {
+                read.insert(*v);
+            }
+        })
+    };
+    for b in &func.blocks {
+        b.stmts.iter().flat_map(|s| s.exprs()).for_each(&mut look);
+        let returns = matches!(b.term, Term::Return(_));
+        b.term.exprs().into_iter().filter(|e| returned || !returns || !is_passed(e)).for_each(&mut look);
+    }
+    let phis: Vec<&Phi> = func.blocks.iter().flat_map(|b| &b.phis).collect();
+    let mut waiting: Vec<VarId> = phis.iter().map(|p| p.var).filter(|v| read.contains(v)).collect();
+    let mut out: BTreeSet<VarId> = waiting.iter().copied().collect();
+    let by_var: BTreeMap<VarId, &Phi> = phis.into_iter().map(|p| (p.var, p)).collect();
+    while let Some(v) = waiting.pop() {
+        for (_, e) in &by_var[&v].args {
+            if let Expr::Var(w) = e {
+                if by_var.contains_key(w) && out.insert(*w) {
+                    waiting.push(*w);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a value is only passed on.
+fn is_passed(e: &Expr) -> bool {
+    match e {
+        Expr::Var(_) | Expr::Unknown(..) => true,
+        Expr::Cast(_, _, _, x) => is_passed(x),
+        _ => false,
+    }
+}
+
 /// Calls something with each place where the code reads what a call left in the
 /// register, and with whether it reads a number there.
 fn look(e: &mut Expr, float: bool, found: &mut dyn FnMut(&mut Expr, bool)) {
@@ -33,9 +75,12 @@ fn is_left(e: &Expr) -> bool {
     }
 }
 
-fn look_everywhere(func: &mut Func, found: &mut dyn FnMut(&mut Expr, bool)) {
+fn look_everywhere(func: &mut Func, joined: &BTreeSet<VarId>, returned: bool, found: &mut dyn FnMut(&mut Expr, bool)) {
     let vars = &func.vars;
     for b in &mut func.blocks {
+        for p in b.phis.iter_mut().filter(|p| joined.contains(&p.var)) {
+            p.args.iter_mut().for_each(|a| look(&mut a.1, vars[p.var].float, found));
+        }
         for s in &mut b.stmts {
             match s {
                 Stmt::Assign(v, e, _) => look(e, vars[*v].float, found),
@@ -48,16 +93,17 @@ fn look_everywhere(func: &mut Func, found: &mut dyn FnMut(&mut Expr, bool)) {
             }
         }
         // The register is always there when a function returns: only what the code
-        // computes from it counts.
+        // computes from it counts, unless it is known to be the result.
         let returns = matches!(b.term, Term::Return(_));
-        for e in b.term.exprs_mut().into_iter().filter(|e| !returns || !is_left(e)) {
+        for e in b.term.exprs_mut().into_iter().filter(|e| returned || !returns || !is_left(e)) {
             look(e, false, found);
         }
     }
 }
 
-/// Gives their type to these calls.
-pub fn settle(func: &mut Func) {
+/// Gives their type to these calls. `returned` tells that the function itself
+/// returns such a number.
+pub fn settle(func: &mut Func, returned: bool) {
     // The register for whole numbers is always there too when a function returns.
     let mut uses = func.use_counts();
     for b in &func.blocks {
@@ -70,8 +116,9 @@ pub fn settle(func: &mut Func) {
             })
         });
     }
+    let joined = joined_and_read(func, returned);
     let mut sizes: BTreeMap<u64, u8> = BTreeMap::new();
-    look_everywhere(func, &mut |e, _| {
+    look_everywhere(func, &joined, returned, &mut |e, _| {
         if let Expr::Unknown(size, site) = e {
             sizes.entry(*site).and_modify(|s| *s = (*s).max(*size)).or_insert(*size);
         }
@@ -127,7 +174,7 @@ pub fn settle(func: &mut Func) {
             values.iter_mut().take(1).for_each(|e| e.visit_mut(nothing));
         }
     }
-    look_everywhere(func, &mut |e, float| {
+    look_everywhere(func, &joined, returned, &mut |e, float| {
         let Expr::Unknown(read, site) = e else { return };
         let Some((v, size)) = results.get(site).copied() else { return };
         let read = *read;

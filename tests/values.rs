@@ -238,6 +238,23 @@ fn calls_through_pointers_keep_their_arguments() {
 }
 
 #[test]
+fn calls_through_pointers_keep_their_floating_point_results() {
+    let (sse, x87) = (&["-O2"][..], &["-O2", "-m32"][..]);
+    for (cc, flags) in [("gcc", sse), ("clang", sse), ("aarch64-linux-gnu-gcc", sse), ("gcc", x87), ("clang", x87)] {
+        if cfg!(windows) || !common::installed(cc) || flags == x87 && !common::makes_x86(cc) {
+            eprintln!("skipped: no {cc} here");
+            continue;
+        }
+        let program = common::scratch(&format!("values-results-{cc}{}", flags.concat())).join("hooks");
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/hooks.c");
+        common::compile(cc, flags, &file, &program).unwrap();
+        let (_, code) = decompile(&program);
+        contains(&code, &["double either(", "double last(", " = func1(a1);", "return func1(a1);"]);
+        assert!(!code.contains("unknown value") && !code.contains("_bits("), "{cc} {flags:?}: {code}");
+    }
+}
+
+#[test]
 fn calls_through_pointers_take_their_arguments_from_the_stack() {
     let run = |cc: &str, flags: &[&str], wanted: &[&str]| {
         let program = common::scratch(&format!("values-methods-{cc}{}", flags.concat())).join("methods.exe");

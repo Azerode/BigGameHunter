@@ -1038,7 +1038,7 @@ fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, retu
     let exact = abi.own().is_some() || !cx.program.image.told.returned.is_empty();
     let in_place = cx.program.image.told.pairs;
     drop_guessed_arguments(&mut func, &passed_on, exact, in_place);
-    reals::settle(&mut func);
+    reals::settle(&mut func, matches!(returns, Some(Returns::Float(_))));
     tries::known_methods(cx, &mut func);
     optimize::optimize(&mut func, &cx.program.image);
     // Loops hide some of them until the values around them are gone.

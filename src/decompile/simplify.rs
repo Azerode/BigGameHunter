@@ -1009,7 +1009,8 @@ fn cast(kind: Cast, from: u8, to: u8, a: &Expr, f: &Func) -> Option<Expr> {
         (Zext | Trunc, Expr::Const(v, _)) => Some(Expr::int(*v, to)),
         (Sext, Expr::Const(v, _)) => Some(Expr::int(sign_extend(*v, from) as u64, to)),
         (Zext | Sext | Trunc, Expr::Unknown(_, tag)) => Some(Expr::Unknown(to, *tag)),
-        (BitsToFloat, Expr::Unknown(_, tag)) => Some(Expr::Unknown(to, *tag)),
+        // What a call left can still become its result, as a number.
+        (BitsToFloat, Expr::Unknown(_, tag)) if *tag == 0 || a.is_unset() => Some(Expr::Unknown(to, *tag)),
         (BitsToFloat, Expr::Const(v, _)) => {
             Some(Expr::Float(if to == 4 { f64::from(f32::from_bits(*v as u32)) } else { f64::from_bits(*v) }, to))
         }
