@@ -381,6 +381,9 @@ impl Builder<'_> {
         let mut exits: Vec<BlockId> = body.iter().filter_map(|&b| outside(b)).collect();
         exits.sort_by_key(|&t| self.dom.position[t]);
         exits.retain(|&t| self.is_plain_return(t).is_none());
+        // No `break` of a `switch` leaves the loop, so a case that returns stays there.
+        let in_case = |t: BlockId| self.forward[t] == 1 && body.iter().any(|&b| matches!(self.func.blocks[b].term, Term::Switch(..)) && self.func.blocks[b].term.targets().contains(&t));
+        exits.retain(|&t| !(matches!(self.func.blocks[t].term, Term::Return(_)) && in_case(t)));
         let count = |t: BlockId| exits.iter().filter(|&&x| x == t).count();
         exits.iter().copied().max_by_key(|&t| (count(t), self.dom.position[t]))
     }

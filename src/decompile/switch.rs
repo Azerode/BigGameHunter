@@ -7,7 +7,7 @@ use crate::arm64::{self, Op, Source};
 use crate::image::{Abi, Image};
 use crate::model::{CaseMap, Function, SwitchTable};
 use crate::machine::RegClass;
-use crate::x64::{Insn, Operand, RSP};
+use crate::x64::{Insn, Mem, Operand, RSP};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CASES: u64 = 4096;
@@ -17,8 +17,10 @@ fn compared(i: &Insn) -> Option<u64> {
     if let (true, Op::AddSub { sub: true, flags: true, b: Source::Imm(v), .. }) = (i.word != 0, arm64::decode(i.word, i.addr)) {
         return Some(v);
     }
-    match i.operands.get(1) {
-        Some(Operand::Imm(v)) if *v >= 0 => Some(*v as u64),
+    match i.operands[..] {
+        // The constants of small comparisons are read with their sign.
+        [Operand::Reg(r), Operand::Imm(v)] if r.size < 8 => Some(v as u64 & mask(r.size)),
+        [_, Operand::Imm(v)] if v >= 0 => Some(v as u64),
         _ => None,
     }
 }
@@ -62,10 +64,47 @@ fn checked(code: &BTreeMap<u64, Insn>, guard: &Insn, start: u64) -> (Vec<Insn>, 
     (before, count.filter(|c| (1..=MAX_CASES).contains(c)))
 }
 
+/// How many values a number can have from its smallest one, when the check before
+/// a jump only leaves those: the index then starts from that one.
+fn above(before: &[Insn], guard: &Insn, start: u64, index: &Expr) -> Option<u64> {
+    let compare = before.iter().find(|i| i.name == "cmp")?;
+    let Some(Operand::Reg(r)) = compare.operands.first().filter(|_| compare.word == 0) else { return None };
+    let limit = compared(compare).filter(|_| r.size < 8)?;
+    let smallest = match (guard.cond?, guard.target() == Some(start)) {
+        (2, false) | (3, true) => limit,
+        (6, false) | (7, true) => limit + 1,
+        _ => return None,
+    };
+    let count = (mask(r.size) + 1).checked_sub(smallest).filter(|c| (1..=MAX_CASES).contains(c))?;
+    index.any(&mut |e| matches!(e, Expr::Bin(Bin::Add, _, _, c) if c.as_const().is_some_and(|c| c & mask(r.size) == count)) || matches!(e, Expr::Bin(Bin::Sub, _, _, c) if c.is_const(smallest))).then_some(count)
+}
+
+/// What an indirect jump does.
+pub enum Jump {
+    /// It goes on in the function, at one of these places.
+    Table(SwitchTable),
+    /// It reads a table too, but nothing tells its size.
+    Lost,
+    /// It can be a call in tail position.
+    Other,
+}
+
+/// Finds where an indirect jump leads.
+pub fn read(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> bool) -> Jump {
+    let mut distances = false;
+    match find_table(image, f, at, inside, &mut distances) {
+        Some(table) => Jump::Table(table),
+        None if distances => Jump::Lost,
+        None => Jump::Other,
+    }
+}
+
 /// Finds the table of a jump. The compiler leaves out the check of the index
 /// when it knows that all its values are in the table: then `inside` tells what
 /// can be a target, and the table ends before something else starts.
-pub fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> bool) -> Option<SwitchTable> {
+/// `distances` tells whether the jump adds a distance from a table to a fixed
+/// address, which no call through a pointer does.
+fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> bool, distances: &mut bool) -> Option<SwitchTable> {
     let code = &f.code;
     // Walk back over the instructions that lead here in a straight line, to
     // the comparison that limits the index.
@@ -88,9 +127,6 @@ pub fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> 
     let guard = guard.or_else(|| code.values().find(|i| i.name == "j" && i.target() == Some(end)));
     let (before, count) = guard.map_or((Vec::new(), None), |g| checked(code, g, end));
     let starts = &image.told.starts;
-    if count.is_none() && starts.is_empty() {
-        return None;
-    }
 
     // Places of bytes read once the value is known to be small.
     let after_guard: Vec<u64> = window.iter().flat_map(|i| i.operands.get(1)).filter_map(|o| if let Operand::Mem(m) = o { Some(m.disp as u64 & mask(image.abi.word())) } else { None }).collect();
@@ -145,7 +181,19 @@ pub fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> 
     if let Some(t) = known_value(image, &target).filter(|t| inside(*t) && !starts.is_empty()) {
         return Some(SwitchTable { targets: vec![t], map: None });
     }
-    let (table, entry, index) = parts(&target)?;
+    let (table, entry, index) = parts(&target).or_else(|| {
+        // Several places can read the address, and share the jump.
+        let index = index_of_addresses(&target, image.abi.word()).or_else(|| matches!(target, Expr::Var(_) | Expr::Load { .. }).then(|| Expr::Unknown(image.abi.word(), 0)))?;
+        Some((only_table(image, code, position.as_ref(), inside)?, Entry::Address, index))
+    })?;
+    *distances = matches!(entry, Entry::Offset { .. });
+    let count = count.or_else(|| above(&before, guard?, end, &index));
+    // Without a check, only the entries tell where such a table ends, and where
+    // the next one starts.
+    let unsure = count.is_none() && starts.is_empty() && !matches!(entry, Entry::Address);
+    if unsure && image.abi.is_arm64() {
+        return None;
+    }
     let map = first_table(&index).filter(|(t, _)| after_guard.contains(t)).and_then(|(addr, _)| {
         let cases = image.bytes_at(addr).get(..count? as usize)?.to_vec();
         Some(CaseMap { table, addr, cases })
@@ -157,6 +205,7 @@ pub fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> 
     let sure = map.as_ref().map(|m| m.cases.iter().max().map_or(0, |m| u64::from(*m) + 1)).or(count);
     let size = if let Entry::Offset { size, .. } = entry { size.into() } else { u64::from(image.abi.word()) };
     let room = starts.range(table + 1..).next().map_or(MAX_CASES, |next| (next - table) / size);
+    let room = if unsure { next_address(image, f.addr, table, inside).map_or(room, |next| room.min((next - table) / size)) } else { room };
     let count = sure.unwrap_or_else(|| values(&index).min(room).min(MAX_CASES));
     let mut targets = Vec::new();
     for i in 0..count {
@@ -179,10 +228,64 @@ pub fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> 
         }
         targets.push(t);
     }
-    if targets.is_empty() {
+    if targets.is_empty() || unsure && targets.len() < 2 {
         return None;
     }
     Some(SwitchTable { targets, map })
+}
+
+/// The first address after a table that x64 code of the same function computes:
+/// another table can follow, and would look like more entries.
+fn next_address(image: &Image, function: u64, table: u64, inside: &dyn Fn(u64) -> bool) -> Option<u64> {
+    if image.abi.word() != 8 {
+        return None;
+    }
+    let code = image.bytes_at(function).windows(7).enumerate().take_while(|(i, _)| *i == 0 || inside(function + *i as u64));
+    // lea register, [rip + distance]
+    let addresses = code.filter(|(_, w)| w[0] & 0xf8 == 0x48 && w[1] == 0x8d && w[2] & 0xc7 == 5).map(|(i, w)| {
+        let distance = i32::from_le_bytes([w[3], w[4], w[5], w[6]]);
+        (function + i as u64 + 7).wrapping_add(i64::from(distance) as u64)
+    });
+    addresses.filter(|a| *a > table).min()
+}
+
+/// The index in a table of addresses whose place does not show.
+fn index_of_addresses(target: &Expr, word: u8) -> Option<Expr> {
+    let Expr::Load { addr, size, .. } = target else { return None };
+    let Expr::Bin(Bin::Add, _, a, b) = &**addr else { return None };
+    let index = |e: &Expr| match e {
+        Expr::Bin(Bin::Mul, _, index, scale) if *size == word && scale.is_const(word.into()) => Some((**index).clone()),
+        _ => None,
+    };
+    index(a).or_else(|| index(b))
+}
+
+/// The only table of places of a function, among the addresses that its code
+/// computes. Nothing else in a program looks like one.
+fn only_table(image: &Image, code: &BTreeMap<u64, Insn>, position: Option<&Position>, inside: &dyn Fn(u64) -> bool) -> Option<u64> {
+    /// Fewer could be something else.
+    const SHORTEST: u64 = 3;
+    let word = u64::from(image.abi.word());
+    let mut known = arm64::Addresses::default();
+    let mut found = BTreeSet::new();
+    for i in code.values() {
+        let of_memory = |m: &Mem| match (m.base, position) {
+            _ if m.rip => Some(m.disp as u64),
+            (None, _) => Some(m.disp as u64 & mask(image.abi.word())),
+            // Another register can have the position too.
+            (Some(_), Some(p)) => Some(p.value.wrapping_add(m.disp as u64) & mask(4)),
+            _ => None,
+        };
+        let address = match (i.name, i.operands.get(1)) {
+            _ if i.word != 0 => known.step(&arm64::decode(i.word, i.addr), &|_| None).map(|a| a.1),
+            ("lea" | "mov", Some(Operand::Mem(m))) => of_memory(m),
+            ("mov", Some(Operand::Imm(v))) => Some(*v as u64 & mask(image.abi.word())),
+            _ => None,
+        };
+        let leads_inside = |a: &u64| (0..SHORTEST).all(|n| image.read_uint(a.wrapping_add(n * word), word).is_some_and(inside));
+        found.extend(address.filter(leads_inside));
+    }
+    found.pop_first().filter(|_| found.is_empty())
 }
 
 /// The value of an expression that only reads constants.

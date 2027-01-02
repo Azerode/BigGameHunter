@@ -298,3 +298,26 @@ fn projects_use_the_lists_of_the_symbols() {
     let code = run(&["decompile", program, "--project", project, "--function", "count"]);
     contains(&code, &["int count(enum second which)", "    SAMPLE,\n"]);
 }
+
+#[test]
+fn jumps_to_an_address_of_a_table_are_one_switch() {
+    let x86 = ["-m32"];
+    for (cc, more) in [("gcc", &[][..]), ("clang", &[][..]), ("aarch64-linux-gnu-gcc", &[][..]), ("gcc", &x86[..]), ("clang", &x86[..]), ("x86_64-w64-mingw32-gcc", &[][..])] {
+        for level in ["-O0", "-O1", "-O2"] {
+            if cfg!(windows) || !common::installed(cc) || more == x86 && !common::makes_x86(cc) {
+                eprintln!("skipped: no {cc} here");
+                continue;
+            }
+            let flags: Vec<&str> = more.iter().copied().chain([level]).collect();
+            let program = common::scratch(&format!("values-interpreter-{cc}{}", flags.concat())).join("interpreter");
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/interpreter.c");
+            common::compile(cc, &flags, &file, &program).unwrap();
+            let program = if program.exists() { program } else { program.with_extension("exe") };
+            let (_, code) = decompile(&program);
+            let start = code.find("\nint run(").unwrap();
+            let body = &code[start..start + code[start..].find("\n}").unwrap()];
+            let all = (0..9).all(|n| body.contains(&format!("case {n}:")));
+            assert!(all && body.matches("switch (").count() == 1 && !body.contains("goto "), "{cc} {flags:?}: {body}");
+        }
+    }
+}

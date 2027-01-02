@@ -1291,11 +1291,18 @@ pub fn simplify_switches(func: &mut Func) {
             }
             *e = std::mem::replace(&mut **x, Expr::Const(0, 8));
         }
+        // A small part of a number has no sign.
+        if let Expr::Cast(Cast::Sext, _, _, x) = e {
+            if matches!(&**x, Expr::Bin(Bin::And, size, _, bits) if bits.as_const().is_some_and(|b| b <= mask(*size) >> 1)) {
+                *e = std::mem::replace(&mut **x, Expr::Const(0, 8));
+            }
+        }
         count_from_value(e, cases);
     }
 }
 
 fn recover_switches(func: &mut Func) {
+    super::dispatch::take_indexes(func);
     // Table jumps: replace the target address by the index.
     let mut tables: Vec<BlockId> = Vec::new();
     for (id, b) in func.blocks.iter_mut().enumerate() {
@@ -1357,6 +1364,7 @@ fn recover_switches(func: &mut Func) {
         }
     }
     super::graph::remove_unreachable(func);
+    super::dispatch::join(func);
     comparison_switches(func);
     super::graph::remove_unreachable(func);
 }
