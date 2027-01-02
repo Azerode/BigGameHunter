@@ -135,6 +135,10 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
             if target.x86 {
                 flags.extend(["-m32", "-msse2", "-mfpmath=sse"]);
             }
+            // 32-bit Windows puts a `double` at a multiple of 8, and Linux of 4.
+            if target.x86 && target.windows && !windows {
+                flags.push("-malign-double");
+            }
             let rebuilder = match (windows, pdb) {
                 (false, _) => native,
                 (true, false) => compiler,

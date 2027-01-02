@@ -9,6 +9,7 @@
 use super::Context;
 use super::ir::*;
 use super::lift::Lifter;
+use crate::image::Abi;
 use crate::model::Function;
 use crate::x64::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,34 +85,68 @@ fn effect(i: &Insn) -> (u8, i8) {
     }
 }
 
-/// Whether the code after a call uses a value the call must have left.
-fn takes_result(source: &Function, call: &Insn, depth: u8) -> bool {
+/// What the code after a call does with the top of the stack.
+#[derive(PartialEq)]
+enum After {
+    /// It uses a value that the call must have left.
+    Taken,
+    /// The function ends, and can return it.
+    Returned,
+    Nothing,
+}
+
+/// Jumps followed after a call.
+const JUMPS: usize = 8;
+
+fn after_call(source: &Function, call: &Insn, depth: u8) -> After {
     let mut depth = depth as i8;
     let mut at = call.end();
+    let mut jumps = 0;
     while let Some(i) = source.code.get(&at) {
         let (needs, change) = effect(i);
         if needs as i8 > depth {
-            return true;
+            return After::Taken;
         }
         depth += change;
-        if i.name == "call" || i.stops() {
-            return false;
-        }
-        at = i.end();
+        at = match i.target() {
+            Some(to) if i.name == "jmp" && source.code.contains_key(&to) && jumps < JUMPS => {
+                jumps += 1;
+                to
+            }
+            _ if i.name == "ret" && depth == 0 => return After::Returned,
+            _ if i.name == "call" || i.stops() => return After::Nothing,
+            _ => i.end(),
+        };
     }
-    false
+    After::Nothing
 }
 
 pub fn depths(source: &Function, cx: &Context) -> Depths {
+    let mut returned = BTreeSet::new();
+    let (out, uneven) = depths_with(source, cx, &mut returned);
+    // Another way out gives back a number, so these calls do too.
+    if cx.program.image.abi == Abi::X86 && (out.returns || uneven) && !returned.is_empty() {
+        return depths_with(source, cx, &mut returned).0;
+    }
+    out
+}
+
+/// `returned` has the calls that leave the result of the function, and receives
+/// those that could. Also tells whether two ways to the same place do not leave
+/// the same number of values.
+fn depths_with(source: &Function, cx: &Context, returned: &mut BTreeSet<u64>) -> (Depths, bool) {
+    let known = std::mem::take(returned);
     let mut out = Depths::default();
+    let mut uneven = false;
     if cx.program.image.abi.is_arm64() {
-        return out;
+        return (out, false);
     }
     out.rounding = rounding(source);
     let mut queue = vec![(source.addr, 0u8)];
     while let Some((mut at, mut depth)) = queue.pop() {
         while let Some(i) = source.code.get(&at) {
-            if out.before.contains_key(&at) {
+            if let Some(before) = out.before.get(&at) {
+                uneven |= *before != depth;
                 break;
             }
             out.before.insert(at, depth);
@@ -123,7 +158,17 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
                 if cx.takes_float(i, target) {
                     depth = depth.saturating_sub(1);
                 }
-                let result = cx.float_result(i, target).unwrap_or_else(|| takes_result(source, i, depth));
+                let result = cx.float_result(i, target).unwrap_or_else(|| {
+                    let after = match leaves {
+                        true if depth == 0 => After::Returned,
+                        true => After::Nothing,
+                        false => after_call(source, i, depth),
+                    };
+                    if after == After::Returned && target.is_none() {
+                        returned.insert(at);
+                    }
+                    after == After::Taken || known.contains(&at)
+                });
                 if result {
                     out.results.insert(at);
                     depth = (depth + 1).min(8);
@@ -148,7 +193,7 @@ pub fn depths(source: &Function, cx: &Context) -> Depths {
             at = i.end();
         }
     }
-    out
+    (out, uneven)
 }
 
 impl Lifter<'_> {
