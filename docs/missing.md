@@ -50,6 +50,7 @@ Priorities:
 - [ ] **P2** 9 to 17% of the functions of optimised programs still use `goto`
 - [ ] **P2** Functions that nothing refers to are not found when the program has no symbols and no table for exceptions
 - [ ] **P2** 64-bit values in 32-bit programs sometimes appear as two halves
+- [ ] **P2** The end of a text, where a loop over its letters stops, is shown as `""`, which is another place in the C: the loop then goes too far
 - [ ] **P3** Structures returned in several registers (see the [plan and its results](plans/results-in-two-registers.md)): the parts after the first one appear as `result2`, not as one structure. Calls through a pointer only show a part when the code right after them reads it. Two `float` in one register appear as the bits of a `double` on x64, and 32-bit floating-point numbers that Clang puts there together can lose the second one
 - [ ] **P3** Programs built with Microsoft compilers were read but never recompiled and compared, for want of the compiler: three small ones, and eight builds of zlib with their symbols
 - [ ] **P3** A type declared several times under the same name with different contents keeps only the largest one in PDB files

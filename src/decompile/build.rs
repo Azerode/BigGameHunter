@@ -151,7 +151,10 @@ pub fn library_objects(program: &Program, addr: u64) -> Vec<NamedSlot> {
     });
     let own = program.structs.locals.get(&addr).into_iter().flatten().map(|(&at, name)| {
         let start = at + above;
-        let size = program.symbols.size(&CType::Record(name.clone())) as i64;
+        // What follows the last field for the alignment can be another variable:
+        // two `int` that the code writes together look like a larger number.
+        let record = program.symbols.records.get(name);
+        let size = record.and_then(|r| r.fields.iter().map(|f| f.offset + program.symbols.size(&f.t)).max()).unwrap_or(0) as i64;
         NamedSlot { start, end: start + size, name: OBJECT.to_string(), t: CType::Record(name.clone()) }
     });
     let mut all: Vec<NamedSlot> = known.chain(own).filter(|s| s.end > s.start).collect();

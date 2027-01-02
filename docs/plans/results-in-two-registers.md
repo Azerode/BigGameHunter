@@ -68,4 +68,5 @@ Other defects found on the way:
 - Windows for x64: the second field of a structure written by another function kept its old value;
 - with symbols, a structure received as a parameter gave its name and those of the next parameters to the wrong ones;
 - GCC goes on using what a register holds when its own function leaves it alone. The application took this for the result of the function;
-- the instructions of SSE3, such as `addsubpd`, were shown as comments. The newest GCC for Windows uses one of them in the test program.
+- the instructions of SSE3, such as `addsubpd`, were shown as comments. The newest GCC for Windows uses one of them in the test program;
+- a structure on the stack took the room after its last field, for the alignment of what looked like one large number. This could be the start of the array that follows.

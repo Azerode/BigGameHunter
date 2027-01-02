@@ -597,7 +597,7 @@ impl Printer<'_> {
         let o = &self.body.objects[i];
         let local = self.body.local_object(i);
         let array = local.is_some_and(|l| matches!(l.t, CType::Array(..)));
-        let start = local.is_some_and(|l| l.end < o.end);
+        let start = local.is_some_and(|l| l.end < o.end || matches!(l.t, CType::Record(_)));
         let scalar = start || !array && o.end - o.start == self.files.size(&element) as i64;
         Base {
             text: Text::new(self.object_names[i].clone(), ATOM, element.clone().pointer()),
