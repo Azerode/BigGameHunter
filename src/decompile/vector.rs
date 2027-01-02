@@ -217,6 +217,16 @@ impl Lifter<'_> {
                 let by = imm? as usize;
                 Some((8, vec![a[by & 1].clone(), b[by >> 1 & 1].clone()]))
             }
+            "movddup" => {
+                let low = self.vector_bits(&y, 8);
+                let low = self.temp(low);
+                Some((8, vec![low.clone(), low]))
+            }
+            "movsldup" | "movshdup" => {
+                let b = self.lanes(&y, 4)?;
+                let first = usize::from(name == "movshdup");
+                Some((4, [0, 0, 2, 2].map(|i| b[i + first].clone()).to_vec()))
+            }
             "movhlps" => {
                 let (a, b) = (self.lanes(&x, 8)?, self.lanes(&y, 8)?);
                 Some((8, vec![b[1].clone(), a[1].clone()]))
@@ -244,6 +254,20 @@ impl Lifter<'_> {
                 let signed = name.starts_with("packss");
                 let all: Vec<Expr> = all.into_iter().map(|e| self.temp(e)).collect();
                 Some((from / 2, all.into_iter().map(|e| saturate(e, from, from / 2, signed)).collect()))
+            }
+            "addsubps" | "addsubpd" | "haddps" | "haddpd" | "hsubps" | "hsubpd" => {
+                let size = if name.ends_with('s') { 4 } else { 8 };
+                let (a, b) = (self.lanes(&x, size)?, self.lanes(&y, size)?);
+                let apply = |op, a: &Expr, b: &Expr| bits(Expr::bin(op, size, float(a.clone(), size), float(b.clone(), size)), size);
+                let lanes = if name.starts_with("addsub") {
+                    let op = |i| if i % 2 == 0 { Bin::FSub } else { Bin::FAdd };
+                    a.iter().zip(&b).enumerate().map(|(i, (a, b))| apply(op(i), a, b)).collect()
+                } else {
+                    // The sums, or differences, of neighbours: those of the first operand come first.
+                    let op = if name.starts_with("hadd") { Bin::FAdd } else { Bin::FSub };
+                    a.chunks(2).chain(b.chunks(2)).map(|pair| apply(op, &pair[0], &pair[1])).collect()
+                };
+                Some((size, lanes))
             }
             "pandn" | "andnps" | "andnpd" => {
                 let (a, b) = (self.lanes(&x, 8)?, self.lanes(&y, 8)?);

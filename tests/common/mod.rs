@@ -20,6 +20,11 @@ pub fn records() -> Vec<PathBuf> {
     ["lists.c", "layouts.c"].map(|f| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/records").join(f)).to_vec()
 }
 
+/// A program with the instructions of slightly newer processors.
+pub fn packed() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packed/sse3.c")
+}
+
 /// The program that only makes sense for 32-bit x86.
 pub fn conventions() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs32/conventions.c")

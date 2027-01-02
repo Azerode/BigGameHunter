@@ -66,4 +66,6 @@ Other defects found on the way:
 - 32-bit programs of GCC: the stack was lost in a loop when the arguments of a call through a pointer stayed there for the next call;
 - 32-bit programs of Clang: a call through a pointer lost some arguments when the next call used their room;
 - Windows for x64: the second field of a structure written by another function kept its old value;
-- with symbols, a structure received as a parameter gave its name and those of the next parameters to the wrong ones.
+- with symbols, a structure received as a parameter gave its name and those of the next parameters to the wrong ones;
+- GCC goes on using what a register holds when its own function leaves it alone. The application took this for the result of the function;
+- the instructions of SSE3, such as `addsubpd`, were shown as comments. The newest GCC for Windows uses one of them in the test program.

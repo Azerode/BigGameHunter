@@ -55,7 +55,7 @@ Priorities:
 - [ ] **P3** A type declared several times under the same name with different contents keeps only the largest one in PDB files
 - [ ] **P3** Programs optimised for size (`-Os`) are less complete on x64 and x86, about 82%: a register saved only to align the stack can look like a parameter or a result
 - [ ] **P3** Vectorised loops are correct but long
-- [ ] **P2** x64: the instructions on 256 bits (AVX), some of those on 128 bits (SSSE3, SSE4), `cpuid`, and `syscall` in programs without the C library are shown as comments
+- [ ] **P2** x64: the instructions on 256 bits (AVX), some of those on 128 bits (SSSE3, SSE4), `cpuid`, and `syscall` in programs without the C library are shown as comments. A parameter that fills a 128-bit register (`__m128`) loses its upper half
 - [ ] **P3** ARM64: the SVE and SME instructions of recent processors, half precision numbers, and ARM64EC programs
 - [ ] **P3** ARM64: atomic operations are shown as ordinary reads and writes
 - [ ] **P3** ARM64 programs for Windows were read but never run here, so only their logic was checked, from programs compiled for the test

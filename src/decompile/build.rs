@@ -867,8 +867,7 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
                         Returns::Nothing if certain => false,
                         // GCC knows which registers its own functions leave alone, and
                         // goes on using what they hold.
-                        _ if r == VECTOR || abi == Abi::X86 && r == RAX as usize => changes & 1 << r != 0,
-                        _ => r == RAX as usize,
+                        _ => (r == VECTOR || r == RAX as usize) && changes & 1 << r != 0,
                     };
                     // The call itself changes the register of the return address.
                     let link = abi.is_arm64() && r == usize::from(arm64::LINK);

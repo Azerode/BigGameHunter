@@ -815,7 +815,7 @@ impl<'a> Lifter<'a> {
                     }
                 }
             }
-            "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu" | "movntps" | "movntdq" => {
+            "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu" | "lddqu" | "movntps" | "movntdq" => {
                 let Some((low, high)) = self.halves(&y) else { return false };
                 match x {
                     Operand::Mem(m) => {
