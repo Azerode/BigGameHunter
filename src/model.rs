@@ -2,10 +2,10 @@
 //! source language.
 
 use crate::arm64;
-use crate::decompile::switch;
+use crate::decompile::switch::{self, Jump};
 use crate::guard::{self, Guarded};
 use crate::exceptions::{Exceptions, Start, Way};
-use crate::image::{Abi, Arch, Image, SymbolKind};
+use crate::image::{Abi, Arch, Format, Image, SymbolKind};
 use crate::classes::library::{self, Library};
 use crate::classes::structs::{self, Structs};
 use crate::classes::flow::Lead;
@@ -1071,6 +1071,12 @@ impl Program {
         before.is_empty() || left || cleans || short || PADDING.iter().any(|p| before.ends_with(p))
     }
 
+    /// Whether a function is a copy that the compiler specialised: a dot in its
+    /// name says so. It can receive something else than what the symbols tell.
+    pub fn is_specialised(&self, addr: u64) -> bool {
+        self.symbol_names.get(&addr).is_none_or(|n| n.contains('.'))
+    }
+
     /// Whether the symbols put an address in the middle of a function.
     fn inside_described(&self, addr: u64) -> bool {
         self.symbols.functions.range(..addr).next_back().is_some_and(|(start, f)| addr - start < f.size)
@@ -1158,7 +1164,9 @@ impl Program {
                     f.damaged = true;
                     break;
                 };
-                if let Some((without, guarded)) = guard::without_check(&self.image, &f.code, &insn) {
+                // A jump that several places of the function share is no check.
+                let shared = insn.name == "jmp" && limit.is_some() && insn.target().is_some_and(|t| !leaves(t));
+                if let Some((without, guarded)) = guard::without_check(&self.image, &f.code, &insn).filter(|_| !shared) {
                     insn = without;
                     f.guarded.insert(at, guarded);
                 }
@@ -1185,15 +1193,19 @@ impl Program {
                         }
                         None => {
                             f.code.insert(at, insn.clone());
-                            match switch::find_table(&self.image, &f, at, &|t| limit.is_some() && !leaves(t)) {
-                                Some(table) => {
-                                    for &t in &table.targets {
+                            match switch::read(&self.image, &f, at, &|t| limit.is_some() && !leaves(t)) {
+                                Jump::Table(table) => {
+                                    // Values that the index never has lead to the filling
+                                    // after the function.
+                                    let filling = |t: u64| self.image.format == Format::Pe && self.image.bytes_at(t).first() == Some(&0xcc);
+                                    for &t in table.targets.iter().filter(|t| !filling(**t)) {
                                         f.leaders.insert(t);
                                         queue.push(t);
                                     }
                                     f.switches.insert(at, table);
                                 }
-                                None => f.returns = true,
+                                Jump::Lost => f.damaged = true,
+                                Jump::Other => f.returns = true,
                             }
                             break;
                         }

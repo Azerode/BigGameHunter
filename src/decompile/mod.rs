@@ -15,6 +15,7 @@ mod caught;
 mod copied;
 mod creation;
 mod compute;
+mod dispatch;
 mod emit;
 mod formats;
 mod graph;
@@ -244,6 +245,9 @@ impl Context<'_> {
             match s.params.iter_mut().find(|p| p.place == seen.place) {
                 Some(p) => (p.extent, p.walked) = (seen.extent, seen.walked),
                 None if s.variadic || standard => {}
+                // A way through the code can leave a register of floating-point
+                // numbers as it came.
+                None if seen.float && abi != Abi::X86 && !self.program.is_specialised(addr) => {}
                 None => return None,
             }
         }
