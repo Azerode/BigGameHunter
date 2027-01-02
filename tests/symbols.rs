@@ -151,7 +151,12 @@ fn variables_kept_in_registers_have_their_name() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/values/registers.c");
     // Without them, compilers write each loop several times.
     let flags = ["-O2", "-g", "-fno-unroll-loops", "-fno-tree-vectorize"];
-    let mut kinds = vec![("gcc", vec!["-gdwarf-4"]), ("gcc", vec!["-gdwarf-5"]), ("clang", vec!["-gdwarf-4"]), ("clang", vec!["-gdwarf-5"])];
+    let mut kinds = vec![("gcc", vec!["-gdwarf-4"]), ("gcc", vec!["-gdwarf-5"])];
+    // On Windows, Clang works with the tools of Visual Studio, which have no `m`
+    // library.
+    if !cfg!(windows) {
+        kinds.extend([("clang", vec!["-gdwarf-4"]), ("clang", vec!["-gdwarf-5"])]);
+    }
     kinds.push(("aarch64-linux-gnu-gcc", vec!["-gdwarf-5"]));
     if common::makes_x86("gcc") {
         kinds.push(("gcc", vec!["-m32", "-msse2", "-mfpmath=sse"]));
