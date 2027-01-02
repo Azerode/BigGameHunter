@@ -2,6 +2,7 @@
 
 use super::graph::*;
 use super::ir::*;
+use super::sources::{Sources, Walk};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// When several blocks set the flags for one test, each of them gets its own
@@ -55,7 +56,7 @@ pub fn split_flags(func: &mut Func) {
 
 /// Rewrites registers and stack slots. Returns the variables that hold the
 /// value a location had when the function started.
-pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
+pub fn construct(func: &mut Func, sources: &Sources) -> BTreeMap<VarId, VarId> {
     remove_unreachable(func);
     // The entry must have no predecessor, so that it can hold no phi.
     if func.blocks.iter().any(|b| b.term.targets().contains(&0)) {
@@ -118,6 +119,7 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
     }
 
     // Renaming, walking down the dominator tree.
+    let spots = sources.spots(func);
     let mut entries: BTreeMap<VarId, VarId> = BTreeMap::new();
     let mut current: BTreeMap<VarId, Vec<VarId>> = BTreeMap::new();
     let mut original: Vec<Vec<VarId>> = vec![Vec::new(); func.blocks.len()];
@@ -163,9 +165,13 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
                 func.vars.len() - 1
             })
         };
+        let mut walk = Walk::start(&spots, func, func.blocks[b].addr, &current);
         let mut stmts = std::mem::take(&mut func.blocks[b].stmts);
         let renamed = |func: &Func, v: VarId| v < originals && versioned(func, v);
         for s in &mut stmts {
+            if let Some(&at) = s.addresses().first() {
+                walk.reach(func, at, &current);
+            }
             for e in s.exprs_mut() {
                 e.visit_mut(&mut |e| {
                     if let Expr::Var(v) = e {
@@ -180,9 +186,13 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
                     let new = fresh(func, *v);
                     current.entry(*v).or_default().push(new);
                     pushed.push(*v);
+                    walk.wrote(*v);
                     *v = new;
                 }
             }
+        }
+        if let Some(&at) = func.blocks[b].from.addresses().first() {
+            walk.reach(func, at, &current);
         }
         func.blocks[b].stmts = stmts;
         let mut term = std::mem::replace(&mut func.blocks[b].term, Term::Stop);
@@ -205,6 +215,8 @@ pub fn construct(func: &mut Func) -> BTreeMap<VarId, VarId> {
         steps.push(Step::Leave(pushed));
         steps.extend(dom.children[b].iter().rev().map(|&c| Step::Enter(c)));
     }
+    spots.received(func, &entries);
+    super::sources::follow_copies(func, &entries);
     entries
 }
 
@@ -226,7 +238,7 @@ pub fn destruct(func: &mut Func) {
         }
     }
     for (v, var) in func.vars.iter().enumerate() {
-        related[v] |= matches!(var.origin, Origin::StackSlot(_) | Origin::Named(_));
+        related[v] |= var.source.is_some() || matches!(var.origin, Origin::StackSlot(_) | Origin::Named(_));
     }
     let mut conflicts: BTreeMap<VarId, BTreeSet<VarId>> = BTreeMap::new();
     let mut conflict = |a: VarId, b: VarId| {
@@ -265,6 +277,7 @@ pub fn destruct(func: &mut Func) {
     // Merge variables connected by phis when they are never alive together.
     let mut class: Vec<VarId> = (0..func.vars.len()).collect();
     let mut members: BTreeMap<VarId, Vec<VarId>> = BTreeMap::new();
+    let mut sources: Vec<Option<Named>> = func.vars.iter().map(|v| v.source).collect();
     let mut merge = |func: &Func, class: &mut Vec<VarId>, x: VarId, y: VarId| -> bool {
         let (a, b) = (class[x], class[y]);
         if a == b {
@@ -273,6 +286,13 @@ pub fn destruct(func: &mut Func) {
         if func.vars[a].size != func.vars[b].size || func.vars[a].float != func.vars[b].float {
             return false;
         }
+        // Two variables of the function stay apart. The parameters of a function
+        // copied inside it are other names for the same values.
+        let own = |v: VarId| sources[v].filter(|s| s.own);
+        if own(a).is_some() && own(b).is_some() && own(a) != own(b) {
+            return false;
+        }
+        let source = own(a).or(own(b)).or(sources[a]).or(sources[b]);
         let list = |m: &BTreeMap<VarId, Vec<VarId>>, v| m.get(&v).cloned().unwrap_or_else(|| vec![v]);
         let (left, right) = (list(&members, a), list(&members, b));
         let right_set: BTreeSet<VarId> = right.iter().copied().collect();
@@ -289,16 +309,23 @@ pub fn destruct(func: &mut Func) {
         }
         members.entry(a).or_insert(left).extend(right);
         members.remove(&b);
+        sources[a] = source;
         true
     };
     // Same stack slot first: these are versions of one source variable.
-    for by_slot in [true, false] {
+    for pass in 0..3 {
         for b in 0..func.blocks.len() {
             for p in 0..func.blocks[b].phis.len() {
                 let phi = func.blocks[b].phis[p].clone();
                 for (_, e) in &phi.args {
                     if let Expr::Var(v) = e {
-                        if (func.vars[*v].origin == func.vars[phi.var].origin) == by_slot {
+                        let (x, y) = (&func.vars[*v], &func.vars[phi.var]);
+                        let closest = match () {
+                            () if x.source.is_some() && x.source == y.source => 0,
+                            () if x.origin == y.origin => 1,
+                            () => 2,
+                        };
+                        if closest == pass {
                             merge(func, &mut class, phi.var, *v);
                         }
                     }
@@ -315,7 +342,13 @@ pub fn destruct(func: &mut Func) {
             }
         }
     }
-    for list in slots.values() {
+    let mut same: BTreeMap<Named, Vec<VarId>> = BTreeMap::new();
+    for (v, var) in func.vars.iter().enumerate() {
+        if let Some(s) = var.source.filter(|_| defined[v] || used[v] > 0) {
+            same.entry(s).or_default().push(v);
+        }
+    }
+    for list in slots.values().chain(same.values()) {
         for (i, &x) in list.iter().enumerate().take(64) {
             for &y in list[i + 1..].iter().take(64) {
                 merge(func, &mut class, x, y);
@@ -334,6 +367,9 @@ pub fn destruct(func: &mut Func) {
         };
         let entry = best.entry(class[v]).or_insert((rank, v));
         *entry = (*entry).min((rank, v));
+    }
+    for (class, (_, v)) in &best {
+        func.vars[*v].source = sources[*class];
     }
     let name = |v: VarId| best[&class[v]].1;
 

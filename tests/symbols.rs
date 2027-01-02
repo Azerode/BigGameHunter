@@ -123,3 +123,53 @@ fn separate_symbols_must_belong_to_the_program() {
     let (ok, text, error) = bgh(&["functions", file]);
     assert!(ok && !text.contains("push") && error.contains("not used"), "{text}{error}");
 }
+
+/// Code of one function, from its first line to the end.
+fn body<'a>(code: &'a str, name: &str) -> &'a str {
+    let start = code.match_indices(&format!("{name}(")).find(|m| {
+        let line = code[m.0..].lines().next().unwrap();
+        line.ends_with(')') && code[m.0 + line.len()..].trim_start().starts_with('{')
+    });
+    let start = start.unwrap_or_else(|| panic!("no `{name}` in:\n{code}")).0;
+    &code[start..start + code[start..].find("\n}").unwrap()]
+}
+
+/// What the source says of the variables that are only in registers.
+fn check_registers(code: &str) {
+    let total = body(code, "total");
+    for text in ["struct item *now;", "struct item *best;", "= now->next;", "best->count"] {
+        assert!(total.contains(text), "no `{text}` in:\n{total}");
+    }
+    let turn = body(code, "turn");
+    for text in ["int *last;", "int kept;", "last--;"] {
+        assert!(turn.contains(text), "no `{text}` in:\n{turn}");
+    }
+}
+
+#[test]
+fn variables_kept_in_registers_have_their_name() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/values/registers.c");
+    // Without them, compilers write each loop several times.
+    let flags = ["-O2", "-g", "-fno-unroll-loops", "-fno-tree-vectorize"];
+    let mut kinds = vec![("gcc", vec!["-gdwarf-4"]), ("gcc", vec!["-gdwarf-5"]), ("clang", vec!["-gdwarf-4"]), ("clang", vec!["-gdwarf-5"])];
+    kinds.push(("aarch64-linux-gnu-gcc", vec!["-gdwarf-5"]));
+    if common::makes_x86("gcc") {
+        kinds.push(("gcc", vec!["-m32", "-msse2", "-mfpmath=sse"]));
+    }
+    for (i, (compiler, more)) in kinds.into_iter().enumerate().filter(|k| common::installed(k.1 .0)) {
+        let program = common::scratch(&format!("registers-{i}")).join("program.exe");
+        common::compile(compiler, &[&flags[..], &more].concat(), &source, &program).unwrap();
+        let code = decompile(&program, &[]).1;
+        check_registers(&code);
+        // Clang does not say where they are in PDB files.
+        assert!(body(&code, "total").contains("return sum;") && body(&code, "mean").contains("whole += "), "{code}");
+    }
+    if cfg!(windows) || !common::makes_windows() {
+        return;
+    }
+    for (i, machine) in [common::WINDOWS_X64, common::WINDOWS_X86, common::WINDOWS_ARM64].into_iter().enumerate() {
+        let program = common::scratch(&format!("registers-pdb-{i}")).join("program.exe");
+        common::compile_windows(machine, &[&flags[..], &["-gcodeview"]].concat(), &source, &program).unwrap();
+        check_registers(&decompile(&program, &[]).1);
+    }
+}

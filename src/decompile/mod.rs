@@ -42,6 +42,7 @@ mod several;
 mod shared;
 mod signature;
 mod simplify;
+mod sources;
 mod split;
 mod ssa;
 pub(crate) mod stackargs;
@@ -937,7 +938,7 @@ fn analyse_with(source: &Function, cx: &Context, known: Option<&Signature>, retu
     let abi = cx.program.image.abi;
     let built = build::build(source, cx, whole);
     let mut func = built.func;
-    let entries = ssa::construct(&mut func);
+    let entries = ssa::construct(&mut func, &built.sources);
     ssa::split_flags(&mut func);
     let mut int_result = result_leaves(cx, &func, 0, cx.program.image.got);
     let mut float_result = result_leaves(cx, &func, 1, None);

@@ -3,6 +3,7 @@
 use super::ir::*;
 use super::lift::{Flow, Lifter};
 use super::signature::*;
+use super::sources::Sources;
 use super::simplify::simplify;
 use super::stackargs::{self, Outgoing};
 use super::waiting::{self, Event, Holds};
@@ -41,6 +42,8 @@ pub struct Built {
     pub stack_params: BTreeMap<usize, VarId>,
     /// Parameter registers in the order the function saves them, with their size.
     pub save_order: Vec<(usize, u8)>,
+    /// Where the symbols say that the variables are.
+    pub sources: Sources,
 }
 
 /// `whole` are places of the stack that are known to be one object each.
@@ -88,7 +91,8 @@ pub fn build(source: &Function, cx: &Context, whole: &[StackObject]) -> Built {
     }
     func.named = locals.iter().map(|l| l.start).collect();
     let (objects, stack_params) = promote_slots(cx, &mut func, &locals, &kept, whole);
-    Built { func, objects, locals, stack_params, save_order }
+    let sources = Sources::of(cx, source.addr, frame);
+    Built { func, objects, locals, stack_params, save_order, sources }
 }
 
 /// Finds the local variables of the symbols in the frame. `frame` tells where
@@ -101,12 +105,7 @@ fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlo
     }
     let mut out: Vec<NamedSlot> = Vec::new();
     for l in symbols.functions.get(&addr).map_or(&[][..], |f| &f.locals) {
-        let base = match l.base {
-            FrameBase::Caller => Some(cx.program.image.abi.word().into()),
-            FrameBase::Aligned => frame[2].or(Some(0)),
-            FrameBase::FramePointer => frame[0],
-            FrameBase::StackPointer => frame[1],
-        };
+        let base = frame_start(cx, l.base, frame);
         let size = i64::try_from(symbols.size(&l.t)).unwrap_or(0).min(1 << 30);
         let Some(start) = base.map(|b| b.wrapping_add(l.offset)).filter(|s| size > 0 && s.unsigned_abs() < 1 << 32) else { continue };
         // Variables of different blocks can share a place. The largest names it.
@@ -124,6 +123,16 @@ fn named_slots(cx: &Context, addr: u64, frame: [Option<i64>; 3]) -> Vec<NamedSlo
         out.push(new);
     }
     out
+}
+
+/// Where the positions that the symbols count from a register start.
+pub fn frame_start(cx: &Context, base: FrameBase, frame: [Option<i64>; 3]) -> Option<i64> {
+    match base {
+        FrameBase::Caller => Some(cx.program.image.abi.word().into()),
+        FrameBase::Aligned => frame[2].or(Some(0)),
+        FrameBase::FramePointer => frame[0],
+        FrameBase::StackPointer => frame[1],
+    }
 }
 
 /// Name for the structures on the stack that nothing describes.

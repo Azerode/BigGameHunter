@@ -784,6 +784,15 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
             state.vars[v].declared.get_or_insert_with(|| l.t.clone());
         }
     }
+    let moving = cx.program.symbols.functions.get(&body.addr).map_or(&[][..], |f| &f.moving);
+    let of_sources = |state: &mut Inference, inner: bool| {
+        for (v, var) in body.func.vars.iter().enumerate() {
+            if let Some(m) = var.source.and_then(|s| moving.get(s.variable as usize)).filter(|m| (m.inner > 0) == inner && !(inner && var.param.is_some()) && same(v, &m.t)) {
+                state.vars[v].declared.get_or_insert_with(|| m.t.clone());
+            }
+        }
+    };
+    of_sources(&mut state, false);
     // What the symbols say comes before guesses.
     for _ in 0..if state.certain { 3 } else { 0 } {
         state.round();
@@ -798,6 +807,12 @@ pub fn infer(body: &Body, cx: &Context, shared: &Shared) -> Typed {
         if before.iter().zip(&state.vars).all(same) {
             break;
         }
+    }
+    // A function copied inside this one can see an address as the first field
+    // of what it is here.
+    if moving.iter().any(|m| m.inner > 0) {
+        of_sources(&mut state, true);
+        state.round();
     }
     // What the code calls says less than a type that comes from somewhere.
     if let Some(table) = &cx.program.image.told.types.table {

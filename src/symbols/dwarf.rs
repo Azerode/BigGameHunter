@@ -26,6 +26,7 @@ mod tag {
     pub const RANGE: u16 = 0x21;
     pub const BASE: u16 = 0x24;
     pub const ENUMERATOR: u16 = 0x28;
+    pub const INLINED: u16 = 0x1d;
     pub const FUNCTION: u16 = 0x2e;
     pub const VARIABLE: u16 = 0x34;
     pub const NAMESPACE: u16 = 0x39;
@@ -60,6 +61,7 @@ mod at {
     pub const STR_OFFSETS: u16 = 0x72;
     pub const ADDR_BASE: u16 = 0x73;
     pub const RANGES_BASE: u16 = 0x74;
+    pub const LISTS_BASE: u16 = 0x8c;
 }
 
 /// Chains of references and nested blocks deeper than this are damaged.
@@ -103,6 +105,7 @@ struct Unit {
     texts: u64,
     addresses: u64,
     ranges: u64,
+    lists: u64,
 }
 
 struct Entry<'a> {
@@ -145,6 +148,7 @@ struct Dwarf<'a> {
     arch: Arch,
     types: HashMap<u64, CType>,
     locations: Reader<'a>,
+    location_lists: Reader<'a>,
     names: Names,
     lists: BTreeMap<String, NamedValues>,
     /// Structures whose fields are still to be read.
@@ -154,6 +158,8 @@ struct Dwarf<'a> {
     bare: Vec<u64>,
     /// The unit describes the parameters or the result of a function.
     detailed: bool,
+    /// Places still to be read. A damaged file can give one list to everything.
+    left: std::cell::Cell<usize>,
 }
 
 pub fn load(image: &Image, out: &mut Symbols) {
@@ -165,6 +171,7 @@ pub fn load(image: &Image, out: &mut Symbols) {
         text_offsets: section(".debug_str_offsets"),
         addresses: section(".debug_addr"),
         locations: section(".debug_loc"),
+        location_lists: section(".debug_loclists"),
         ranges: section(".debug_ranges"),
         range_lists: section(".debug_rnglists"),
         units: Vec::new(),
@@ -175,7 +182,9 @@ pub fn load(image: &Image, out: &mut Symbols) {
         waiting: Vec::new(),
         bare: Vec::new(),
         detailed: false,
+        left: std::cell::Cell::new(0),
     };
+    d.left.set([d.info, d.ranges, d.range_lists, d.locations, d.location_lists].iter().map(|s| s.0.len()).sum());
     d.find_units(section(".debug_abbrev"));
     for unit in 0..d.units.len() {
         let Some(root) = d.entry(d.units[unit].first, unit) else { continue };
@@ -189,6 +198,9 @@ pub fn load(image: &Image, out: &mut Symbols) {
         }
         if let Some(b) = base(at::RANGES_BASE) {
             d.units[unit].ranges = b;
+        }
+        if let Some(b) = base(at::LISTS_BASE) {
+            d.units[unit].lists = b;
         }
         (d.bare, d.detailed) = (Vec::new(), false);
         d.scope(&root, "", out, 0);
@@ -254,6 +266,7 @@ impl<'a> Dwarf<'a> {
             texts: header,
             addresses: header,
             ranges: header + 4,
+            lists: header + 4,
         };
         Some((unit, table))
     }
@@ -433,10 +446,22 @@ impl<'a> Dwarf<'a> {
         }
     }
 
-    /// Start of the first range of a function that is in several pieces.
-    fn first_range(&self, e: &Entry<'a>) -> Option<u64> {
+    /// Counts one more part of a list. Nothing when there were too many.
+    fn one_more(&self) -> Option<()> {
+        self.left.set(self.left.get().checked_sub(1)?);
+        Some(())
+    }
+
+    /// The pieces of code that a list gives to an entry.
+    fn ranges(&self, e: &Entry<'a>) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        self.read_ranges(e, &mut out);
+        out
+    }
+
+    fn read_ranges(&self, e: &Entry<'a>, out: &mut Vec<(u64, u64)>) -> Option<()> {
         let u = &self.units[e.unit];
-        let base = || self.entry(u.first, e.unit).and_then(|root| self.address(&root, at::LOW_PC)).unwrap_or(0);
+        let mut base = self.entry(u.first, e.unit).and_then(|root| self.address(&root, at::LOW_PC)).unwrap_or(0);
         let list = match e.get(at::RANGES)? {
             Value::Number(at) | Value::Section(at) => at,
             Value::ListIndex(i) => {
@@ -445,27 +470,60 @@ impl<'a> Dwarf<'a> {
             _ => return None,
         };
         if u.version < 5 {
-            let start = self.ranges.uint(list, u.address).ok()?;
             let none = if u.address == 4 { 0xffff_ffff } else { u64::MAX };
-            if start == none {
-                let base = self.ranges.uint(list.checked_add(u.address)?, u.address).ok()?;
-                return Some(base.wrapping_add(self.ranges.uint(list.checked_add(2 * u.address)?, u.address).ok()?));
+            let mut c = Cursor { r: self.ranges, at: list };
+            loop {
+                self.one_more()?;
+                match (c.uint(u.address)?, c.uint(u.address)?) {
+                    (0, 0) => return Some(()),
+                    (from, to) if from == none => base = to,
+                    (from, to) => out.push((base.wrapping_add(from), base.wrapping_add(to))),
+                }
             }
-            return Some(base().wrapping_add(start));
         }
         let mut c = Cursor { r: self.range_lists, at: list };
-        let mut from = None;
-        for _ in 0..4 {
-            match c.uint(1)? {
-                1 => from = self.indexed_address(e.unit, c.uleb()?),
-                2 | 3 => return self.indexed_address(e.unit, c.uleb()?),
-                4 => return Some(from.unwrap_or_else(base).wrapping_add(c.uleb()?)),
-                5 => from = Some(c.uint(u.address)?),
-                6 | 7 => return c.uint(u.address),
-                _ => return None,
-            }
+        let indexed = |c: &mut Cursor| self.indexed_address(e.unit, c.uleb()?);
+        loop {
+            self.one_more()?;
+            let (from, to) = match c.uint(1)? {
+                1 => {
+                    base = indexed(&mut c)?;
+                    continue;
+                }
+                2 => (indexed(&mut c)?, indexed(&mut c)?),
+                3 => {
+                    let from = indexed(&mut c)?;
+                    (from, from.wrapping_add(c.uleb()?))
+                }
+                4 => (base.wrapping_add(c.uleb()?), base.wrapping_add(c.uleb()?)),
+                5 => {
+                    base = c.uint(u.address)?;
+                    continue;
+                }
+                6 => (c.uint(u.address)?, c.uint(u.address)?),
+                7 => {
+                    let from = c.uint(u.address)?;
+                    (from, from.wrapping_add(c.uleb()?))
+                }
+                _ => return Some(()),
+            };
+            out.push((from, to));
         }
-        None
+    }
+
+    /// The code of a block, all of the program when nothing says which.
+    fn code_of(&self, e: &Entry<'a>) -> Vec<(u64, u64)> {
+        let end = |start: u64| match e.get(at::HIGH_PC)? {
+            Value::Number(v) if v >= start && self.units[e.unit].version < 4 => Some(v),
+            Value::Number(v) => Some(start.wrapping_add(v)),
+            Value::Signed(v) => Some(start.wrapping_add(v as u64)),
+            Value::AddressIndex(i) => self.indexed_address(e.unit, i),
+            _ => None,
+        };
+        match self.address(e, at::LOW_PC) {
+            Some(start) => end(start).map_or(vec![(0, u64::MAX)], |end| vec![(start, end)]),
+            None => Some(self.ranges(e)).filter(|r| !r.is_empty()).unwrap_or(vec![(0, u64::MAX)]),
+        }
     }
 
     /// Functions and variables of a unit, a namespace or a class.
@@ -502,7 +560,7 @@ impl<'a> Dwarf<'a> {
     }
 
     fn function(&mut self, e: &Entry<'a>, out: &mut Symbols) {
-        let start = self.address(e, at::LOW_PC).or_else(|| self.first_range(e));
+        let start = self.address(e, at::LOW_PC).or_else(|| self.ranges(e).first().map(|r| r.0));
         let Some(start) = start.filter(|a| *a != 0) else { return };
         let Some(name) = self.name(e) else { return };
         let size = match e.get(at::HIGH_PC) {
@@ -530,7 +588,7 @@ impl<'a> Dwarf<'a> {
         };
         // A declaration without a prototype says nothing about the parameters.
         let known = self.find(e, at::PROTOTYPED).is_some() || self.find(e, at::EXTERNAL).is_none();
-        self.block(e, &mut f, base, out, 0);
+        self.block(e, &mut f, base, out, 0, 0);
         f.changed |= !known && f.params.is_empty();
         self.detailed |= !f.params.is_empty() || f.result != Some(CType::Void);
         if f.params.is_empty() && self.find(e, at::PROTOTYPED).is_none() {
@@ -574,14 +632,15 @@ impl<'a> Dwarf<'a> {
         }
     }
 
-    fn block(&mut self, e: &Entry<'a>, f: &mut FunctionSymbols, base: Option<(FrameBase, i64)>, out: &mut Symbols, depth: usize) {
+    fn block(&mut self, parent: &Entry<'a>, f: &mut FunctionSymbols, base: Option<(FrameBase, i64)>, out: &mut Symbols, depth: usize, inner: u8) {
         if depth > DEPTH {
             return;
         }
-        for e in self.children(e) {
+        let mut code = None;
+        for e in self.children(parent) {
             match e.tag {
                 tag::PARAMETER | tag::VARIABLE => {
-                    if e.tag == tag::VARIABLE && e.get(at::LOCATION).is_some() {
+                    if e.tag == tag::VARIABLE && inner == 0 && e.get(at::LOCATION).is_some() {
                         self.global(&e, &f.name, out);
                     }
                     let name = self.name(&e).map(|n| identifier(&n));
@@ -592,24 +651,146 @@ impl<'a> Dwarf<'a> {
                         let list = if output { f.outputs.get_or_insert_default() } else { &mut f.params };
                         list.push(Variable { name: name.clone().unwrap_or_default(), t: t.clone() });
                     }
-                    let Some(Value::Bytes(place)) = e.get(at::LOCATION) else { continue };
-                    let place = match place.split_first() {
-                        Some((0x91, rest)) => {
-                            let mut c = Cursor { r: Reader(rest), at: 0 };
-                            let offset = c.sleb().filter(|_| c.at == rest.len() as u64);
-                            offset.zip(base).map(|(o, b)| (b.0, b.1.wrapping_add(o)))
+                    let (Some(name), Some(place)) = (name, e.get(at::LOCATION)) else { continue };
+                    if let (Value::Bytes(place), 0) = (place, inner) {
+                        if let Some(Spot::Frame(base, offset)) = self.spot(place, base) {
+                            f.locals.push(Local { name, t, base, offset });
+                            continue;
                         }
-                        Some((0x70..=0x8f, _)) => self.frame_base(place),
-                        _ => None,
-                    };
-                    if let (Some(name), Some((base, offset))) = (name, place) {
-                        f.locals.push(Local { name, t, base, offset });
+                    }
+                    if inner > 0 && own_name(&name) {
+                        continue;
+                    }
+                    let places = self.places(&e, place, base, || code.get_or_insert_with(|| self.code_of(parent)).clone());
+                    if !places.is_empty() {
+                        let variable = f.moving.len();
+                        f.moving.push(Moving { name, t, inner });
+                        f.places.extend(places.into_iter().map(|(at, start, end)| Place { variable, at, start, end }));
                     }
                 }
-                tag::VARIADIC => f.variadic = true,
-                tag::BLOCK => self.block(&e, f, base, out, depth + 1),
+                tag::VARIADIC if inner == 0 => f.variadic = true,
+                tag::BLOCK => self.block(&e, f, base, out, depth + 1, inner),
+                tag::INLINED => self.block(&e, f, base, out, depth + 1, inner.saturating_add(1)),
                 _ => {}
             }
+        }
+    }
+
+    /// The register, or the place on the stack, that an expression is.
+    fn spot(&self, expression: &[u8], base: Option<(FrameBase, i64)>) -> Option<Spot> {
+        let (&op, rest) = expression.split_first()?;
+        let mut c = Cursor { r: Reader(rest), at: 0 };
+        let spot = match op {
+            0x91 => {
+                let (base, start) = base?;
+                Spot::Frame(base, start.wrapping_add(c.sleb()?))
+            }
+            0x70..=0x8f => return self.frame_base(expression).map(|(base, offset)| Spot::Frame(base, offset)),
+            0x50..=0x6f => Spot::Register(self.register(u64::from(op) - 0x50)?),
+            0x90 => Spot::Register(self.register(c.uleb()?)?),
+            _ => return None,
+        };
+        (c.at == rest.len() as u64).then_some(spot)
+    }
+
+    /// The number of a register for the processor, from the one it has here.
+    fn register(&self, n: u64) -> Option<u8> {
+        let n = u8::try_from(n).ok()?;
+        match (self.arch, n) {
+            (Arch::X64, 0..=7) => Some([0, 2, 1, 3, 6, 7, 5, 4][usize::from(n)]),
+            (Arch::X64, 8..=15) | (Arch::X86, 0..=7) | (Arch::Arm64, 0..=30) => Some(n),
+            (Arch::X64, 17..=32) => Some(VECTOR + n - 17),
+            (Arch::X86, 21..=28) => Some(VECTOR + n - 21),
+            (Arch::Arm64, 64..=95) => Some(VECTOR + n - 64),
+            _ => None,
+        }
+    }
+
+    /// Every place of a variable, with the first address and the one after the
+    /// last.
+    fn places(&self, e: &Entry<'a>, place: Value<'a>, base: Option<(FrameBase, i64)>, mut all: impl FnMut() -> Vec<(u64, u64)>) -> Vec<(Spot, u64, u64)> {
+        let u = &self.units[e.unit];
+        let mut out = Vec::new();
+        let list = match place {
+            // The same one in all of the block.
+            Value::Bytes(place) => {
+                if let Some(s) = self.spot(place, base) {
+                    out.extend(all().into_iter().map(|(from, to)| (s, from, to)));
+                }
+                return out;
+            }
+            Value::Number(at) | Value::Section(at) => Some(at),
+            Value::ListIndex(i) => (|| {
+                let entry = u.lists.checked_add(i.checked_mul(u.wide)?)?;
+                u.lists.checked_add(self.location_lists.uint(entry, u.wide).ok()?)
+            })(),
+            _ => None,
+        };
+        let Some(at) = list else { return out };
+        let start = self.entry(u.first, e.unit).and_then(|root| self.address(&root, at::LOW_PC)).unwrap_or(0);
+        let mut add = |from: u64, to: u64, place: &[u8]| {
+            if let Some(spot) = self.spot(place, base).filter(|_| from < to) {
+                out.push((spot, from, to));
+            }
+        };
+        if u.version < 5 {
+            self.old_list(Cursor { r: self.locations, at }, u.address, start, &mut add);
+        } else {
+            self.new_list(Cursor { r: self.location_lists, at }, e.unit, start, &mut add);
+        }
+        out
+    }
+
+    fn old_list(&self, mut c: Cursor<'a>, word: u64, mut base: u64, add: &mut dyn FnMut(u64, u64, &[u8])) -> Option<()> {
+        let none = if word == 4 { 0xffff_ffff } else { u64::MAX };
+        loop {
+            self.one_more()?;
+            let (from, to) = (c.uint(word)?, c.uint(word)?);
+            if from == none {
+                base = to;
+            } else if (from, to) == (0, 0) {
+                return Some(());
+            } else {
+                let size = c.uint(2)?;
+                add(base.wrapping_add(from) & none, base.wrapping_add(to) & none, c.bytes(size)?);
+            }
+        }
+    }
+
+    fn new_list(&self, mut c: Cursor<'a>, unit: usize, mut base: u64, add: &mut dyn FnMut(u64, u64, &[u8])) -> Option<()> {
+        let word = self.units[unit].address;
+        loop {
+            self.one_more()?;
+            let (from, to) = match c.uint(1)? {
+                1 => {
+                    base = self.indexed_address(unit, c.uleb()?)?;
+                    continue;
+                }
+                2 => (self.indexed_address(unit, c.uleb()?)?, self.indexed_address(unit, c.uleb()?)?),
+                3 => {
+                    let from = self.indexed_address(unit, c.uleb()?)?;
+                    (from, from.wrapping_add(c.uleb()?))
+                }
+                4 => (base.wrapping_add(c.uleb()?), base.wrapping_add(c.uleb()?)),
+                5 => (0, u64::MAX),
+                6 => {
+                    base = c.uint(word)?;
+                    continue;
+                }
+                7 => (c.uint(word)?, c.uint(word)?),
+                8 => {
+                    let from = c.uint(word)?;
+                    (from, from.wrapping_add(c.uleb()?))
+                }
+                // Several states of the variables at the same instruction.
+                9 => {
+                    (c.uleb()?, c.uleb()?);
+                    continue;
+                }
+                _ => return Some(()),
+            };
+            let size = c.uleb()?;
+            add(from, to, c.bytes(size)?);
         }
     }
 

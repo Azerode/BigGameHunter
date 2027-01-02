@@ -126,9 +126,49 @@ pub struct FunctionSymbols {
     pub variadic: bool,
     /// Variables kept on the stack.
     pub locals: Vec<Local>,
+    /// Variables that change places, and where each one is.
+    pub moving: Vec<Moving>,
+    pub places: Vec<Place>,
     /// The compiler changed how the function receives its parameters.
     pub changed: bool,
 }
+
+/// A variable that is not always at the same place.
+#[derive(Debug, Clone)]
+pub struct Moving {
+    pub name: String,
+    pub t: CType,
+    /// It belongs to a function copied inside this one, itself copied inside
+    /// another one, and so on.
+    pub inner: u8,
+}
+
+/// Where a variable is, from an instruction to the one before `end`.
+#[derive(Debug, Clone)]
+pub struct Place {
+    /// Position in the list of the variables.
+    pub variable: usize,
+    pub at: Spot,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Spot {
+    /// General registers from 0, then vector registers from 32, with the numbers
+    /// that the processor uses.
+    Register(u8),
+    Frame(FrameBase, i64),
+}
+
+/// A name that says nothing outside of the function it comes from: the object of
+/// a method, or what a library names for itself.
+fn own_name(name: &str) -> bool {
+    matches!(name, "this" | "self") || name.starts_with("__")
+}
+
+/// First vector register of the list of places.
+pub const VECTOR: u8 = 32;
 
 /// Values that take several parameters or results.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -335,6 +375,7 @@ impl Symbols {
             f.result.iter_mut().for_each(&mut each);
             f.params.iter_mut().for_each(|p| each(&mut p.t));
             f.locals.iter_mut().for_each(|l| each(&mut l.t));
+            f.moving.iter_mut().for_each(|m| each(&mut m.t));
         }
     }
 
