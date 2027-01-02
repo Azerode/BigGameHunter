@@ -16,7 +16,7 @@ use crate::image::{Format, Image};
 use crate::objects::{is_variant, variant, Action};
 use crate::symbols::{whole, Group, NamedValues, Part, Step};
 use crate::model::{relative_entry, relative_table, Function, IMPORTED};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write;
 
@@ -174,8 +174,7 @@ pub fn string_at(image: &Image, addr: u64) -> Option<String> {
     if text.is_empty() && addr % 4 == 0 && image.bytes_at(addr).starts_with(&[0; 4]) {
         return None;
     }
-    let printable = |c: char| !c.is_control() || matches!(c, '\n' | '\t' | '\r' | '\x1b' | '\x07' | '\x08');
-    text.chars().all(|c| printable(c) && c != '\u{fffd}').then_some(text)
+    (!text.contains('\u{fffd}')).then_some(text)
 }
 
 /// A constant text of a known length.
@@ -535,6 +534,10 @@ struct Printer<'a> {
     asm: RefCell<bool>,
     /// What the functions receive whose address is in a variable.
     received: BTreeMap<VarId, Vec<CType>>,
+    /// Places inside a text, with the start of that text.
+    inside: BTreeMap<u64, (u64, bool)>,
+    /// The text being written is that of a comparison.
+    comparing: Cell<bool>,
 }
 
 impl Printer<'_> {
@@ -1202,7 +1205,13 @@ impl Printer<'_> {
                 None => self.place(addr, *size, *float),
             },
             Expr::Un(op, size, a) => self.unary(*op, *size, a),
-            Expr::Bin(op, size, a, b) => self.operation(e, *op, *size, a, b),
+            Expr::Bin(op, size, a, b) => {
+                let compares = matches!(op, Bin::Eq | Bin::Ne | Bin::ULt | Bin::ULe | Bin::SLt | Bin::SLe | Bin::Sub);
+                let before = self.comparing.replace(compares);
+                let text = self.operation(e, *op, *size, a, b);
+                self.comparing.set(before);
+                text
+            }
             Expr::Cast(Cast::BitsToFloat, _, size, x) if matches!(**x, Expr::Unknown(..)) => self.doubt(*size),
             Expr::Cast(kind, from, to, x) => self.conversion(*kind, *from, *to, x),
             Expr::Select(c, a, b, size) => {
@@ -1241,6 +1250,10 @@ impl Printer<'_> {
 
     fn program_address(&self, a: u64) -> Text {
         let program = self.files.cx.program;
+        if let Some((start, _)) = self.inside.get(&a).filter(|i| !i.1 || self.comparing.get()) {
+            let text = string_at(&program.image, *start).unwrap_or_default();
+            return Text::new(format!("{} + {}", quote(&text), a - start), 10, CType::Char.pointer());
+        }
         let a = program.behind(a).unwrap_or(a);
         if let Some(f) = program.functions.get(&a) {
             self.mention(f);
@@ -1409,6 +1422,12 @@ impl Printer<'_> {
             if let Some(x) = bits.as_const().and_then(|bits| self.tested_bits(x, bits)) {
                 let s = if op == Bin::Eq { "==" } else { "!=" };
                 return self.binary(s, 8, x, literal(0, 4, true), truth).with_precedence(7);
+            }
+        }
+        if let (Bin::Sub, Expr::Addr(a), Some(by)) = (op, a, b.as_const()) {
+            // The start of a text, from a place inside it.
+            if self.inside.get(a).is_some_and(|(start, _)| a - start >= by) {
+                return self.sized_int(&Expr::Addr(a - by), size);
             }
         }
         match op {
@@ -3086,6 +3105,8 @@ fn write_function(files: &Files, body: &Body, typed: &Typed) -> (String, String,
         unknown: RefCell::new(false),
         asm: RefCell::new(false),
         received: BTreeMap::new(),
+        inside: super::ends::find(files.cx.program, &body.func),
+        comparing: Cell::new(false),
     };
     let printer = Printer { received: printer.received_through_pointers(), ..printer };
     let params: Vec<String> = body
@@ -3632,6 +3653,8 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
                 image.told.starts.range(addr + 1..).next().copied(),
                 Some(section_end),
                 program.end_of_object(addr),
+                // Texts are often right after data that only a copy reads.
+                shared.globals.range(addr + 1..).map(|g| *g.0).filter(|_| usage.sizes.is_empty()).find(|a| string_at(image, *a).is_some()),
             ];
             let end = next.into_iter().flatten().filter(|&n| n > addr).min().unwrap_or(addr + step);
             let single = u64::from(usage.sizes.iter().map(|s| s.0).max().unwrap_or(word));
@@ -3654,10 +3677,11 @@ fn plan_globals(cx: &Context, shared: &Shared) -> BTreeMap<u64, Global> {
             element = int(word, true);
         }
         // Only the address of the table is known to be used.
-        if word == 4 && usage.sizes.is_empty() && size >= step && size % step == 0 && element == CType::Char {
+        if element == CType::Char && usage.sizes.is_empty() && size >= step && size % step == 0 {
             let points = |i: u64| image.read_uint(addr + i * step, step).is_some_and(|v| image.is_address(addr + i * step, v));
-            if (0..size / step).all(points) {
-                element = int(4, true);
+            // The system writes some addresses when it loads the program.
+            if (0..size / step).all(points) || (0..size / step).any(|i| image.pointers.contains(&(addr + i * step))) {
+                element = int(word, true);
             }
         }
         // Texts and lists are an address and a length.
