@@ -71,6 +71,8 @@ pub struct Insn {
     pub repeat: Repeat,
     pub lock: bool,
     pub operands: Vec<Operand>,
+    /// Set for the instructions of AVX on x86 and x64.
+    pub vex: Option<crate::x64::Vex>,
     /// The instruction itself, for processors where all have four bytes.
     pub word: u32,
 }

@@ -20,6 +20,7 @@ impl fmt::Display for Reg {
                 write!(f, "r{n}{}", match size { 8 => "", 4 => "d", 2 => "w", _ => "b" })
             }
             (RegClass::GpHigh, _) => f.write_str(["ah", "ch", "dh", "bh"][n & 3]),
+            (RegClass::Vector, 32) => write!(f, "ymm{n}"),
             (RegClass::Vector, _) => write!(f, "xmm{n}"),
             (RegClass::Mmx, _) => write!(f, "mm{n}"),
             (RegClass::Segment, _) => f.write_str(SEGMENTS[n & 7]),
@@ -44,6 +45,7 @@ impl fmt::Display for Mem {
             8 => "qword ptr ",
             10 => "tbyte ptr ",
             16 => "xmmword ptr ",
+            32 => "ymmword ptr ",
             _ => "",
         };
         f.write_str(prefix)?;
@@ -86,6 +88,9 @@ impl fmt::Display for Insn {
             Repeat::Rep => f.write_str("rep ")?,
             Repeat::Repne => f.write_str("repne ")?,
             Repeat::None => {}
+        }
+        if self.vex.is_some() && self.operands.iter().any(|o| matches!(o, Operand::Reg(r) if r.class == RegClass::Vector)) {
+            f.write_str("v")?;
         }
         f.write_str(self.name)?;
         if let Some(c) = self.cond {

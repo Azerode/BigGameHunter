@@ -69,6 +69,16 @@ const PDB: &str = "-gcodeview";
 /// What some builds of GCC do without being asked.
 const SSE3: &str = "-msse3";
 
+/// Options for newer processors, the programs of `tests/packed` that need them,
+/// and those of `tests/programs` that are tried with them.
+const RECENT: [(&[&str], &[&str], &[&str]); 5] = [
+    (&[SSE3], &["sse3.c"], &["two_results.c"]),
+    (&["-msse4.2"], &["sse4.c"], &[]),
+    (&["-mavx2", "-mfma", "-mbmi", "-mbmi2", "-mlzcnt", "-mmovbe"], &["avx2.c", "bits.c"], &["memory.c", "numbers.c", "patterns.c", "results.c", "two_results.c"]),
+    (&["-maes", "-msha", "-mpclmul", "-msse4.2"], &["ciphers.c"], &[]),
+    (&["-DREQUESTS"], &["requests.c"], &[]),
+];
+
 fn symbols(flags: &[&str]) -> bool {
     flags.iter().any(|f| ["-g", PDB].contains(f))
 }
@@ -81,8 +91,9 @@ fn round_trip(test: &str, compiler: &str, flags: &[&str], target: Target) {
     if symbols(flags) {
         programs.extend(common::records());
     }
-    if flags.contains(&SSE3) {
-        programs = vec![common::packed(), programs.into_iter().find(|p| p.ends_with("two_results.c")).unwrap()];
+    if let Some((_, own, others)) = RECENT.iter().find(|r| flags.starts_with(r.0)) {
+        programs.retain(|p| others.iter().any(|o| p.ends_with(o)));
+        programs.extend(own.iter().map(|o| common::packed(o)));
     }
     if flags.contains(&PDB) {
         // These two need more than the functions of the system: `stdout`, and
@@ -175,10 +186,33 @@ fn programs_of_this_system() {
 fn programs_for_newer_processors() {
     let compilers = [common::compiler(), Some("clang").filter(|c| !cfg!(windows) && common::installed(c))];
     for cc in compilers.into_iter().flatten().filter(|_| cfg!(target_arch = "x86_64")) {
-        for flag in ["-O0", "-O2"] {
-            round_trip(&format!("{cc}-sse3{flag}"), cc, &[SSE3, flag], NATIVE);
+        for (n, (options, ..)) in RECENT.iter().enumerate().filter(|r| runs(r.1 .0)) {
+            for flag in ["-O0", "-O2"] {
+                round_trip(&format!("{cc}-recent{n}{flag}"), cc, &[options, &[flag][..]].concat(), NATIVE);
+            }
         }
     }
+}
+
+/// Whether the processor and the system of this machine run programs with these
+/// options.
+#[cfg(target_arch = "x86_64")]
+fn runs(options: &[&str]) -> bool {
+    options.iter().all(|o| match *o {
+        "-msse4.2" => std::is_x86_feature_detected!("sse4.2"),
+        // GCC for Windows puts registers of 32 bytes at addresses that do not fit.
+        "-mavx2" => !cfg!(windows) && std::is_x86_feature_detected!("avx2"),
+        "-mfma" => std::is_x86_feature_detected!("fma"),
+        "-mbmi2" => std::is_x86_feature_detected!("bmi2"),
+        "-msha" => std::is_x86_feature_detected!("sha"),
+        "-DREQUESTS" => cfg!(target_os = "linux"),
+        _ => true,
+    })
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn runs(_: &[&str]) -> bool {
+    false
 }
 
 #[test]

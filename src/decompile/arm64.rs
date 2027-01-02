@@ -4,6 +4,7 @@
 //! has the same place as on x86.
 
 use super::ir::*;
+use crate::image::Arch;
 use super::lift::{Flow, Lifter};
 use crate::arm64::{self, *};
 use crate::x64::{Insn, RSP};
@@ -614,6 +615,7 @@ impl Lifter<'_> {
                 }
             }
             Op::System("mrs", _) | Op::Unknown(_) => self.unknown_result(i),
+            Op::System("svc", 0) => self.ask_system(Arch::Arm64),
             Op::System(name, _) => {
                 self.stmts.push(Stmt::Asm(i.addr, i.to_string()));
                 if name == "svc" {

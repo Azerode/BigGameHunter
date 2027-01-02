@@ -92,6 +92,7 @@ pub fn build(source: &Function, cx: &Context, whole: &[StackObject]) -> Built {
     func.named = locals.iter().map(|l| l.start).collect();
     let (objects, stack_params) = promote_slots(cx, &mut func, &locals, &kept, whole);
     let sources = Sources::of(cx, source.addr, frame);
+    func.starts = objects.iter().map(|o| o.start).collect();
     Built { func, objects, locals, stack_params, save_order, sources }
 }
 
@@ -707,9 +708,11 @@ fn make_blocks(source: &Function, cx: &Context, func: &mut Func) -> Vec<PendingC
     let mut events: Vec<Vec<Event>> = Vec::new();
     let keeps = stackargs::keeps_room(cx, source);
     let room = if abi == Abi::X86 { makes_room(source) } else { pushes_rax(source) };
+    let counts_zero = source.instructions().any(super::recent::is_recent);
     for (id, &start) in starts.iter().enumerate() {
         let tail = id.checked_sub(first_tail).map(|i| tails[i]);
         let mut lifter = Lifter::new(func).with_image(&cx.program.image);
+        lifter.counts_zero = counts_zero;
         if let Some(k) = kept.as_ref().filter(|_| id == 0) {
             lifter.stmts.push(Stmt::Assign(k.entry, Expr::Var(RSP.into()), Origins::default()));
         }
@@ -1332,10 +1335,12 @@ fn evaluate(e: &Expr, state: &State, word: u8) -> Option<Known> {
                 }
                 (Bin::Mul, Known::Const(a), Known::Const(b)) => Some(Known::Const(a.wrapping_mul(b) & mask(word))),
                 // Alignment: the stack pointer is one address below a multiple of 16 at entry.
+                // Where it is for larger ones changes from call to call, and nothing can depend
+                // on it: registers of 32 and 64 bytes only ask for an address that fits them.
                 (Bin::And, Known::Stack(k), Known::Const(m)) if signed(m).wrapping_neg() as u64 & mask(word) != 0 && (signed(m).wrapping_neg() as u64).is_power_of_two() => {
                     let align = signed(m).wrapping_neg();
                     let word = i64::from(word);
-                    (align <= 16).then(|| Known::Stack((k + word).div_euclid(align) * align - word))
+                    (align <= 64).then(|| Known::Stack((k + word).div_euclid(align) * align - word))
                 }
                 _ => None,
             }
@@ -1737,6 +1742,9 @@ fn resolve_stack(cx: &Context, source: &Function, func: &mut Func, pending: &mut
                     Some(Known::Guard) => *e = Expr::Unknown(word, STACK_GUARD),
                     Some(Known::GuardAddress) => *e = Expr::Unknown(word, 0),
                     _ => {}
+                }
+                if let (true, Some(Known::Stack(k))) = (*v == RSP as usize, known) {
+                    func.bottom = func.bottom.min(k);
                 }
                 state.set(*v, known);
             } else {
@@ -2237,6 +2245,7 @@ fn promote_slots(cx: &Context, func: &mut Func, locals: &[NamedSlot], kept: &BTr
             objects.push(StackObject { start, end: next + 1 });
         }
     }
+    objects.extend(below_frame(func));
     objects.extend(texts(cx, func));
     objects.extend(whole.iter().cloned());
     // Structures and arrays stay whole, even when only some parts are used.
@@ -2449,6 +2458,24 @@ fn separate_arguments(func: &mut Func) {
         func.blocks = blocks;
     }
 }
+
+/// A loop whose index starts far from zero reads an array from an address below
+/// the whole frame, where no variable can be. Another access with the same index
+/// tells which array it is.
+fn below_frame(func: &Func) -> Option<StackObject> {
+    let lowest = func.bottom - RED_ZONE;
+    let accesses = indexed_accesses(func);
+    let below = accesses.iter().filter(|a| a.0 < lowest);
+    below
+        .filter_map(|(start, index)| {
+            let end = accesses.iter().filter(|(k, i)| i == index && *k >= func.bottom).map(|a| a.0).min()?;
+            Some(StackObject { start: *start, end: end + 1 })
+        })
+        .min_by_key(|o| o.start)
+}
+
+/// What a function that calls nothing can use below its stack pointer.
+const RED_ZONE: i64 = 128;
 
 /// Largest distance between an array and the address its accesses start from.
 const MAX_BIAS: i64 = 64;

@@ -2,9 +2,11 @@
 
 mod decode;
 mod format;
+mod vex;
 
 pub use crate::machine::*;
 pub use decode::decode;
+pub use vex::Vex;
 
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;

@@ -122,7 +122,7 @@ pub fn references(program: &Program, func: &Func, calls: &mut BTreeSet<Called>, 
                     Callee::Import(name) if name.starts_with("bgh_") => return,
                     Callee::Import(name) => (name.clone(), None),
                     Callee::Member { function: Some(a), .. } if program.functions.contains_key(a) => (program.functions[a].name.clone(), Some(*a)),
-                    Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => return,
+                    Callee::Pointer(_) | Callee::Member { .. } | Callee::Value(_) | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => return,
                 };
                 calls.insert(Called { from: func.addr, site: c.site, name, to, arguments: arguments(c), takes: String::new() });
             }
@@ -180,7 +180,7 @@ pub fn callbacks(program: &Program, func: &Func) -> Vec<Callback> {
                     Some(name) => name,
                     None => return,
                 },
-                Callee::Pointer(_) | Callee::Member { .. } | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => return,
+                Callee::Pointer(_) | Callee::Member { .. } | Callee::Value(_) | Callee::Same | Callee::Result(_) | Callee::Caught(_) | Callee::Throw { .. } | Callee::New(_) | Callee::Delete | Callee::Start | Callee::Later => return,
             };
             for arguments in variants(func, c) {
                 for a in arguments.iter().flatten() {

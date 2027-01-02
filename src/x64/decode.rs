@@ -1,3 +1,4 @@
+use super::vex::{avx_38, avx_3a, name_38, name_3a, narrow, takes_three, widened};
 use super::*;
 
 const ARITH: [&str; 8] = ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"];
@@ -22,6 +23,9 @@ struct Decoder<'a> {
     rip: bool,
     /// Addresses made of 16-bit registers, which are not interpreted.
     short_address: bool,
+    /// For the instructions of AVX: the register that they have in addition,
+    /// and whether they work on 32 bytes.
+    extra: Option<(u8, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +51,7 @@ pub fn decode(bytes: &[u8], addr: u64, long: bool) -> Option<Insn> {
         rm: Rm::Reg(0),
         rip: false,
         short_address: false,
+        extra: None,
     };
     let mut insn = d.instruction()?;
     insn.len = d.pos as u8;
@@ -200,6 +205,7 @@ impl Decoder<'_> {
             repeat: Repeat::None,
             lock: self.lock,
             operands,
+            vex: None,
             word: 0,
         }
     }
@@ -462,6 +468,10 @@ impl Decoder<'_> {
 
     fn two_byte(&mut self) -> Option<Insn> {
         let op = self.u8()?;
+        self.after_0f(op)
+    }
+
+    fn after_0f(&mut self, op: u8) -> Option<Insn> {
         let size = self.size();
         let byte_size = if op & 1 == 0 { 1 } else { size };
         match op {
@@ -482,13 +492,13 @@ impl Decoder<'_> {
                 return Some(self.insn(name, 4, vec![]));
             }
             0x0b => return Some(self.insn("ud2", 4, vec![])),
-            0x38 | 0x3a => {
-                self.u8()?;
-                self.modrm()?;
-                if op == 0x3a {
-                    self.int(1)?;
-                }
-                return Some(self.packed(if op == 0x38 { "sse_0f38" } else { "sse_0f3a" }));
+            0x38 => {
+                let op = self.u8()?;
+                return self.after_38(op);
+            }
+            0x3a => {
+                let op = self.u8()?;
+                return self.after_3a(op);
             }
             0x80..=0x8f => return self.branch("j", Some(op & 15), 4),
             0xa0 | 0xa8 | 0xa1 | 0xa9 => {
@@ -509,6 +519,9 @@ impl Decoder<'_> {
             insn
         };
         Some(match op {
+            0x01 if self.mode == 3 && matches!(self.bytes[self.pos - 1], 0xd0 | 0xf9) => {
+                self.insn(if self.bytes[self.pos - 1] == 0xd0 { "xgetbv" } else { "rdtscp" }, 4, vec![])
+            }
             0x00..=0x03 => self.insn("system", 8, vec![self.rm(0)]),
             0x0d => self.insn("prefetch", 1, vec![self.rm(1)]),
             0x10 | 0x11 => {
@@ -720,34 +733,189 @@ impl Decoder<'_> {
         })
     }
 
-    /// Finds the length of AVX instructions, which are not interpreted.
-    fn vector_extension(&mut self, op: u8) -> Option<Insn> {
-        let map = match op {
-            0xc5 => {
-                self.u8()?;
-                1
+    /// Instructions that start with `0f 38`.
+    fn after_38(&mut self, op: u8) -> Option<Insn> {
+        self.modrm()?;
+        let size = self.size();
+        if matches!(op, 0xf0 | 0xf1) {
+            if self.repeat == Repeat::Repne {
+                let from = if op == 0xf0 { 1 } else { size };
+                let to = if self.wide() { 8 } else { 4 };
+                return Some(self.insn("crc32", from, vec![self.gp(self.reg, to), self.rm(from)]));
             }
-            0xc4 => {
-                let map = self.u8()? & 0x1f;
-                self.u8()?;
-                map
-            }
-            _ => {
-                let map = self.u8()? & 7;
-                self.u8()?;
-                self.u8()?;
-                map
-            }
-        };
-        let opcode = self.u8()?;
-        if map == 1 && opcode == 0x77 {
-            return Some(self.insn("vzeroupper", 16, vec![]));
+            let (reg, rm) = (self.gp(self.reg, size), self.rm(size));
+            return Some(self.insn("movbe", size, if op == 0xf0 { vec![reg, rm] } else { vec![rm, reg] }));
         }
+        if op == 0xf6 {
+            let name = if self.repeat == Repeat::Rep { "adox" } else { "adcx" };
+            let size = if self.wide() { 8 } else { 4 };
+            return Some(self.insn(name, size, vec![self.gp(self.reg, size), self.rm(size)]));
+        }
+        let Some(name) = name_38(op) else { return Some(self.packed("sse4")) };
+        Some(match op {
+            // These read the first register without saying it.
+            0xcb | 0x10 | 0x14 | 0x15 => {
+                let mut insn = self.sse(name, 16, false);
+                insn.operands.push(Self::vector(0));
+                insn
+            }
+            0xc8..=0xcd => self.sse(name, 16, false),
+            _ if widened(name).is_some() => self.sse(name, widened(name)?, false),
+            _ => self.packed(name),
+        })
+    }
+
+    /// Instructions that start with `0f 3a`. All end with a constant.
+    fn after_3a(&mut self, op: u8) -> Option<Insn> {
+        self.modrm()?;
+        let imm = self.int(1)? & 0xff;
+        let Some(name) = name_3a(op) else { return Some(self.packed("sse4")) };
+        let word = if self.wide() { 8 } else { 4 };
+        let vector = Self::vector(self.reg);
+        // Parts of a register go to memory as they are, and fill another register.
+        let part = |d: &Self, size: u8| if d.mode == 3 { d.rm(word.max(4)) } else { d.rm(size) };
+        let mut insn = match op {
+            0x0a | 0x21 => self.sse(name, 4, false),
+            0x0b => self.sse(name, 8, false),
+            0x14 | 0x15 => self.insn(name, 4, vec![part(self, op - 0x13), vector]),
+            0x16 => self.insn(if word == 8 { "pextrq" } else { name }, word, vec![self.rm(word), vector]),
+            0x17 => self.insn(name, 4, vec![part(self, 4), vector]),
+            0x20 => self.insn(name, 4, vec![vector, part(self, 1)]),
+            0x22 => self.insn(if word == 8 { "pinsrq" } else { name }, word, vec![vector, self.rm(word)]),
+            0xcc => self.sse(name, 16, false),
+            _ => self.packed(name),
+        };
+        insn.operands.push(Operand::Imm(imm));
+        insn.size = insn.size.max(1);
+        Some(insn)
+    }
+
+    /// Instructions of AVX, and those on general registers with the same form.
+    fn vector_extension(&mut self, op: u8) -> Option<Insn> {
+        if op == 0x62 {
+            // AVX-512 is not interpreted, but its length matters.
+            let map = self.u8()? & 7;
+            self.u8()?;
+            self.u8()?;
+            return self.unread(map);
+        }
+        let first = self.u8()?;
+        let (map, last) = if op == 0xc5 { (1, first) } else { (first & 0x1f, self.u8()?) };
+        // The bits that extend registers are written the other way round.
+        let extends = if op == 0xc5 { !first >> 5 & 4 } else { !first >> 5 & 7 | last >> 4 & 8 };
+        self.rex = if self.long { extends } else { extends & 8 };
+        let vector = !last >> 3 & if self.long { 15 } else { 7 };
+        self.extra = Some((vector, last & 4 != 0));
+        self.opsize = last & 3 == 1;
+        self.repeat = [Repeat::None, Repeat::None, Repeat::Rep, Repeat::Repne][usize::from(last & 3)];
+        let start = self.pos;
+        let known = self.extended(map);
+        if known.is_none() {
+            (self.pos, self.rip) = (start, false);
+            return self.unread(map);
+        }
+        known
+    }
+
+    /// Finds the length of an instruction that is not interpreted.
+    fn unread(&mut self, map: u8) -> Option<Insn> {
+        let opcode = self.u8()?;
         self.modrm()?;
         if map == 3 || (map == 1 && matches!(opcode, 0x70..=0x73 | 0xc2 | 0xc4..=0xc6)) {
             self.int(1)?;
         }
         Some(self.insn("avx", 16, vec![]))
+    }
+
+    fn extended(&mut self, map: u8) -> Option<Insn> {
+        let (extra, wide) = self.extra?;
+        let op = self.u8()?;
+        if map == 1 && op == 0x77 {
+            return Some(self.insn(if wide { "vzeroall" } else { "vzeroupper" }, 16, vec![]));
+        }
+        let mut insn = match map {
+            // Jumps, and what works on other registers, have no such form.
+            1 if matches!(op, 0x10..=0x17 | 0x28..=0x2f | 0x50..=0x7f | 0xc2 | 0xc4..=0xc6 | 0xd0..=0xff) => self.after_0f(op)?,
+            2 if matches!(op, 0xf2..=0xf7) => return self.general(op),
+            2 => match avx_38(op, self.wide()) {
+                Some((name, size)) => {
+                    self.modrm()?;
+                    self.sse(name, size.unwrap_or(16), false)
+                }
+                None => self.after_38(op)?,
+            },
+            3 if op == 0xf0 => return self.general(op),
+            3 => match avx_3a(op) {
+                Some(name) => {
+                    self.modrm()?;
+                    let imm = self.int(1)? & 0xff;
+                    let mut insn = self.sse(name, 16, matches!(op, 0x19 | 0x39));
+                    insn.operands.push(match op {
+                        0x4a..=0x4c => Self::vector(imm as u8 >> 4 & if self.long { 15 } else { 7 }),
+                        _ => Operand::Imm(imm),
+                    });
+                    insn.size = 1;
+                    insn
+                }
+                None => self.after_3a(op)?,
+            },
+            _ => return None,
+        };
+        let vector = |o: &Operand| matches!(o, Operand::Reg(r) if r.class == RegClass::Vector);
+        if matches!(insn.name, "?" | "sse4") || !insn.operands.iter().any(vector) {
+            return None;
+        }
+        let shift = map == 1 && matches!(op, 0x71..=0x73);
+        let three = shift || takes_three(insn.name, &insn.operands);
+        if three {
+            insn.operands.insert(usize::from(!shift), Self::vector(extra));
+        }
+        let name = insn.name;
+        let single = (name.ends_with("ss") || name.ends_with("sd")) && !name.starts_with('p') && !name.starts_with("broadcast");
+        let wide = wide && !single;
+        if wide {
+            let narrow = narrow(insn.name, &insn.operands);
+            for (i, o) in insn.operands.iter_mut().enumerate().filter(|(i, _)| Some(*i) != narrow) {
+                match o {
+                    Operand::Reg(r) if r.class == RegClass::Vector => r.size = 32,
+                    Operand::Mem(m) if m.size == 16 => m.size = 32,
+                    Operand::Mem(m) if insn.name == "movddup" && i == 1 => m.size = 32,
+                    _ => {}
+                }
+            }
+            if let Some(Operand::Mem(m)) = narrow.and_then(|n| insn.operands.get_mut(n)) {
+                match widened(insn.name) {
+                    Some(size) => m.size = size * 2,
+                    None if matches!(insn.name, "cvtdq2pd" | "cvtps2pd") => m.size = 16,
+                    None => {}
+                }
+            }
+        }
+        insn.vex = Some(Vex { wide, three });
+        Some(insn)
+    }
+
+    /// Instructions on general registers that came with AVX2.
+    fn general(&mut self, op: u8) -> Option<Insn> {
+        let (extra, _) = self.extra?;
+        self.modrm()?;
+        let size = if self.wide() { 8 } else { 4 };
+        let (reg, rm, extra) = (self.gp(self.reg, size), self.rm(size), self.gp(extra, size));
+        let (name, operands) = match (op, self.repeat, self.opsize) {
+            (0xf0, Repeat::Repne, _) => ("rorx", vec![reg, rm, Operand::Imm(self.int(1)? & 0xff)]),
+            (0xf2, Repeat::None, false) => ("andn", vec![reg, extra, rm]),
+            (0xf3, Repeat::None, false) => (*["blsr", "blsmsk", "blsi"].get(usize::from(self.reg & 7).checked_sub(1)?)?, vec![extra, rm]),
+            (0xf5, Repeat::None, false) => ("bzhi", vec![reg, rm, extra]),
+            (0xf5, Repeat::Rep, _) => ("pext", vec![reg, extra, rm]),
+            (0xf5, Repeat::Repne, _) => ("pdep", vec![reg, extra, rm]),
+            (0xf6, Repeat::Repne, _) => ("mulx", vec![reg, extra, rm]),
+            (0xf7, Repeat::None, false) => ("bextr", vec![reg, rm, extra]),
+            (0xf7, Repeat::None, true) => ("shlx", vec![reg, rm, extra]),
+            (0xf7, Repeat::Rep, _) => ("sarx", vec![reg, rm, extra]),
+            (0xf7, Repeat::Repne, _) => ("shrx", vec![reg, rm, extra]),
+            _ => return None,
+        };
+        Some(self.insn(name, size, operands))
     }
 
     /// Instructions that x64 dropped or replaced. `None` when the byte means

@@ -144,6 +144,8 @@ pub enum FlagOp {
     Result,
     Bit,
     Float,
+    /// Whether the first value is zero, and as the carry, whether the second is.
+    Zeros,
     /// ARM64 sets its carry the other way round for additions. Conditions keep
     /// the numbers they have for subtractions, so they need another reading.
     ArmAdd,
@@ -174,6 +176,9 @@ pub enum Callee {
     /// Destroys the object of the first argument and gives its memory back. The
     /// others are the calls that do it.
     Delete,
+    /// A calculation that has no operator in C, by the name of the function that
+    /// does it. Most only depend on their arguments.
+    Value(&'static str),
     /// Starts the call of its argument, and goes on without waiting. The second
     /// argument is the function that the compiler goes through, when it is known.
     Start,
@@ -197,10 +202,18 @@ pub struct Call {
     pub result: Option<CType>,
 }
 
+/// Calculations that give another result each time.
+const CHANGING: [&str; 3] = ["bgh_clock", "bgh_random", super::syscalls::REQUEST];
+
 impl Call {
     /// Only reads a property, like a value in memory.
     fn is_read(&self) -> bool {
-        matches!(&self.callee, Callee::Member { action: Action::Get | Action::Name, .. } | Callee::Same | Callee::Result(_))
+        matches!(&self.callee, Callee::Member { action: Action::Get | Action::Name, .. } | Callee::Same | Callee::Result(_)) || self.is_value()
+    }
+
+    /// Always gives the same result for the same arguments.
+    pub fn is_value(&self) -> bool {
+        matches!(&self.callee, Callee::Value(name) if !CHANGING.contains(name))
     }
 
     /// Declared type of an argument. `Void` marks one without a declaration.
@@ -297,7 +310,7 @@ impl<'a> Iterator for PartsMut<'a> {
 impl Expr {
     /// True when both expressions always have the same value.
     pub fn same_value(&self, other: &Expr) -> bool {
-        self == other && !self.any(&mut |e| matches!(e, Expr::Unknown(_, 0) | Expr::Call(_)) || e.is_unset())
+        self == other && !self.any(&mut |e| matches!(e, Expr::Unknown(_, 0)) || matches!(e, Expr::Call(c) if !c.is_value()) || e.is_unset())
     }
 
     /// Only what a call left in a register.
@@ -400,7 +413,7 @@ impl Expr {
 
     /// Reads a property of an object.
     pub fn is_property(&self) -> bool {
-        matches!(self, Expr::Call(c) if c.is_read())
+        matches!(self, Expr::Call(c) if c.is_read() && !c.is_value())
     }
 
     /// Calls a function, which can do anything.
@@ -636,6 +649,10 @@ pub struct Func {
     pub word: u8,
     pub blocks: Vec<Block>,
     pub vars: Vec<Var>,
+    /// Where the variables of the stack that stay in memory start.
+    pub starts: BTreeSet<i64>,
+    /// Lowest place of the stack pointer.
+    pub bottom: i64,
     /// Stack slots that the symbols give a name.
     pub named: BTreeSet<i64>,
     /// Declared sizes of parameters, which narrowing keeps.
@@ -664,6 +681,8 @@ impl Func {
             word,
             blocks: Vec::new(),
             vars: Vec::new(),
+            starts: BTreeSet::new(),
+            bottom: 0,
             named: BTreeSet::new(),
             widths: BTreeMap::new(),
             inputs: BTreeMap::new(),

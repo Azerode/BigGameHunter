@@ -130,7 +130,7 @@ fn find_table(image: &Image, f: &Function, at: u64, inside: &dyn Fn(u64) -> bool
 
     // Places of bytes read once the value is known to be small.
     let after_guard: Vec<u64> = window.iter().flat_map(|i| i.operands.get(1)).filter_map(|o| if let Operand::Mem(m) = o { Some(m.disp as u64 & mask(image.abi.word())) } else { None }).collect();
-    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new(), caught: Vec::new(), passed: BTreeMap::new() };
+    let mut func = Func { addr: 0, word: image.abi.word(), blocks: Vec::new(), vars: Vec::new(), bottom: 0, starts: BTreeSet::new(), named: BTreeSet::new(), widths: BTreeMap::new(), inputs: BTreeMap::new(), maps: Vec::new(), loose: false, methods: BTreeSet::new(), caught: Vec::new(), passed: BTreeMap::new() };
     for _ in 0..LOCATIONS {
         func.new_var(func.word, Origin::Temp);
     }

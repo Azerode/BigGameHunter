@@ -332,7 +332,7 @@ pub fn instruction(word: u32, addr: u64) -> Option<Insn> {
         Op::Hint(name) => (if name == "bti" { "endbr64" } else { "nop" }, None, vec![]),
         _ => ("op", None, vec![]),
     };
-    Some(Insn { addr, len: 4, name, cond, size: 8, repeat: Repeat::None, lock: false, operands, word })
+    Some(Insn { addr, len: 4, name, cond, size: 8, repeat: Repeat::None, lock: false, operands, vex: None, word })
 }
 
 /// A place in memory at an address known in advance.
