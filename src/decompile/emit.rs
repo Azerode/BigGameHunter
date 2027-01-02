@@ -3348,6 +3348,13 @@ fn choose_names(files: &Files, body: &Body, typed: &Typed, nodes: &[Node], place
             names[v] = unique(l.name.clone(), &mut taken);
         }
     }
+    let symbols = files.cx.program.symbols.functions.get(&body.addr);
+    for (v, var) in body.func.vars.iter().enumerate().filter(|(v, _)| used[*v]) {
+        let source = var.source.and_then(|s| symbols?.moving.get(s.variable as usize));
+        if let Some(m) = source.filter(|_| names[v].is_empty()) {
+            names[v] = unique(m.name.clone(), &mut taken);
+        }
+    }
     let own_names: Vec<Option<String>> =
         (0..body.objects.len()).map(|i| body.local_object(i).map(|l| unique(l.name.clone(), &mut taken))).collect();
     // Loop counters get the traditional names.

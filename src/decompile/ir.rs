@@ -486,6 +486,14 @@ impl Stmt {
         }
     }
 
+    /// Addresses of the instructions that it comes from.
+    pub fn addresses(&self) -> &[u64] {
+        match self {
+            Stmt::Assign(_, _, o) | Stmt::Eval(_, o) | Stmt::Store { from: o, .. } => o.addresses(),
+            Stmt::Asm(addr, _) => std::slice::from_ref(addr),
+        }
+    }
+
     pub fn add_origins(&mut self, new: &Origins) {
         match self {
             Stmt::Assign(_, _, o) | Stmt::Eval(_, o) | Stmt::Store { from: o, .. } => o.add(new),
@@ -599,6 +607,16 @@ pub struct Var {
     pub origin: Origin,
     /// Set when the variable holds a value received by the function.
     pub param: Option<usize>,
+    /// The variable of the source that it holds.
+    pub source: Option<Named>,
+}
+
+/// A variable of the source, by its position in the symbols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Named {
+    pub variable: u32,
+    /// It belongs to the function, and not to one copied inside it.
+    pub own: bool,
 }
 
 /// Locations 0-31 are general registers, then come the low halves of vector
@@ -668,7 +686,7 @@ impl Func {
     }
 
     pub fn new_var(&mut self, size: u8, origin: Origin) -> VarId {
-        self.vars.push(Var { size, float: false, origin, param: None });
+        self.vars.push(Var { size, float: false, origin, param: None, source: None });
         self.vars.len() - 1
     }
 

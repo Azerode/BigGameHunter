@@ -3,7 +3,7 @@
 //! The file holds numbered streams, cut into blocks. One describes the types,
 //! one lists the modules, and each module has a stream for its functions.
 
-use super::{Cursor, Field, FrameBase, FunctionSymbols, Local, NamedValues, Names, Record, Symbols, Variable};
+use super::{own_name, Moving, Place, Spot, Cursor, Field, FrameBase, FunctionSymbols, Local, NamedValues, Names, Record, Symbols, Variable};
 use crate::ctype::CType;
 use crate::image::{Arch, Image, Reader};
 use crate::model::identifier;
@@ -60,6 +60,7 @@ mod kind {
     pub const REGISTER_RELATIVE: u16 = 0x1111;
     pub const SEPARATED: u16 = 0x1132;
     pub const LOCAL: u16 = 0x113e;
+    pub const IN_REGISTER: u16 = 0x1141;
     pub const IN_FRAME: u16 = 0x1142;
     pub const IN_WHOLE_FRAME: u16 = 0x1144;
     pub const NEAR_REGISTER: u16 = 0x1145;
@@ -478,12 +479,20 @@ impl<'a> Pdb<'a> {
                 let name = name(c)?;
                 let mut f = FunctionSymbols { name, size, ..FunctionSymbols::default() };
                 let arguments = self.prototype(t, &mut f);
-                let open = Open { addr: place(section, offset)?, f, arguments, seen: 0, bases: [0; 2], variable: None };
+                let open = Open { addr: place(section, offset)?, f, arguments, seen: 0, bases: [0; 2], variable: None, moving: None, framed: None, copied: Vec::new() };
                 *current = Some(open);
             }
-            kind::BLOCK | kind::INLINED | kind::THUNK | kind::SEPARATED => *depth += 1,
+            kind::BLOCK | kind::INLINED | kind::THUNK | kind::SEPARATED => {
+                *depth += 1;
+                if let Some(open) = current.as_mut().filter(|_| kind == kind::INLINED) {
+                    open.copied.push(*depth);
+                }
+            }
             kind::END | kind::INLINED_END | kind::FUNCTION_END => {
                 *depth = depth.saturating_sub(1);
+                if let Some(open) = current {
+                    open.copied.retain(|d| d <= depth);
+                }
                 if *depth == 0 {
                     if let Some(open) = current.take() {
                         out.functions.entry(open.addr).or_insert(open.f);
@@ -539,14 +548,71 @@ impl<'a> Pdb<'a> {
                     self.local(open, name.clone(), t, None, *depth);
                 }
                 open.variable = Some((name, t, parameter));
+                (open.moving, open.framed) = (None, None);
             }
             // Where the last variable is.
+            kind::IN_REGISTER => {
+                let register = self.register(c.uint(2)?)?;
+                c.uint(2)?;
+                let (offset, section, size) = (c.uint(4)?, c.uint(2)?, c.uint(2)?);
+                let start = place(section, offset)?;
+                let open = current.as_mut()?;
+                let (name, t, _) = open.variable.clone()?;
+                let inner = open.copied.len().min(255) as u8;
+                if inner > 0 && own_name(&name) {
+                    return None;
+                }
+                let variable = match open.moving {
+                    Some(n) => n,
+                    None => {
+                        let t = self.ctype(t, 0);
+                        open.f.moving.push(Moving { name: identifier(&name), t, inner });
+                        let variable = open.f.moving.len() - 1;
+                        // It does not stay where it was first.
+                        if let Some((start, end)) = open.framed.take() {
+                            let l = open.f.locals.pop()?;
+                            open.f.places.push(Place { variable, at: Spot::Frame(l.base, l.offset), start, end });
+                        }
+                        variable
+                    }
+                };
+                open.moving = Some(variable);
+                // Parts of the range where it is not there.
+                let (mut from, end) = (start, start + size);
+                while let (Some(gap), Some(size)) = (c.uint(2), c.uint(2)) {
+                    let gap = start + gap;
+                    if from < gap && gap <= end {
+                        open.f.places.push(Place { variable, at: Spot::Register(register), start: from, end: gap });
+                    }
+                    from = from.max(gap + size);
+                }
+                if from < end {
+                    open.f.places.push(Place { variable, at: Spot::Register(register), start: from, end });
+                }
+            }
             kind::IN_FRAME | kind::IN_WHOLE_FRAME => {
                 let offset = c.uint(4)? as i32;
                 let open = current.as_mut()?;
-                let (name, t, parameter) = open.variable.take()?;
+                let (name, t, parameter) = open.variable.clone()?;
                 let base = self.frame(open.bases[usize::from(parameter)])?;
-                self.place_local(open, name, t, base, offset);
+                let mut code = || {
+                    let (offset, section, size) = (c.uint(4)?, c.uint(2)?, c.uint(2)?);
+                    place(section, offset).map(|start| (start, start + size))
+                };
+                let code = if kind == kind::IN_FRAME { code() } else { None };
+                match (open.moving, code) {
+                    (Some(variable), Some((start, end))) => {
+                        open.f.places.push(Place { variable, at: Spot::Frame(base, offset.into()), start, end });
+                    }
+                    (None, _) if open.framed.is_none() => {
+                        self.place_local(open, name, t, base, offset);
+                        open.framed = code;
+                        if code.is_none() {
+                            open.variable = None;
+                        }
+                    }
+                    _ => {}
+                }
             }
             kind::NEAR_REGISTER => {
                 let register = c.uint(2)?;
@@ -572,6 +638,28 @@ impl<'a> Pdb<'a> {
             (2, _) => Some(FrameBase::FramePointer),
             _ => None,
         }
+    }
+
+    /// The number of a register for the processor, from the one it has here.
+    fn register(&self, n: u64) -> Option<u8> {
+        let n = n as u16;
+        let found = match (self.arch, n) {
+            (Arch::X86 | Arch::X64, 1..=4) => n - 1,
+            (Arch::X86 | Arch::X64, 9..=16) => n - 9,
+            (Arch::X86 | Arch::X64, 17..=24) => n - 17,
+            (Arch::X86 | Arch::X64, 154..=161) => 32 + n - 154,
+            (Arch::X64, 252..=259) => 40 + n - 252,
+            (Arch::X64, 324..=327) => [6, 7, 5, 4][usize::from(n - 324)],
+            (Arch::X64, 328..=335) => [0, 3, 1, 2, 6, 7, 5, 4][usize::from(n - 328)],
+            (Arch::X64, 336..=367) => 8 + (n - 336) % 8,
+            (Arch::Arm64, 10..=40) => n - 10,
+            (Arch::Arm64, 50..=80) => n - 50,
+            (Arch::Arm64, 100..=131) => 32 + n - 100,
+            (Arch::Arm64, 140..=171) => 32 + n - 140,
+            (Arch::Arm64, 180..=211) => 32 + n - 180,
+            _ => return None,
+        };
+        Some(found as u8)
     }
 
     fn base(&self, register: u64) -> Option<FrameBase> {
@@ -928,6 +1016,12 @@ struct Open {
     bases: [u64; 2],
     /// The last variable, until its place is known.
     variable: Option<(String, u32, bool)>,
+    /// Its position among the variables that change places.
+    moving: Option<usize>,
+    /// The code where it is in the frame, when that was its first place.
+    framed: Option<(u64, u64)>,
+    /// Functions copied inside this one that are being read, by depth.
+    copied: Vec<usize>,
 }
 
 #[derive(Default)]
